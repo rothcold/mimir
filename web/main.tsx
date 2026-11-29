@@ -21,12 +21,9 @@ import {
 	type ReactNode,
 } from "react";
 import { ReplyBody, foreground, useBrowserAlerts } from "./reply-attention.tsx";
-import {
-	isPlainLinkClick,
-	WorkspaceNav,
-	WorkspaceRail,
-} from "./workspace-nav.tsx";
+import { isPlainLinkClick, WorkspaceNav } from "./workspace-nav.tsx";
 import { WorkspaceIcon } from "./workspace-icon.tsx";
+import { MeridianMark, OrbitalPlate } from "./orbital.tsx";
 import { WorkspaceSearch } from "./workspace-search.tsx";
 import {
 	activeDirectory,
@@ -267,7 +264,10 @@ function RenameThreadForm({
 				disabled={busy}
 				onChange={(e) => change(e.target.value)}
 				onKeyDown={(e) => {
-					if (e.key === "Escape" && !e.nativeEvent.isComposing) close();
+					if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+						e.preventDefault();
+						close();
+					}
 				}}
 			/>
 			<div className="rename-actions">
@@ -332,9 +332,9 @@ function MoveThreadForm({
 					type="submit"
 					disabled={busy || destination === current}
 				>
-					Move
+					<WorkspaceIcon name="send" /> Move
 				</button>
-				<button className="quiet" type="button" disabled={busy} onClick={close}>
+				<button type="button" disabled={busy} onClick={close}>
 					Cancel
 				</button>
 			</div>
@@ -344,9 +344,11 @@ function MoveThreadForm({
 
 function ThreadTitle({
 	title,
+	sequence,
 	channel,
 	channels,
 	markRead,
+	setControlsOpen,
 	rename,
 	move,
 	archive,
@@ -355,6 +357,7 @@ function ThreadTitle({
 	report,
 }: {
 	title: string;
+	sequence?: string;
 	channel: Channel;
 	channels: Channel[];
 	move: (channel: string) => Promise<void>;
@@ -362,9 +365,11 @@ function ThreadTitle({
 	archived: Archived;
 	archiveReason: string;
 	markRead?: () => void;
+	setControlsOpen: (open: boolean) => void;
 	rename: (title: string) => Promise<void>;
 	report: Report;
 }) {
+	const controls = useRef<HTMLDialogElement>(null);
 	const [draft, setDraft] = useState<string | null>(null);
 	const [destination, setDestination] = useState<string | null>(null);
 	const moveTrigger = useRef<HTMLButtonElement>(null);
@@ -390,107 +395,166 @@ function ThreadTitle({
 	}
 	return (
 		<>
+			<p className="eyebrow">
+				{channel.name} / Thread{sequence && ` ${sequence}`}
+			</p>
+			<h1 id="thread-heading" tabIndex={-1}>
+				{title}
+			</h1>
+			<button
+				type="button"
+				className="pane-options quiet"
+				aria-haspopup="dialog"
+				aria-label="Thread controls"
+				onClick={() => {
+					controls.current?.showModal();
+					setControlsOpen(true);
+				}}
+			>
+				<WorkspaceIcon name="more" />
+			</button>
 			<div className="thread-bar">
 				<a
 					className="thread-back quiet"
 					href={`#channel/${channel.id}`}
 					aria-label={`Back to ${channel.name}`}
 				>
-					<WorkspaceIcon name="back" />
+					<WorkspaceIcon name="back" /> Back to {channel.name}
 				</a>
-				<span className="thread-kicker">Thread</span>
-				<form
-					className="thread-archive"
-					method="post"
-					onSubmit={submit(async () => {
-						await archive(!archived);
-						setDestination(null);
-					})}
-				>
-					<button className="quiet" type="submit" aria-disabled={busy}>
-						{archived ? "Restore thread" : "Archive thread"}
-					</button>
-				</form>
+				<span className="log-label">Conversation log</span>
 			</div>
-			<h1 id="thread-heading" tabIndex={-1}>
-				{title}
-			</h1>
-			<div className="thread-tools">
-				<button
-					ref={trigger}
-					className="quiet"
-					type="button"
-					aria-expanded={editing}
-					aria-disabled={busy}
-					onClick={() => {
-						if (busy) return;
-						if (editing) close();
-						else {
-							setDestination(null);
-							setDraft(title);
-						}
-					}}
-				>
-					Rename thread
-				</button>
-				{!archiveReason && (
+			<dialog
+				className="thread-controls"
+				aria-label="Thread controls"
+				ref={controls}
+				onClose={() => {
+					setDraft(null);
+					setDestination(null);
+					setControlsOpen(false);
+				}}
+				onPointerDown={(event) => {
+					if (event.target !== event.currentTarget) return;
+					const box = event.currentTarget.getBoundingClientRect();
+					if (
+						event.clientX < box.left ||
+						event.clientX >= box.right ||
+						event.clientY < box.top ||
+						event.clientY >= box.bottom
+					)
+						event.currentTarget.close();
+				}}
+			>
+				<div className="controls-head">
+					<span className="eyebrow">Thread / Controls</span>
 					<button
-						ref={moveTrigger}
-						className="quiet"
 						type="button"
-						aria-expanded={moving}
+						className="icon-button quiet"
+						aria-label="Close controls"
+						onClick={() => controls.current?.close()}
+					>
+						<WorkspaceIcon name="close" />
+					</button>
+				</div>
+				<h2>{title}</h2>
+				<div className="thread-tools">
+					<button
+						ref={trigger}
+						className="quiet thread-action"
+						type="button"
+						aria-expanded={editing}
 						aria-disabled={busy}
 						onClick={() => {
 							if (busy) return;
-							if (moving) closeMove();
+							if (editing) close();
 							else {
-								setDraft(null);
-								setDestination(channel.id);
+								setDestination(null);
+								setDraft(title);
 							}
 						}}
 					>
-						Move thread
+						<WorkspaceIcon name="rename" /> Rename thread
 					</button>
+					<form
+						className="thread-archive"
+						method="post"
+						onSubmit={submit(async () => {
+							await archive(!archived);
+							controls.current?.close();
+						})}
+					>
+						<button
+							className="quiet thread-action"
+							type="submit"
+							aria-disabled={busy}
+						>
+							<WorkspaceIcon name="archive" />
+							{archived ? "Restore thread" : "Archive thread"}
+						</button>
+					</form>
+					{!archiveReason && (
+						<button
+							ref={moveTrigger}
+							className="quiet thread-action"
+							type="button"
+							aria-expanded={moving}
+							aria-disabled={busy}
+							onClick={() => {
+								if (busy) return;
+								if (moving) closeMove();
+								else {
+									setDraft(null);
+									setDestination(channel.id);
+								}
+							}}
+						>
+							<WorkspaceIcon name="send" /> Move thread
+						</button>
+					)}
+					{markRead && (
+						<button
+							className="quiet thread-action"
+							type="button"
+							onClick={markRead}
+						>
+							Mark thread read
+						</button>
+					)}
+				</div>
+				{draft !== null && (
+					<RenameThreadForm
+						draft={draft}
+						busy={busy}
+						input={input}
+						change={setDraft}
+						close={close}
+						save={submit(async () => {
+							await rename(draft.trim());
+							controls.current?.close();
+						})}
+					/>
 				)}
-				{markRead && (
-					<button className="quiet" type="button" onClick={markRead}>
-						Mark thread read
-					</button>
+				{!archiveReason && destination !== null && (
+					<MoveThreadForm
+						destination={destination}
+						current={channel.id}
+						channels={channels}
+						busy={busy}
+						select={moveSelect}
+						change={setDestination}
+						close={closeMove}
+						save={submit(async () => {
+							await move(destination);
+							controls.current?.close();
+						})}
+					/>
 				)}
-			</div>
-			{draft !== null && (
-				<RenameThreadForm
-					draft={draft}
-					busy={busy}
-					input={input}
-					change={setDraft}
-					close={close}
-					save={submit(async () => {
-						await rename(draft.trim());
-						close();
-					})}
-				/>
-			)}
-			{!archiveReason && destination !== null && (
-				<MoveThreadForm
-					destination={destination}
-					current={channel.id}
-					channels={channels}
-					busy={busy}
-					select={moveSelect}
-					change={setDestination}
-					close={closeMove}
-					save={submit(async () => {
-						await move(destination);
-						closeMove();
-					})}
-				/>
-			)}
+			</dialog>
 		</>
 	);
 }
 type ConversationProps = {
 	chat: Chat;
+	sequence?: string;
 	channel: Channel;
 	channels: Channel[];
 	profile: Profile | undefined;
@@ -503,7 +567,7 @@ type ConversationProps = {
 	events: InboxEvent[];
 	alerts: ReturnType<typeof useBrowserAlerts>;
 	onRead: (id: string, chat: string) => Promise<boolean>;
-	drawerOpen: boolean;
+	obscured: boolean;
 	server: WorkspaceClient;
 	report: Report;
 	drafts: Map<string, Draft>;
@@ -595,8 +659,15 @@ function ComposerActions({
 				<div className="composer-tools">
 					<AttachFiles draft={files} disabled={blocked} />
 					{formatToggle}
+					<span className="composer-caption" aria-hidden="true">
+						Markdown
+					</span>
 				</div>
-				{limit}
+				{limit || (
+					<span className="composer-hint" aria-hidden="true">
+						{mode === "reply" ? "Enter to send" : "Enter to start"}
+					</span>
+				)}
 				<button
 					className="primary-action composer-submit has-tip tip-end"
 					type="submit"
@@ -604,7 +675,8 @@ function ComposerActions({
 					data-tip={label}
 					disabled={blocked || files.busy}
 				>
-					<WorkspaceIcon name={mode === "reply" ? "send" : "plus"} />
+					{mode === "reply" ? "Send" : "Start thread"}
+					{mode === "reply" && <WorkspaceIcon name="send" />}
 				</button>
 			</div>
 		</>
@@ -666,6 +738,7 @@ function ReplyComposer({
 				sent();
 			})}
 		>
+			<span className="dock-label">Reply</span>
 			<ComposerEditor
 				id="text"
 				ref={editor}
@@ -732,7 +805,7 @@ function PendingTurn({
 	return (
 		<>
 			<p className="status-line" data-state={turn.state}>
-				<small>
+				<small className="turn-status">
 					{working ? "Accepted by Hermes. Working…" : statuses[turn.state]}
 				</small>
 			</p>
@@ -783,11 +856,13 @@ function TurnActivity({
 
 function OwnerTurn({
 	turn,
+	sequence,
 	profile,
 	mediaClient,
 	report,
 }: {
 	turn: Turn;
+	sequence: string;
 	profile?: Profile;
 	mediaClient: WorkspaceClient;
 	report: Report;
@@ -800,7 +875,12 @@ function OwnerTurn({
 				id={profile?.owner.avatar}
 				base={mediaClient}
 			/>
-			<p className="speaker">{profile?.owner.name || fallbackName.owner}</p>
+			<p className="speaker">
+				<span className="speaker-name">
+					{profile?.owner.name || fallbackName.owner}
+				</span>
+				<span className="turn-index">Message / {sequence}</span>
+			</p>
 			{turn.text && <p className="message">{turn.text}</p>}
 			{turn.attachments && (
 				<SentAttachments
@@ -820,18 +900,20 @@ type TurnTimelineProps = Pick<
 	| "mediaClient"
 	| "events"
 	| "alerts"
-	| "drawerOpen"
+	| "obscured"
 	| "onRead"
 	| "report"
 >;
 
 function TurnArticle({
 	turn,
+	sequence,
 	workspace,
 	actions,
 	next,
 }: {
 	turn: Turn;
+	sequence: string;
 	workspace: TurnTimelineProps;
 	actions: TurnActions;
 	next?: string;
@@ -842,7 +924,7 @@ function TurnArticle({
 		mediaClient,
 		events,
 		alerts,
-		drawerOpen,
+		obscured,
 		onRead,
 		report,
 	} = workspace;
@@ -852,6 +934,7 @@ function TurnArticle({
 		<article className="turn">
 			<OwnerTurn
 				turn={turn}
+				sequence={sequence}
 				profile={profile}
 				mediaClient={mediaClient}
 				report={report}
@@ -863,7 +946,12 @@ function TurnArticle({
 					base={mediaClient}
 				/>
 				<p className="speaker">
-					{profile?.agent.name || fallbackName.agent}
+					<span className="speaker-name">
+						{profile?.agent.name || fallbackName.agent}
+					</span>
+					<span className="turn-index">
+						{delivered ? "Delivery" : "Reply"} / {sequence}
+					</span>
 					{answered && turn.state === "released" && (
 						<span className="push-tag">
 							Late reply after you stopped waiting
@@ -893,7 +981,7 @@ function TurnArticle({
 							!events.some((event) => event.request === turn.id && event.unread)
 						}
 						alert={alerts.fresh.current.has(turn.id)}
-						drawerOpen={drawerOpen}
+						obscured={obscured}
 						onRead={onRead}
 						notify={alerts.notify}
 					/>
@@ -934,10 +1022,11 @@ function TurnTimeline({
 					This thread is ready. Send a message when you want Hermes to begin.
 				</p>
 			)}
-			{turns?.map((turn) => (
+			{turns?.map((turn, index) => (
 				<TurnArticle
 					key={turn.id}
 					turn={turn}
+					sequence={String(index + 1).padStart(2, "0")}
 					workspace={workspace}
 					actions={actions}
 					next={queued}
@@ -986,6 +1075,7 @@ function Conversation(props: ConversationProps) {
 		events,
 	} = props;
 	const archiveReason = archivedThreadReason(chat, channel);
+	const [controlsOpen, setControlsOpen] = useState(false);
 	const { turns, invalidate } = useConversationHistory(
 		chat.id,
 		server,
@@ -998,6 +1088,7 @@ function Conversation(props: ConversationProps) {
 			<div className="pane-head">
 				<ThreadTitle
 					title={chat.title}
+					sequence={props.sequence}
 					channel={channel}
 					channels={channels}
 					move={move}
@@ -1005,6 +1096,7 @@ function Conversation(props: ConversationProps) {
 					archived={chat.archived}
 					archiveReason={archiveReason}
 					markRead={markRead}
+					setControlsOpen={setControlsOpen}
 					rename={rename}
 					report={report}
 				/>
@@ -1012,7 +1104,7 @@ function Conversation(props: ConversationProps) {
 			<TurnTimeline
 				turns={turns}
 				follow={follow}
-				workspace={props}
+				workspace={{ ...props, obscured: props.obscured || controlsOpen }}
 				actions={threadActions(chat.id, server, report, invalidate)}
 			/>
 			{archiveReason ? (
@@ -1032,7 +1124,7 @@ function Conversation(props: ConversationProps) {
 		</section>
 	);
 }
-type ThreadOpener = { id: string; trigger?: HTMLElement };
+type ThreadOpener = { id: string; trigger?: HTMLElement | "plot" };
 type WorkspaceRoot = RefObject<HTMLDivElement | null>;
 type WorkspaceProps = {
 	server: WorkspaceClient;
@@ -1122,24 +1214,48 @@ type Directory = ReturnType<typeof useWorkspaceDirectory>;
 function useWorkspaceProfile(
 	server: WorkspaceClient,
 	report: Report,
-	settings: boolean,
+	view: "settings" | "thread" | "other",
 ) {
 	const [profile, setProfile] = useState<Profile>();
-	// biome-ignore lint/correctness/useExhaustiveDependencies: opening Settings also refreshes discoverable backends
 	useEffect(() => {
 		let active = true;
-		void server.profile().then(
-			(value) => {
-				if (active) setProfile(value);
-			},
-			(error) => {
+		let timer: number;
+		async function refresh() {
+			try {
+				if (view === "settings") {
+					const value = await server.profile();
+					if (active) setProfile(value);
+				} else if (
+					view === "thread" &&
+					document.visibilityState === "visible"
+				) {
+					const {
+						profile: { owner, agent },
+					} = await server.call("profile", {});
+					if (active)
+						setProfile((previous) =>
+							previous &&
+							previous.owner.name === owner.name &&
+							previous.owner.avatar === owner.avatar &&
+							previous.agent.name === agent.name &&
+							previous.agent.avatar === agent.avatar
+								? previous
+								: { owner, agent, backends: previous?.backends ?? [] },
+						);
+				}
+			} catch (error) {
 				if (active) report(failure(error));
-			},
-		);
+			} finally {
+				if (active && view === "thread" && !server.signal.aborted)
+					timer = window.setTimeout(refresh, 4000);
+			}
+		}
+		void refresh();
 		return () => {
 			active = false;
+			clearTimeout(timer);
 		};
-	}, [server, report, settings]);
+	}, [server, report, view]);
 	return { profile, setProfile };
 }
 
@@ -1272,14 +1388,19 @@ function focusCategoryReturn(
 	opening: ThreadOpener | null,
 ) {
 	const trigger = opening?.trigger;
-	if (trigger?.isConnected && trigger.getClientRects().length) {
+	if (
+		trigger instanceof HTMLElement &&
+		trigger.isConnected &&
+		trigger.getClientRects().length
+	) {
 		trigger.focus({ preventScroll: true });
 		return;
 	}
-	// A category row opener remounts on return; find it by its thread ID.
-	if (opening && !trigger) {
+	// Category links remount on return; find the original row or waypoint by its thread ID.
+	if (opening && !(trigger instanceof HTMLElement)) {
+		const source = trigger === "plot" ? ".directory-plot" : ".category-threads";
 		const row = feed.querySelector<HTMLAnchorElement>(
-			`a[href="#${CSS.escape(opening.id)}"]`,
+			`${source} a[href="#${CSS.escape(opening.id)}"]`,
 		);
 		if (row && rowInScrollport(row, feed)) {
 			row.focus({ preventScroll: true });
@@ -1389,7 +1510,10 @@ function useThreadFocus(
 		categoryPosition,
 		navigationSourceCategory,
 	]);
-	function rememberThreadOpener(thread: Chat, trigger?: HTMLElement) {
+	function rememberThreadOpener(
+		thread: Chat,
+		trigger?: ThreadOpener["trigger"],
+	) {
 		if (thread.id !== selected)
 			threadOpener.current = { id: thread.id, trigger };
 	}
@@ -1444,32 +1568,56 @@ function WorkspaceCommandBar({
 	const { channels, chats } = activeDirectory(directory);
 	return (
 		<div className="command-bar">
+			<a
+				className="masthead-brand"
+				href={`#channel/${channel?.archived ? "general" : (channel?.id ?? "general")}`}
+				aria-label="Rothcold workspace"
+			>
+				<MeridianMark />
+				<span>
+					rothcold<small>Workspace</small>
+				</span>
+			</a>
 			<nav className="workspace-path" aria-label="Breadcrumb">
-				{settings && <span aria-current="page">Settings</span>}
-				{inbox && <span aria-current="page">Inbox</span>}
-				{archive && <span aria-current="page">Archived</span>}
-				{channel && !chat && (
-					<span aria-current="page" title={channel.name}>
-						{channel.name}
-					</span>
-				)}
-				{channel && chat && (
-					<>
-						<a
-							href={`#channel/${channel.id}`}
-							aria-label={`Category: ${channel.name}`}
-							title={channel.name}
-						>
-							{channel.name}
-						</a>
-						<span className="path-arrow" aria-hidden="true">
-							→
-						</span>
-						<span aria-current="page" title={chat.title}>
-							{chat.title}
-						</span>
-					</>
-				)}
+				<span className="workspace-path-label" aria-hidden="true">
+					{chat ? "Thread" : channel ? "Category" : "Workspace"}
+				</span>
+				<div className="workspace-crumbs">
+					{settings && <span aria-current="page">Settings</span>}
+					{inbox && <span aria-current="page">Inbox</span>}
+					{archive && <span aria-current="page">Archived</span>}
+					{channel && !chat && (
+						<>
+							<span aria-current="page" title={channel.name}>
+								{channel.name}
+							</span>
+							<span className="directory-crumb" aria-hidden="true">
+								/ &nbsp; Directory
+							</span>
+						</>
+					)}
+					{channel && chat && (
+						<>
+							<a
+								href={`#channel/${channel.id}`}
+								aria-label={`Category: ${channel.name}`}
+								title={channel.name}
+							>
+								{channel.name}
+							</a>
+							<span className="path-arrow" aria-hidden="true">
+								/
+							</span>
+							<span
+								className="thread-crumb"
+								aria-current="page"
+								title={chat.title}
+							>
+								{chat.title}
+							</span>
+						</>
+					)}
+				</div>
 			</nav>
 			<WorkspaceSearch
 				channels={channels}
@@ -1502,8 +1650,10 @@ function CreateCategoryForm({
 }) {
 	const { busy, submit } = submission;
 	return (
-		<details>
-			<summary>New category</summary>
+		<details className="create-category">
+			<summary>
+				<WorkspaceIcon name="plus" /> New category
+			</summary>
 			<form
 				method="post"
 				onSubmit={submit(async (form) => {
@@ -1545,7 +1695,7 @@ function InboxPane({
 	return (
 		<section className="pane inbox-pane">
 			<div className="pane-head">
-				<p className="eyebrow">Inbox</p>
+				<p className="eyebrow">Workspace / Inbox</p>
 				<h1>Notifications</h1>
 			</div>
 			<div className="pane-scroll">
@@ -1653,6 +1803,7 @@ function NewThreadComposer({
 					location.hash = thread.id;
 			})}
 		>
+			<span className="dock-label">New thread</span>
 			<ComposerEditor
 				id="first-message"
 				ref={firstMessage}
@@ -1702,7 +1853,9 @@ function CategoryMenu({
 	const { busy, submit } = useSubmit(report);
 	return (
 		<details className="category-menu">
-			<summary>Category actions</summary>
+			<summary aria-label="Category actions">
+				<WorkspaceIcon name="more" />
+			</summary>
 			<form
 				method="post"
 				onSubmit={submit(async (form) => {
@@ -1753,6 +1906,13 @@ function CategoryMenu({
 	);
 }
 
+function directoryThreads(channel: Channel, chats: Chat[]) {
+	return chats.filter(
+		(chat) =>
+			chat.channel === channel.id && (channel.archived || !chat.archived),
+	);
+}
+
 function CategoryPane({
 	channel,
 	directory,
@@ -1770,22 +1930,18 @@ function CategoryPane({
 	menu: ReactNode;
 	compose: ReactNode;
 }) {
-	const threads = directory.chats.filter(
-		(chat) =>
-			chat.channel === channel.id && (channel.archived || !chat.archived),
-	);
+	const threads = directoryThreads(channel, directory.chats);
 	const { categoryFeed } = history;
 	const { categoryHeading, rememberThreadOpener } = focus;
 	return (
 		<section className="pane category-pane" key={channel.id}>
 			<div className="pane-head">
 				<div className="category-identity">
-					<span className="category-mark" aria-hidden="true">
-						#
-					</span>
 					<div>
 						<p className="eyebrow">
-							{channel.archived ? "Archived category" : "Category"}
+							{channel.archived
+								? "Workspace / Archived category"
+								: "Workspace / Category"}
 						</p>
 						<h1 ref={categoryHeading} tabIndex={-1}>
 							{channel.name}
@@ -1799,8 +1955,19 @@ function CategoryPane({
 				ref={categoryFeed}
 				data-category={channel.id}
 			>
+				<OrbitalPlate
+					directory={{
+						threads,
+						unread,
+						open: (chat) => rememberThreadOpener(chat, "plot"),
+					}}
+				/>
 				<h2 className="section-title">
-					Threads <span>{threads.length}</span>
+					Thread directory{" "}
+					<span>
+						{String(threads.length).padStart(2, "0")}{" "}
+						{threads.length === 1 ? "thread" : "threads"}
+					</span>
 				</h2>
 				{threads.length === 0 && (
 					<p className="empty">
@@ -1810,7 +1977,7 @@ function CategoryPane({
 					</p>
 				)}
 				<ul className="category-threads">
-					{threads.map((c) => {
+					{threads.map((c, index) => {
 						const count = unread.get(c.id) ?? 0;
 						return (
 							<li key={c.id}>
@@ -1821,18 +1988,20 @@ function CategoryPane({
 									}}
 								>
 									<span className="thread-row-icon">
-										<WorkspaceIcon name="thread" />
+										{String(index + 1).padStart(2, "0")}
 									</span>
-									<span className="thread-row-title">{c.title}</span>
-									{(c.archived === 1 || count > 0) && (
-										<span className="thread-row-meta">
-											{c.archived === 1 && (
-												<small className="badge">Archived</small>
-											)}
-											{count > 0 && (
-												<small className="badge">{count} unread</small>
-											)}
-										</span>
+									<span className="thread-row-title">
+										<span>{c.title}</span>
+										<small className="thread-detail">
+											{c.archived
+												? "Archived"
+												: count
+													? `${count} unread ${count === 1 ? "reply" : "replies"}`
+													: "Conversation · Read"}
+										</small>
+									</span>
+									{count > 0 && (
+										<span className="unread-locator" aria-hidden="true" />
 									)}
 									<WorkspaceIcon name="forward" />
 								</a>
@@ -1880,6 +2049,9 @@ function ThreadPane({
 		setAttachmentDrafts,
 	} = config;
 	const events = inbox.events?.filter((event) => event.chat === chat.id) ?? [];
+	const index = directoryThreads(channel, directory.chats).findIndex(
+		(item) => item.id === chat.id,
+	);
 	async function move(destination: string) {
 		const moved = await server.call("move_thread", {
 			id: chat.id,
@@ -1903,9 +2075,10 @@ function ThreadPane({
 		<Conversation
 			events={events}
 			alerts={alerts}
-			drawerOpen={obscured}
+			obscured={obscured}
 			onRead={inbox.onRead}
 			chat={chat}
+			sequence={index >= 0 ? String(index + 1).padStart(2, "0") : undefined}
 			channel={channel}
 			channels={directory.channels.filter((item) => !item.archived)}
 			profile={profile}
@@ -2023,7 +2196,11 @@ function Workspace(config: WorkspaceProps) {
 	);
 	useFirstMessageFocus(workspace, history);
 	const inbox = useWorkspaceInbox(server, report, alerts);
-	const profile = useWorkspaceProfile(server, report, route.settings);
+	const profile = useWorkspaceProfile(
+		server,
+		report,
+		route.settings ? "settings" : route.chat ? "thread" : "other",
+	);
 	useBackgroundAlerts(inbox.events, history.selected, obscured, alerts.notify);
 	const { unread, total } = unreadCounts(inbox.events);
 	const submission = useSubmit(report);
@@ -2062,18 +2239,13 @@ function Workspace(config: WorkspaceProps) {
 		<div
 			id="workspace"
 			ref={workspace}
-			data-global-view={route.settings || route.inbox}
+			data-global-view={route.settings || route.inbox || route.archive}
 		>
 			<WorkspaceCommandBar
 				route={route}
 				directory={directory}
 				setSearchOpen={setSearchOpen}
 				rememberThreadOpener={focus.rememberThreadOpener}
-			/>
-			<WorkspaceRail
-				selected={history.selected}
-				category={route.channel?.archived ? undefined : route.channel?.id}
-				total={total}
 			/>
 			<WorkspaceNav
 				channels={active.channels}
@@ -2121,28 +2293,40 @@ function AppearanceSettings() {
 	);
 	return (
 		<section className="settings-appearance" aria-labelledby="appearance">
-			<h2 id="appearance">Appearance</h2>
-			<label htmlFor="theme">Theme</label>
-			<select
-				id="theme"
-				value={theme}
-				onChange={(event) => {
-					const choice = event.currentTarget.value;
-					const { dataset } = document.documentElement;
-					if (choice === "system") delete dataset.theme;
-					else dataset.theme = choice;
-					setTheme(choice);
-					try {
-						localStorage.setItem("rothcold-theme", choice);
-					} catch {
-						// The choice still applies to this page when storage is unavailable.
-					}
-				}}
-			>
-				<option value="system">Follow system</option>
-				<option value="light">Light</option>
-				<option value="dark">Dark</option>
-			</select>
+			<h2 id="appearance" className="eyebrow">
+				02 / Appearance
+			</h2>
+			<fieldset className="theme-picker">
+				<legend>Browser theme</legend>
+				{(["system", "light", "dark"] as const).map((choice) => (
+					<label key={choice}>
+						<input
+							type="radio"
+							name="theme"
+							value={choice}
+							checked={theme === choice}
+							onChange={() => {
+								const { dataset } = document.documentElement;
+								if (choice === "system") delete dataset.theme;
+								else dataset.theme = choice;
+								setTheme(choice);
+								try {
+									localStorage.setItem("rothcold-theme", choice);
+								} catch {
+									// The choice still applies to this page when storage is unavailable.
+								}
+							}}
+						/>
+						<span>
+							{choice === "system"
+								? "System"
+								: choice === "light"
+									? "Light"
+									: "Dark"}
+						</span>
+					</label>
+				))}
+			</fieldset>
 		</section>
 	);
 }
@@ -2177,12 +2361,34 @@ function DeviceSettings({
 		};
 	}, [server, report]);
 	return (
-		<section className="pane">
+		<section className="pane settings-pane">
 			<div className="pane-head">
+				<p className="eyebrow">Workspace / Configuration</p>
 				<h1>Settings</h1>
 			</div>
 			<div className="pane-scroll">
-				<div className="settings-connection">
+				<nav className="settings-index" aria-label="Settings sections">
+					<p className="eyebrow">Section index</p>
+					{[
+						["connection", "Connection"],
+						["appearance", "Appearance"],
+						["profile-heading", "Profile"],
+						["device-list", "Device sessions"],
+					].map(([id, name], i) => (
+						<button
+							key={id}
+							type="button"
+							onClick={() =>
+								document.getElementById(id)?.scrollIntoView({ block: "start" })
+							}
+						>
+							<small>0{i + 1}</small>
+							{name}
+						</button>
+					))}
+				</nav>
+				<div className="settings-connection" id="connection">
+					<p className="eyebrow">01 / Connection</p>
 					<p>
 						Connected to <strong>{server.selection.backend.label}</strong>
 					</p>
@@ -2211,7 +2417,7 @@ function DeviceSettings({
 				</div>
 				<AppearanceSettings />
 				{children}
-				<h2>Signed-in devices</h2>
+				<h2 id="device-list">Device sessions</h2>
 				{devices && (
 					<ul className="items">
 						{devices.devices.map(({ id, name, created_at, expires_at }) => (
@@ -2315,38 +2521,42 @@ function ConnectScreen({
 }) {
 	return (
 		<section id="gate">
-			<p className="eyebrow">Private workspace</p>
+			<p className="eyebrow">01 / Verify server</p>
 			<h1>Connect to a server</h1>
 			<p>
 				Choose a trusted backend and enter the Noise pin verified independently
 				with its operator.
 			</p>
 			<form method="post" onSubmit={submit}>
-				<label htmlFor="server-address">Trusted backend</label>
-				<select
-					id="server-address"
-					value={selected}
-					required
-					disabled={busy || !backends.length}
-					onChange={(event) => choose(event.target.value)}
-				>
-					{backends.map(({ id, label }) => (
-						<option key={id} value={id}>
-							{label}
-						</option>
-					))}
-				</select>
-				<label htmlFor="responder-pin">Trusted Noise pin</label>
-				<input
-					id="responder-pin"
-					value={pin}
-					required
-					maxLength={64}
-					disabled={busy}
-					autoComplete="off"
-					spellCheck={false}
-					onChange={(event) => updatePin(event.target.value)}
-				/>
+				<div className="gate-field">
+					<label htmlFor="server-address">Trusted backend</label>
+					<select
+						id="server-address"
+						value={selected}
+						required
+						disabled={busy || !backends.length}
+						onChange={(event) => choose(event.target.value)}
+					>
+						{backends.map(({ id, label }) => (
+							<option key={id} value={id}>
+								{label}
+							</option>
+						))}
+					</select>
+				</div>
+				<div className="gate-field">
+					<label htmlFor="responder-pin">Trusted Noise pin</label>
+					<input
+						id="responder-pin"
+						value={pin}
+						required
+						maxLength={64}
+						disabled={busy}
+						autoComplete="off"
+						spellCheck={false}
+						onChange={(event) => updatePin(event.target.value)}
+					/>
+				</div>
 				<div className="rename-actions">
 					<button
 						className="primary-action"
@@ -2384,28 +2594,32 @@ function LoginScreen({
 }) {
 	return (
 		<section id="gate">
-			<p className="eyebrow">Private workspace</p>
+			<p className="eyebrow">02 / Sign in</p>
 			<h1>Sign in</h1>
 			<p>
 				Connected to <strong>{backend.label}</strong> with a verified Noise pin.
 			</p>
 			<form method="post" onSubmit={submit}>
-				<label htmlFor="token">Owner token</label>
-				<input
-					id="token"
-					name="token"
-					type="password"
-					required
-					maxLength={512}
-					autoComplete="off"
-				/>
-				<label htmlFor="device-name">Device name (optional)</label>
-				<input
-					id="device-name"
-					name="name"
-					maxLength={80}
-					placeholder="Web browser"
-				/>
+				<div className="gate-field">
+					<label htmlFor="token">Owner token</label>
+					<input
+						id="token"
+						name="token"
+						type="password"
+						required
+						maxLength={512}
+						autoComplete="off"
+					/>
+				</div>
+				<div className="gate-field">
+					<label htmlFor="device-name">Device name (optional)</label>
+					<input
+						id="device-name"
+						name="name"
+						maxLength={80}
+						placeholder="Web browser"
+					/>
+				</div>
 				<div className="rename-actions">
 					<button className="primary-action" type="submit" disabled={busy}>
 						Open workspace
@@ -2655,13 +2869,19 @@ function App() {
 		<>
 			{gate.page !== "workspace" && (
 				<header>
-					<img className="mark" src="/brand/icon-dark.svg" alt="" />
-					rothcold-agent <span className="sub">Hermes</span>
+					<div className="masthead-brand gate-brand">
+						<MeridianMark />
+						<span>
+							rothcold<small>Workspace</small>
+						</span>
+					</div>
+					<span className="sub">Private workspace</span>
 				</header>
 			)}
 			<main
 				className={gate.page === "workspace" ? "workspace-main" : "gate-main"}
 			>
+				{gate.page !== "workspace" && <OrbitalPlate />}
 				{gate.page === "workspace" && (
 					<Workspace
 						key={gate.client.key}

@@ -113,7 +113,7 @@ extension WireLink {
         do {
             let handle = try FileHandle(forWritingTo: file.url)
             defer { try? handle.close() }
-            try await receiveFile(item.size, into: handle)
+            _ = try await receiveFile(item.size) { try handle.write(contentsOf: $0) }
             try handle.synchronize()
             return file
         } catch {
@@ -122,24 +122,57 @@ extension WireLink {
         }
     }
 
-    private func receiveFile(_ size: UInt64, into handle: FileHandle) async throws {
+    func downloadAvatar(id: String, isCurrent: @Sendable () async -> Bool) async throws -> (NativeAttachment, Data)? {
+        guard await isCurrent() else { return nil }
+        try await send(.download(id: id), timeout: 3)
+        guard case .downloadStart(let item) = try await receive(timeout: 3), item.id == id else {
+            throw APIError.incompatible
+        }
+        guard item.size > 0, item.size <= UploadPurpose.avatar.limit, item.kind == "image",
+              ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(item.mime) else {
+            try await cancelDownload(timeout: 3)
+            return nil
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        var data = Data(capacity: Int(item.size))
+        let completed = try await receiveFile(item.size, timeout: 3, shouldContinue: {
+            guard ContinuousClock.now < deadline else { return false }
+            return await isCurrent()
+        }) { data.append($0) }
+        return completed ? (item, data) : nil
+    }
+
+    private func receiveFile(_ size: UInt64, timeout: TimeInterval = 30,
+                             shouldContinue: () async -> Bool = { true },
+                             consume: (Data) throws -> Void) async throws -> Bool {
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         var sequence: UInt32 = 0
         var remaining = size
-        while remaining > 0 {
+        while true {
+            if !(await shouldContinue()) {
+                try await cancelDownload(timeout: timeout)
+                return false
+            }
             try checkTransfer(deadline)
-            try await send(.downloadNext)
+            try await send(.downloadNext, timeout: timeout)
+            let reply = try await receive(timeout: timeout)
+            if remaining == 0 {
+                guard case .downloadComplete = reply else { throw APIError.incompatible }
+                return true
+            }
             let count = Int(min(remaining, UInt64(nativeChunkBytes())))
-            guard case .downloadChunk(let next, let bytes) = try await receive(), next == sequence, bytes.count == count else {
+            guard case .downloadChunk(let next, let bytes) = reply, next == sequence, bytes.count == count else {
                 throw APIError.incompatible
             }
-            try handle.write(contentsOf: bytes)
+            try consume(bytes)
             sequence += 1
             remaining -= UInt64(count)
         }
-        try checkTransfer(deadline)
-        try await send(.downloadNext)
-        guard case .downloadComplete = try await receive() else { throw APIError.incompatible }
+    }
+
+    private func cancelDownload(timeout: TimeInterval) async throws {
+        try await send(.downloadCancel, timeout: timeout)
+        guard case .downloadCancelled = try await receive(timeout: timeout) else { throw APIError.incompatible }
     }
 
     private func checkTransfer(_ deadline: ContinuousClock.Instant) throws {

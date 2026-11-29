@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
+const { themeScreens } = require('./browser-theme.cjs');
 
 module.exports = async function workspaceArchive(page, origin, assertLayout, { complete, post, pages, eventually }) {
   const sidebar = page.getByRole('complementary', {name:'Workspace navigation'});
@@ -10,7 +11,13 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   const inbox = page.locator('.inbox-pane');
   async function shot(view, width, height, containers) {
     await assertLayout(page, width, height, containers);
-    if (process.env.SHOTS) await page.screenshot({path:path.join(process.env.SHOTS, `${view}-${width}x${height}.png`)});
+    if (view === 'workspace-archive') {
+      await themeScreens(page, 'orbital-archive', [['.archive-pane h1'], ['.archive-pane .items a'], ['.archive-pane .items a small']]);
+    } else if (view === 'archived-thread') {
+      await themeScreens(page, 'orbital-archived-thread', [['.archive-notice']]);
+    } else if (process.env.SHOTS) {
+      await page.screenshot({path:path.join(process.env.SHOTS, `${view}-${width}x${height}.png`)});
+    }
   }
   async function categoryAction(name) {
     const menu = categoryPane.locator('.category-menu');
@@ -40,6 +47,8 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   await complete(second.id, 'Second archive reply', undefined, parked.slice(1));
   await page.getByText('Second archive reply', {exact:true}).waitFor();
   await reply.fill('Draft survives thread archive');
+  const controls = page.getByRole('button', {name:'Thread controls'});
+  await controls.click();
   await page.getByRole('button', {name:'Archive thread', exact:true}).click();
   await page.getByText('Restore this thread to reply.', {exact:true}).waitFor();
   assert.equal(await reply.count(), 0);
@@ -123,10 +132,11 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   await categoryAction('Restore category');
   await page.locator('#first-message').waitFor();
   assert.equal(await page.locator('#first-message').innerText(), 'Draft survives category rename and archive');
-  await categoryPane.locator(`a[href="${kept}"]`).getByText('Keep this thread', {exact:true}).waitFor();
+  await categoryPane.locator(`.category-threads a[href="${kept}"]`).getByText('Keep this thread', {exact:true}).waitFor();
   assert.equal(await categoryPane.locator(`a[href="${parked}"]`).count(), 0);
   await page.evaluate((hash) => { window.location.hash = hash; }, parked);
   await page.getByText('Restore this thread to reply.', {exact:true}).waitFor();
+  await controls.click();
   await page.getByRole('button', {name:'Restore thread', exact:true}).click();
   await reply.waitFor();
   assert.equal(await reply.innerText(), 'Draft survives thread archive');
@@ -134,10 +144,11 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   await page.evaluate(() => { document.documentElement.style.fontSize = '125%'; });
   const archiveControl = page.locator('.thread-archive button');
   for (const [width,height] of [[390,360],[320,420]]) {
-    await assertLayout(page, width, height, '.pane-head, #turns, #compose', '.thread-archive button');
+    await controls.click();
+    await assertLayout(page, width, height, '.thread-controls, #turns, #compose', '.thread-archive button');
     await page.waitForFunction(() => {
       const button = document.querySelector('.thread-archive button').getBoundingClientRect();
-      const head = document.querySelector('.conversation .pane-head').getBoundingClientRect();
+      const head = document.querySelector('.thread-controls').getBoundingClientRect();
       return button.top >= head.top && button.bottom <= head.bottom;
     });
     await shot('thread-archive-control-text125', width, height, '.pane-head, #turns, #compose');
@@ -145,7 +156,9 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
     await page.keyboard.press('Enter');
     await page.getByText('Restore this thread to reply.', {exact:true}).waitFor();
     assert.equal(await reply.count(), 0);
-    assert(await archiveControl.evaluate(el => document.activeElement === el));
+    assert(await controls.evaluate(el => document.activeElement === el));
+    await controls.press('Enter');
+    await archiveControl.focus();
     await page.keyboard.press('Enter');
     await reply.waitFor();
     assert.equal(await reply.innerText(), 'Draft survives thread archive');

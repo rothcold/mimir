@@ -10,27 +10,16 @@ struct FilePreview: View {
     @State private var exporting = false
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    WorkspaceHeading(file.attachment.filename, palette: palette)
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(file.attachment.size), countStyle: .file))
-                        .foregroundStyle(palette.secondary)
-                    preview
-                    Button("Save to Files", systemImage: "square.and.arrow.down") {
-                        Task { if await authorizeExport() { exporting = true } }
-                    }
-                        .buttonStyle(ActionStyle(palette: palette, primary: true))
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
+        WorkspaceSheet(title: file.attachment.filename, section: "File / Attachment", palette: palette, done: { dismiss() }) {
+            Text(ByteCountFormatter.string(fromByteCount: Int64(file.attachment.size), countStyle: .file))
+                .foregroundStyle(palette.secondary)
+            preview
+            Button("Save to Files", systemImage: "square.and.arrow.down") {
+                Task { if await authorizeExport() { exporting = true } }
             }
-            .background(palette.canvas.ignoresSafeArea())
-            .foregroundStyle(palette.body)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+            .buttonStyle(ActionStyle(palette: palette, primary: true))
         }
+        .presentationDetents([.fraction(0.82), .large])
         .sheet(isPresented: $exporting) { FileExport(url: file.url) }
     }
 
@@ -45,8 +34,10 @@ struct FilePreview: View {
                   item.kind == "audio" && item.mime.hasPrefix("audio/") {
             LocalPlayer(url: file.url, audio: item.kind == "audio")
         } else {
-            Label("Download only. This file won’t be previewed.", systemImage: "doc")
-                .foregroundStyle(palette.secondary)
+            WorkspaceCard(palette: palette) {
+                Label("Download only. This file won’t be previewed.", systemImage: "doc")
+                    .foregroundStyle(palette.body)
+            }
         }
     }
 }

@@ -10,7 +10,6 @@ import {
 import { EditorContent, useEditor } from "@tiptap/react";
 import { StarterKit } from "@tiptap/starter-kit";
 import {
-	useEffect,
 	useImperativeHandle,
 	useLayoutEffect,
 	useRef,
@@ -209,24 +208,6 @@ const toolbarItems: ToolbarItem[] = [
 	},
 ];
 
-const compactComposer = "(max-width: 760px), (max-height: 510px)";
-type ToolbarMode = "auto" | "open" | "closed";
-
-function useComposerToolbar() {
-	const [compact, setCompact] = useState(
-		() => matchMedia(compactComposer).matches,
-	);
-	const [mode, setMode] = useState<ToolbarMode>("auto");
-	useEffect(() => {
-		const media = matchMedia(compactComposer);
-		const sync = () => setCompact(media.matches);
-		media.addEventListener("change", sync);
-		return () => media.removeEventListener("change", sync);
-	}, []);
-	const open = mode === "open" || (mode === "auto" && !compact);
-	return { mode, open, toggle: () => setMode(open ? "closed" : "open") };
-}
-
 type ComposerProps = {
 	id: string;
 	label: string;
@@ -408,19 +389,12 @@ function useComposerDocument({
 function ComposerToolbar({
 	editor,
 	blocked,
-	mode,
 }: {
 	editor: Editor | null;
 	blocked: boolean;
-	mode: ToolbarMode;
 }) {
 	return (
-		<div
-			className="composer-toolbar"
-			data-toolbar-mode={mode}
-			role="toolbar"
-			aria-label="Formatting"
-		>
+		<div className="composer-toolbar" role="toolbar" aria-label="Formatting">
 			{toolbarItems.map((item, index) => (
 				<span className="toolbar-slot" key={item.icon}>
 					{item.sepBefore && (
@@ -453,17 +427,13 @@ function ComposerToolbar({
 export function ComposerEditor({ actions, ...documentProps }: ComposerProps) {
 	const { editor, tooLong, errorId, slashMenu } =
 		useComposerDocument(documentProps);
-	const toolbar = useComposerToolbar();
-	const toggleLabel = toolbar.open ? "Hide formatting" : "Show formatting";
+	const [showFormatting, setShowFormatting] = useState(false);
+	const toggleLabel = showFormatting ? "Hide formatting" : "Show formatting";
 	return (
 		<>
 			{slashMenu}
-			{toolbar.open && (
-				<ComposerToolbar
-					editor={editor}
-					blocked={documentProps.blocked}
-					mode={toolbar.mode}
-				/>
+			{showFormatting && (
+				<ComposerToolbar editor={editor} blocked={documentProps.blocked} />
 			)}
 			<EditorContent className="composer-editor-wrap" editor={editor} />
 			{actions(
@@ -476,11 +446,11 @@ export function ComposerEditor({ actions, ...documentProps }: ComposerProps) {
 					className="quiet composer-icon-button has-tip"
 					type="button"
 					aria-label={toggleLabel}
-					aria-pressed={toolbar.open}
+					aria-pressed={showFormatting}
 					data-tip={toggleLabel}
 					disabled={documentProps.blocked}
 					onMouseDown={(event) => event.preventDefault()}
-					onClick={toolbar.toggle}
+					onClick={() => setShowFormatting(!showFormatting)}
 				>
 					<WorkspaceIcon name="format" />
 				</button>,

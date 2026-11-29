@@ -12,19 +12,57 @@ struct SettingsView<ChangeServer: View>: View {
     @State private var signingOut = false
 
     var body: some View {
-        WorkspaceHeading("Settings", palette: palette)
+        WorkspaceHeading("Settings", palette: palette, section: "Workspace / Configuration")
         if let selection = workspace.selection {
             Label(selection.address, systemImage: "checkmark.shield")
                 .font(.callout.monospaced()).foregroundStyle(palette.secondary)
         }
-        WorkspaceCard(palette: palette) {
-            Picker("Appearance", selection: $appearance) {
-                ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
-            }
-        }
+        appearanceMenu
         accountSection
         deviceSection
         changeServer
+    }
+
+    private var appearanceMenu: some View {
+        Menu {
+            Picker("Appearance", selection: $appearance) {
+                ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    appearanceLabel.fixedSize()
+                    Spacer(minLength: 8)
+                    appearanceSelection.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    appearanceLabel
+                    appearanceSelection
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Appearance")
+        .accessibilityValue(appearance)
+        .accessibilityIdentifier("appearancePicker")
+    }
+
+    private var appearanceLabel: some View {
+        Text("Appearance").font(.headline).foregroundStyle(palette.title)
+    }
+
+    private var appearanceSelection: some View {
+        HStack(spacing: 6) {
+            Text(appearance)
+            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+        }
+        .font(.callout)
+        .foregroundStyle(palette.accent)
     }
 
     private var accountSection: some View {
@@ -47,31 +85,58 @@ struct SettingsView<ChangeServer: View>: View {
 
     private func identityCard(_ role: Workspace.IdentityRole, _ identity: Profile.Identity) -> some View {
         WorkspaceCard(palette: palette) {
-            Text(role == .owner ? "Owner profile" : "Agent profile").font(.headline).foregroundStyle(palette.title)
-            Text(identity.name.isEmpty ? "Unnamed" : identity.name)
-            Button("Edit \(role.rawValue) name") {
-                edit = EditName(title: "Edit \(role.rawValue) name", value: identity.name) { name in
-                    await workspace.settingsProfile(role, patch: IdentityPatch(name: name))
+            HStack(spacing: 12) {
+                if let avatarID = identity.avatar {
+                    Button { Task { await workspace.download(avatarID) } } label: {
+                        ProfileAvatarView(role: role, image: workspace.identityAvatar(role), size: 40, palette: palette)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("View \(role.rawValue) avatar")
+                } else {
+                    ProfileAvatarView(role: role, image: nil, size: 40, palette: palette)
+                        .frame(width: 44, height: 44)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    InstrumentLabel(text: role == .owner ? "Owner profile" : "Agent profile", palette: palette)
+                    Text(workspace.identityName(role)).font(.title3.bold()).foregroundStyle(palette.title)
                 }
             }
-            .buttonStyle(ActionStyle(palette: palette))
-            if let avatar = identity.avatar {
-                Button("View \(role.rawValue) avatar", systemImage: "person.crop.circle") { Task { await workspace.download(avatar) } }
-                    .buttonStyle(ActionStyle(palette: palette))
-                Button("Clear avatar") {
+            ViewThatFits(in: .horizontal) {
+                HStack { identityActions(role, identity, singleLine: true) }
+                VStack { identityActions(role, identity, singleLine: false) }
+            }
+            .buttonStyle(ActionStyle(palette: palette, compact: true))
+            if identity.avatar != nil {
+                Button("Clear \(role.rawValue) avatar") {
                     Task { await workspace.settingsProfile(role, patch: IdentityPatch(avatar: .clear)) }
                 }
                 .buttonStyle(ActionStyle(palette: palette))
             }
-            Button("Choose \(role.rawValue) avatar") { avatarRole = role; picking = true }
-                .buttonStyle(ActionStyle(palette: palette))
+        }
+    }
+
+    @ViewBuilder private func identityActions(_ role: Workspace.IdentityRole, _ identity: Profile.Identity,
+                                              singleLine: Bool) -> some View {
+        Button {
+            edit = EditName(title: "Edit \(role.rawValue) name", value: identity.name) { name in
+                await workspace.settingsProfile(role, patch: IdentityPatch(name: name))
+            }
+        } label: {
+            Text("Edit \(role.rawValue) name").fixedSize(horizontal: singleLine, vertical: true)
+        }
+        Button {
+            avatarRole = role
+            picking = true
+        } label: {
+            Text("Choose \(role.rawValue) avatar").fixedSize(horizontal: singleLine, vertical: true)
         }
     }
 
     private var backendActions: some View {
         WorkspaceCard(palette: palette) {
             Text("Backend profiles").font(.headline).foregroundStyle(palette.title)
-            Button("Sync agent profile") { Task { await workspace.syncProfile(nil) } }
+            Button("Sync agent profile", systemImage: "arrow.clockwise") { Task { await workspace.syncProfile(nil) } }
                 .buttonStyle(ActionStyle(palette: palette))
             ForEach(workspace.backends) { backend in
                 VStack(alignment: .leading, spacing: 6) {
@@ -93,9 +158,10 @@ struct SettingsView<ChangeServer: View>: View {
             ForEach(workspace.devices) { device in
                 let current = device.id == workspace.device?.id
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(device.name + (current ? " (this device)" : ""))
+                    Label(device.name + (current ? " (this device)" : ""), systemImage: current ? "iphone" : "display")
                         .font(.callout.bold())
-                    Text("Expires \(Date(timeIntervalSince1970: Double(device.expiresAt)), format: .dateTime.month(.abbreviated).day().year())")
+                        .foregroundStyle(palette.title)
+                    Text("Expires \(Date(timeIntervalSince1970: Double(device.expiresAt)), format: .dateTime.year().month(.abbreviated).day())")
                         .font(.caption).foregroundStyle(palette.secondary)
                     if !current {
                         Button("Revoke \(device.name)", role: .destructive) { revoke = device }

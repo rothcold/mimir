@@ -8,6 +8,8 @@ struct ConversationView<Feedback: View>: View {
     let foreground: Bool
     @ViewBuilder let feedback: Feedback
     @State private var rename: EditName?
+    @State private var managesThread = false
+    @State private var movingThread = false
     @State private var release: Turn?
     @State private var composerModal = false
     @State private var positioned = false
@@ -34,7 +36,9 @@ struct ConversationView<Feedback: View>: View {
     }
 
     private var thread: DirectoryThread? { workspace.directory?.threads.first { $0.id == chat } }
-    private var allowsRead: Bool { foreground && positioned && rename == nil && release == nil && !composerModal }
+    private var allowsRead: Bool {
+        foreground && positioned && rename == nil && release == nil && !composerModal && !managesThread
+    }
     private var archived: Bool { thread.map { workspace.directory?.isArchived($0) == true } ?? false }
 
     var body: some View {
@@ -58,13 +62,18 @@ struct ConversationView<Feedback: View>: View {
                     .padding(12)
                     .background(alignment: .top) { palette.line.frame(height: 1) }
             } else if thread != nil {
-                MessageComposer(workspace: workspace, palette: palette, scope: .thread(chat)) { composerModal = $0 }
+                MessageComposer(workspace: workspace, palette: palette, scope: .thread(chat), presentationChanged: { composerModal = $0 })
             }
         }
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity)
         .background(palette.thread.ignoresSafeArea(edges: .bottom))
-        .editName($rename)
+        .sheet(isPresented: $managesThread, onDismiss: {
+            movingThread = false
+            rename = nil
+        }) {
+            threadManagement
+        }
         .onChange(of: allowsRead) { _, allowed in if !allowed { workspace.suspendReadReceipts() } }
     }
 
@@ -75,27 +84,54 @@ struct ConversationView<Feedback: View>: View {
                 .disabled(workspace.busy)
             VStack(alignment: .leading, spacing: 2) {
                 if let thread, let category = workspace.directory?.categories.first(where: { $0.id == thread.channel }) {
-                    Text(archived ? "\(category.name) · Archived" : category.name)
-                        .font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
+                    InstrumentLabel(text: archived ? "\(category.name) / Archived" : category.name, palette: palette)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("threadCategory")
                 }
                 Text(thread?.title ?? "Thread")
                     .font(.headline).foregroundStyle(palette.title).lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("threadHeading")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("threadHeading")
-            Menu {
-                if let thread { threadActions(thread) }
-                Button("Refresh conversation", systemImage: "arrow.clockwise") { Task { await workspace.refresh() } }
-            } label: {
-                threadIcon("ellipsis.circle")
-            }
+            Button { managesThread = true } label: { threadIcon("ellipsis") }
             .accessibilityLabel("Manage thread")
             .disabled(workspace.busy)
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 4)
-        .background(alignment: .bottom) { palette.line.frame(height: 1) }
+        .background(palette.directory)
+        .overlay(alignment: .bottom) { palette.navigationDivider.frame(height: 1) }
+    }
+
+    private var threadManagement: some View {
+        WorkspaceSheet(title: movingThread ? "Move thread" : "Manage thread", section: "Thread / Options",
+                       palette: palette, done: { managesThread = false }) {
+            Group {
+                if movingThread {
+                    Button("Manage thread", systemImage: "chevron.left") { movingThread = false }
+                    ForEach(moveTargets) { category in
+                        Button(category.name, systemImage: "folder") {
+                            managesThread = false
+                            Task { await workspace.mutate(.moveThread(id: chat, channel: category.id), .threadMoved) }
+                        }
+                    }
+                } else {
+                    Button("Refresh conversation", systemImage: "arrow.clockwise") {
+                        managesThread = false
+                        Task { await workspace.refresh() }
+                    }
+                    if let thread { threadActions(thread) }
+                }
+            }
+            .disabled(workspace.busy)
+        }
+        .buttonStyle(SheetRowStyle(palette: palette))
+        .presentationDetents([.medium, .large])
+    }
+
+    private var moveTargets: [DirectoryCategory] {
+        workspace.directory?.categories.filter { !$0.archived && $0.id != thread?.channel } ?? []
     }
 
     @ViewBuilder private func threadActions(_ thread: DirectoryThread) -> some View {
@@ -104,21 +140,17 @@ struct ConversationView<Feedback: View>: View {
                 await workspace.mutate(.renameThread(id: chat, title: title), .threadRenamed)
             }
         }
+        .editName($rename)
         if !archived {
-            let categories = workspace.directory?.categories.filter { !$0.archived && $0.id != thread.channel } ?? []
-            Menu("Move thread", systemImage: "folder") {
-                ForEach(categories) { category in
-                    Button(category.name) {
-                        Task { await workspace.mutate(.moveThread(id: chat, channel: category.id), .threadMoved) }
-                    }
-                }
-            }
-            .disabled(categories.isEmpty)
+            Button("Move thread", systemImage: "folder") { movingThread = true }
+                .disabled(moveTargets.isEmpty)
         }
         Button(thread.archived ? "Restore thread" : "Archive thread", systemImage: "archivebox") {
+            managesThread = false
             Task { await workspace.mutate(.archiveThread(id: chat, archived: !thread.archived), .archived) }
         }
         Button("Mark whole thread read", systemImage: "checkmark.circle") {
+            managesThread = false
             Task { await workspace.mutate(.readThread(chat: chat), .ok) }
         }
     }
@@ -200,7 +232,7 @@ struct ConversationView<Feedback: View>: View {
     private func turnMessages(_ turn: Turn) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if !turn.text.isEmpty || !turn.attachments.isEmpty {
-                MessageRow("You", icon: "person", palette: palette) {
+                MessageRow(workspace: workspace, role: .owner, kind: "Message", palette: palette) {
                     if !turn.text.isEmpty { Text(verbatim: turn.text).textSelection(.enabled) }
                     ForEach(turn.attachments) { file in
                         Button {
@@ -208,7 +240,10 @@ struct ConversationView<Feedback: View>: View {
                         } label: {
                             Label("Open \(file.filename)", systemImage: "paperclip")
                                 .font(.callout).multilineTextAlignment(.leading)
-                                .frame(minHeight: 44, alignment: .leading)
+                                .foregroundStyle(palette.accent)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .background(palette.panel, in: RoundedRectangle(cornerRadius: 8))
                                 .contentShape(Rectangle())
                         }
                         .disabled(workspace.busy)
@@ -218,7 +253,8 @@ struct ConversationView<Feedback: View>: View {
             let updates = workspace.updates[turn.id] ?? []
             let activity = updates.filter { $0.choices.isEmpty }
             if turn.state != .answered || !updates.isEmpty || turn.answer != nil {
-                MessageRow("Agent", icon: "sparkle", palette: palette, agent: true) {
+                MessageRow(workspace: workspace, role: .agent,
+                           kind: turn.answer != nil ? "Reply" : updates.isEmpty ? "Turn state" : "Activity", palette: palette) {
                     if turn.state != .answered {
                         Text(stateLabel(turn.state))
                             .font(.caption).foregroundStyle(palette.secondary)
@@ -258,18 +294,34 @@ struct ConversationView<Feedback: View>: View {
     }
 
     private func updateCard(_ update: TurnUpdate) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(update.choices.isEmpty ? update.kind.rawValue.capitalized : "Approval requested")
-                .font(.caption.bold()).foregroundStyle(palette.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            let approval = !update.choices.isEmpty
+            InstrumentLabel(text: approval ? "Approval requested" : update.kind.rawValue,
+                            palette: palette, foreground: approval ? palette.warning : palette.secondary)
             Text(verbatim: update.text).font(.callout).textSelection(.enabled)
-            ForEach(update.choices) { choice in
-                Button(choice.label) { Task { await workspace.decide(chat: chat, id: update.id, choice: choice) } }
-                    .buttonStyle(ActionStyle(palette: palette)).disabled(workspace.busy)
+            if approval {
+                ViewThatFits(in: .horizontal) {
+                    HStack { approvalChoices(update, singleLine: true) }
+                    VStack { approvalChoices(update, singleLine: false) }
+                }
             }
         }
-        .padding(.vertical, 4)
-        .padding(.leading, 8)
-        .overlay(alignment: .leading) { palette.line.frame(width: 2) }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(update.choices.isEmpty ? palette.panel : palette.warningSurface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .leading) { (update.choices.isEmpty ? palette.line : palette.warning).frame(width: 2).padding(.vertical, 6) }
+    }
+
+    private func approvalChoices(_ update: TurnUpdate, singleLine: Bool) -> some View {
+        ForEach(update.choices) { choice in
+            Button {
+                Task { await workspace.decide(chat: chat, id: update.id, choice: choice) }
+            } label: {
+                Text(choice.label).fixedSize(horizontal: singleLine, vertical: true)
+            }
+            .buttonStyle(ActionStyle(palette: palette))
+            .disabled(workspace.busy)
+        }
     }
 
     private func stateLabel(_ state: Turn.State) -> String {
@@ -292,32 +344,73 @@ private func threadIcon(_ name: String) -> some View {
 }
 
 private struct MessageRow<Content: View>: View {
-    let name: String
-    let icon: String
+    let workspace: Workspace
+    let role: Workspace.IdentityRole
+    let kind: String
     let palette: Palette
-    let agent: Bool
     @ViewBuilder let content: Content
 
-    init(_ name: String, icon: String, palette: Palette, agent: Bool = false, @ViewBuilder content: () -> Content) {
-        self.name = name
-        self.icon = icon
-        self.palette = palette
-        self.agent = agent
-        self.content = content()
-    }
-
     var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: icon).font(.system(size: 14, weight: .medium))
-                .frame(width: 28, height: 28)
-                .foregroundStyle(agent ? palette.accent : palette.title)
-                .background(agent ? palette.active : palette.navigation, in: RoundedRectangle(cornerRadius: 7))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name).font(.subheadline.bold()).foregroundStyle(palette.title)
+        HStack(alignment: .top, spacing: 12) {
+            ProfileAvatarView(role: role, image: workspace.identityAvatar(role), size: 28, palette: palette)
+                .background(alignment: .bottom) { palette.line.frame(width: 1).offset(y: 7) }
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) { metadata }
+                    VStack(alignment: .leading, spacing: 4) { metadata }
+                }
                 content
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var metadata: some View {
+        Text(workspace.identityName(role)).font(.subheadline.bold()).foregroundStyle(palette.title)
+        InstrumentLabel(text: kind, palette: palette)
+    }
+}
+
+struct ProfileAvatarView: View {
+    let role: Workspace.IdentityRole
+    let image: CGImage?
+    let size: CGFloat
+    let palette: Palette
+
+    var body: some View {
+        let shape = ProfileAvatarShape(role: role)
+        ZStack {
+            palette.input
+            if let image {
+                Image(decorative: image, scale: 1).resizable().scaledToFill()
+            } else {
+                Image(systemName: role == .agent ? "sparkle" : "person")
+                    .font(.system(size: size / 2, weight: .medium))
+                    .foregroundStyle(role == .agent ? palette.accent : palette.title)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay { shape.stroke(palette.border, lineWidth: 1) }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ProfileAvatarShape: Shape {
+    let role: Workspace.IdentityRole
+
+    func path(in rect: CGRect) -> Path {
+        guard role == .agent else {
+            return RoundedRectangle(cornerRadius: rect.width * 0.22).path(in: rect)
+        }
+        let shoulder = rect.height / 4
+        return Path { path in
+            path.addLines([
+                CGPoint(x: rect.midX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY + shoulder),
+                CGPoint(x: rect.maxX, y: rect.maxY - shoulder), CGPoint(x: rect.midX, y: rect.maxY),
+                CGPoint(x: rect.minX, y: rect.maxY - shoulder), CGPoint(x: rect.minX, y: rect.minY + shoulder),
+            ])
+            path.closeSubpath()
         }
     }
 }
@@ -357,6 +450,7 @@ struct MessageComposer: View {
     let workspace: Workspace
     let palette: Palette
     let scope: Workspace.DraftScope
+    var focusChanged: (Bool) -> Void = { _ in }
     var presentationChanged: (Bool) -> Void = { _ in }
     @State private var picker = false
     @State private var commands = false
@@ -374,6 +468,12 @@ struct MessageComposer: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if pending {
+                InstrumentLabel(text: "Draft recovery", palette: palette, foreground: palette.warning)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 6)
+            }
             editor
             if pending {
                 HStack {
@@ -388,13 +488,18 @@ struct MessageComposer: View {
                 controls
             }
         }
-        .padding(4)
-        .background(palette.input, in: RoundedRectangle(cornerRadius: 10))
+        .padding(6)
+        .background(pending ? palette.warningSurface : palette.input, in: RoundedRectangle(cornerRadius: 12))
         .overlay {
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(focused ? palette.accent : palette.border, lineWidth: focused ? 2 : 1)
                 .allowsHitTesting(false)
         }
+        .overlay(alignment: .topLeading) {
+            (pending ? palette.warning : palette.accent).frame(width: 40, height: 2)
+                .padding(.leading, 12).allowsHitTesting(false)
+        }
+        .onChange(of: focused) { _, editing in focusChanged(editing) }
         .confirmationDialog("Unlock the draft?", isPresented: $unlock, titleVisibility: .visible) {
             Button("Unlock draft", role: .destructive) { workspace.discardPending(scope) }
         } message: {
@@ -442,6 +547,25 @@ struct MessageComposer: View {
     }
 
     private var controls: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                composerTools
+                Spacer(minLength: 4)
+                keyboardDismiss
+                sendButton(singleLine: true)
+            }
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(spacing: 0) {
+                    composerTools
+                    Spacer(minLength: 0)
+                    keyboardDismiss
+                }
+                sendButton(singleLine: false)
+            }
+        }
+    }
+
+    private var composerTools: some View {
         HStack(spacing: 0) {
             Button { focused = false; picker = true } label: { threadIcon("paperclip") }
                 .accessibilityLabel("Attach files")
@@ -450,21 +574,29 @@ struct MessageComposer: View {
                 .accessibilityLabel("Slash commands")
                 .disabled(!editable)
             if !draft.attachments.isEmpty { attachmentMenu }
-            Spacer(minLength: 0)
-            if focused {
-                Button { focused = false } label: { threadIcon("keyboard.chevron.compact.down") }
-                    .accessibilityLabel("Dismiss keyboard")
-            }
-            Button(action: send) {
-                Text(sendTitle).font(.callout.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .foregroundStyle(canSend ? palette.actionText : palette.secondary)
-                    .background(canSend ? palette.action : palette.thread, in: RoundedRectangle(cornerRadius: 7))
-                    .contentShape(Rectangle())
-            }
-            .disabled(!canSend)
         }
+        .foregroundStyle(palette.accent)
+    }
+
+    @ViewBuilder private var keyboardDismiss: some View {
+        if focused {
+            Button { focused = false } label: { threadIcon("keyboard.chevron.compact.down") }
+                .foregroundStyle(palette.accent)
+                .accessibilityLabel("Dismiss keyboard")
+        }
+    }
+
+    private func sendButton(singleLine: Bool) -> some View {
+        Button(action: send) {
+            Text(sendTitle).font(.callout.weight(.semibold))
+                .fixedSize(horizontal: singleLine, vertical: true)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 44, minHeight: 44)
+                .foregroundStyle(canSend ? palette.actionText : palette.secondary)
+                .background(canSend ? palette.action : palette.panel, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .disabled(!canSend)
     }
 
     private var retryControls: some View {
@@ -475,8 +607,8 @@ struct MessageComposer: View {
     }
 
     private var unlockButton: some View {
-        Button("Unlock draft", role: .destructive) { unlock = true }
-            .font(.callout).padding(.horizontal, 8).frame(minHeight: 44)
+        Button("Unlock draft") { unlock = true }
+            .buttonStyle(ActionStyle(palette: palette))
             .disabled(workspace.busy)
     }
 
@@ -510,28 +642,23 @@ struct MessageComposer: View {
     }
 
     private var commandDirectory: some View {
-        NavigationStack {
-            List {
-                if let catalog = workspace.catalog {
-                    let commands = ordinaryCommands(catalog.commands)
-                    let skills = ordinaryCommands(catalog.skills)
-                    if commands.isEmpty && skills.isEmpty { Text("No commands in this catalog.") }
-                    commandSection("Commands", items: commands)
-                    commandSection("Skills", items: skills)
-                } else if workspace.busy {
-                    ProgressView("Loading commands…")
-                } else {
-                    Text("No live slash directory. You can still type a command.")
-                }
-                Text("Selecting a command replaces the draft text without sending it.")
-                    .font(.footnote).foregroundStyle(palette.secondary)
+        WorkspaceSheet(title: "Commands", section: "Draft / Suggestions", palette: palette, done: { commands = false }) {
+            if let catalog = workspace.catalog {
+                let commands = ordinaryCommands(catalog.commands)
+                let skills = ordinaryCommands(catalog.skills)
+                if commands.isEmpty && skills.isEmpty { Text("No commands in this catalog.") }
+                commandSection("Commands", kind: "Command", items: commands)
+                commandSection("Skills", kind: "Skill", items: skills, startingAt: commands.count)
+            } else if workspace.busy {
+                ProgressView("Loading commands…")
+            } else {
+                Text("No live slash directory. You can still type a command.")
             }
-            .scrollContentBackground(.hidden)
-            .background(palette.canvas)
-            .navigationTitle("Slash commands")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { commands = false } } }
+            Text("Selecting a command replaces the draft text without sending it.")
+                .font(.footnote).foregroundStyle(palette.secondary)
         }
+        .buttonStyle(SheetRowStyle(palette: palette))
+        .presentationDetents([.medium, .large])
         .task { await workspace.fetchCatalog() }
     }
 
@@ -539,17 +666,27 @@ struct MessageComposer: View {
         items.filter { !["approve", "deny"].contains($0.lowercased()) }
     }
 
-    @ViewBuilder private func commandSection(_ title: String, items: [String]) -> some View {
+    @ViewBuilder private func commandSection(_ title: String, kind: String, items: [String], startingAt: Int = 0) -> some View {
         if !items.isEmpty {
-            Section(title) {
-                ForEach(items, id: \.self) { item in
-                    Button("/\(item)") {
-                        workspace.setText("/\(item) ", scope: scope)
-                        commands = false
+            InstrumentLabel(text: title, palette: palette).accessibilityAddTraits(.isHeader)
+            ForEach(Array(items.enumerated()), id: \.element) { index, item in
+                Button {
+                    workspace.setText("/\(item) ", scope: scope)
+                    commands = false
+                } label: {
+                    HStack(spacing: 10) {
+                        InstrumentLabel(text: indexLabel(startingAt + index), palette: palette)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("/\(item)").font(.headline.monospaced()).foregroundStyle(palette.title)
+                            Text(kind).font(.caption).foregroundStyle(palette.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
                     }
-                    .frame(minHeight: 44, alignment: .leading)
-                    .disabled(!editable)
                 }
+                .accessibilityLabel("/\(item)")
+                .accessibilityValue(kind)
+                .disabled(!editable)
             }
         }
     }

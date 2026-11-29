@@ -21,6 +21,7 @@ private struct WorkspaceView: View {
     @State private var pin = ""
     @State private var owner = ""
     @State private var deviceName = "iPhone"
+    @State private var categoryReturns: [String: CategoryViewPosition] = [:]
     @FocusState private var focus: Field?
     private enum Field: Hashable { case address, pin, owner, label }
     private var palette: Palette { Palette(dark: colorScheme == .dark) }
@@ -35,12 +36,15 @@ private struct WorkspaceView: View {
                 }
                 .id(chat)
             } else if workspace.screen == .workspace, case .category(let id) = workspace.panel {
-                CategoryView(workspace: workspace, palette: palette, id: id) { feedback }
-                    .id(id)
+                CategoryView(workspace: workspace, palette: palette, id: id,
+                             returnPosition: categoryReturns[id], rememberPosition: { categoryReturns[id] = $0 }) {
+                    feedback
+                }
+                .id(id)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        feedback
+                        if workspace.screen != .reconnect { feedback }
                         switch workspace.screen {
                         case .connect: connectForm
                         case .signIn: signInForm
@@ -55,6 +59,9 @@ private struct WorkspaceView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
+        }
+        .onChange(of: workspace.screen) { _, screen in
+            if screen == .connect || screen == .signIn { categoryReturns = [:] }
         }
         .foregroundStyle(palette.body)
         .background(palette.canvas.ignoresSafeArea())
@@ -86,39 +93,47 @@ private struct WorkspaceView: View {
 
     private var topBar: some View {
         HStack(spacing: 8) {
+            MeridianMark()
             if workspace.screen == .workspace {
                 Button { Task { await workspace.navigate(.directory) } } label: {
-                    Text("Rothcold Agent").font(.title3.bold()).foregroundStyle(palette.title)
-                        .lineLimit(1).minimumScaleFactor(0.75)
+                    Text("Rothcold Agent").font(.headline).foregroundStyle(palette.title)
+                        .lineLimit(2).minimumScaleFactor(0.75)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Workspace directory")
+                .accessibilityIdentifier("workspaceHome")
                 .disabled(workspace.busy)
                 Spacer(minLength: 0)
                 if workspace.busy && !workspace.transferring { ProgressView().accessibilityLabel("Working") }
                 topButton("Inbox", icon: "tray", panel: .inbox)
                 topButton("Settings", icon: "gearshape", panel: .settings)
             } else {
-                Text("Rothcold Agent").font(.title2.bold()).foregroundStyle(palette.title)
+                Text("Rothcold Agent").font(.headline).foregroundStyle(palette.title)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: 56)
+        .frame(minHeight: 52)
         .background(alignment: .top) { palette.navigation.ignoresSafeArea(edges: .top) }
+        .overlay(alignment: .bottom) { palette.navigationDivider.frame(height: 1) }
     }
 
     private func topButton(_ label: String, icon: String, panel: Workspace.Panel) -> some View {
         Button { Task { await workspace.navigate(panel) } } label: {
             Image(systemName: icon).font(.title3).frame(minWidth: 44, minHeight: 44)
         }
+        .foregroundStyle(workspace.panel == panel ? palette.accent : palette.title)
         .accessibilityLabel(label)
+        .accessibilityAddTraits(workspace.panel == panel ? .isSelected : [])
         .disabled(workspace.busy)
     }
 
     private var connectForm: some View {
         Group {
-            WorkspaceHeading("Connect to a server", palette: palette)
+            WorkspaceHeading("Connect to a server", palette: palette, section: "01 / Trusted server")
+            OrbitalPlate(palette: palette, label: "Meridian / Endpoint", count: 3)
             Text("Use a private LAN or VPN address. Get the Noise public pin from your operator through a separate, trusted channel.")
                 .foregroundStyle(palette.secondary)
             fieldLabel("Server address")
@@ -148,11 +163,11 @@ private struct WorkspaceView: View {
                 .focused($focus, equals: .pin)
                 .modifier(InputStyle(palette: palette, focused: focus == .pin))
                 .accessibilityIdentifier("serverPin")
-            Button("Verify and connect") {
+            Button("Verify and connect", systemImage: "checkmark.shield") {
                 focus = nil
                 Task { await workspace.connect(address: address, pin: pin) }
             }
-            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .buttonStyle(ActionStyle(palette: palette))
             .disabled(address.isEmpty || pin.isEmpty)
         }
         .disabled(workspace.busy)
@@ -160,7 +175,7 @@ private struct WorkspaceView: View {
 
     private var signInForm: some View {
         Group {
-            WorkspaceHeading("Sign in", palette: palette)
+            WorkspaceHeading("Sign in", palette: palette, section: "02 / Verified server")
             selectionLabel(verified: true)
             fieldLabel("Device name")
             TextField("Device name", text: $deviceName)
@@ -187,11 +202,12 @@ private struct WorkspaceView: View {
 
     private var reconnectForm: some View {
         Group {
-            WorkspaceHeading("Reconnect", palette: palette)
+            WorkspaceHeading("Reconnect", palette: palette, section: "Device / Session")
+            feedback
             selectionLabel(verified: false)
             Text("Reconnect with the same trusted pin. An interrupted send is never retried automatically.")
                 .foregroundStyle(palette.secondary)
-            Button("Verify and reconnect") { Task { await workspace.reconnect() } }
+            Button("Verify and reconnect", systemImage: "checkmark.shield") { Task { await workspace.reconnect() } }
                 .buttonStyle(ActionStyle(palette: palette, primary: true))
             changeServer
         }
@@ -228,10 +244,11 @@ private struct WorkspaceView: View {
         }
         if let message = workspace.message {
             Label(message, systemImage: "info.circle")
-                .foregroundStyle(palette.error)
-                .padding(10)
+                .foregroundStyle(workspace.screen == .reconnect ? palette.warning : palette.error)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.errorSurface, in: RoundedRectangle(cornerRadius: 8))
+                .background(workspace.screen == .reconnect ? palette.warningSurface : palette.errorSurface,
+                            in: RoundedRectangle(cornerRadius: 8))
                 .accessibilityIdentifier("workspaceMessage")
         }
     }
@@ -252,29 +269,47 @@ private struct WorkspaceView: View {
 struct WorkspaceHeading: View {
     let title: String
     let palette: Palette
-    init(_ title: String, palette: Palette) { self.title = title; self.palette = palette }
+    let section: String?
+    init(_ title: String, palette: Palette, section: String? = nil) {
+        self.title = title; self.palette = palette; self.section = section
+    }
     var body: some View {
-        Text(title).font(.title.bold()).foregroundStyle(palette.title).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 6) {
+            if let section { InstrumentLabel(text: section, palette: palette) }
+            Text(title).font(.title.bold()).foregroundStyle(palette.title)
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspaceHeading")
+        }
     }
 }
 struct Palette {
     let dark: Bool
-    var navigation: Color { pair(light: 0xDCE7EB, dark: 0x2C4052) }
-    var canvas: Color { pair(light: 0xFCFBF7, dark: 0x1C242B) }
-    var thread: Color { pair(light: 0xF6F4EE, dark: 0x192127) }
-    var line: Color { pair(light: 0xC9D2D6, dark: 0x394650) }
-    var active: Color { pair(light: 0xD4E3E9, dark: 0x384E60) }
-    var input: Color { pair(light: 0xFFFFFF, dark: 0x28343D) }
-    var border: Color { pair(light: 0x667984, dark: 0x889BA8) }
-    var title: Color { pair(light: 0x1B2A33, dark: 0xEFECE3) }
-    var body: Color { pair(light: 0x26343C, dark: 0xE4E1D8) }
-    var secondary: Color { pair(light: 0x4B5D66, dark: 0xB6B9B4) }
-    var accent: Color { pair(light: 0x14556A, dark: 0xA8CFDC) }
-    var actionText: Color { pair(light: 0xFFFBF3, dark: 0x20272B) }
-    var action: Color { pair(light: 0x875823, dark: 0xE7C68F) }
-    var actionPressed: Color { pair(light: 0x643B14, dark: 0xCEAF79) }
-    var error: Color { pair(light: 0x9A342C, dark: 0xECA59A) }
-    var errorSurface: Color { pair(light: 0xFBE9E5, dark: 0x3C2929) }
+    var navigation: Color { pair(light: 0xD7F3FF, dark: 0x0C202D) }
+    var directory: Color { pair(light: 0xC6EBFF, dark: 0x0D202C) }
+    var navigationDivider: Color { pair(light: 0xA4CADF, dark: 0x437081) }
+    var mapLabel: Color { pair(light: 0x52617A, dark: 0xBDDCE8) }
+    var canvas: Color { pair(light: 0xF3FBFF, dark: 0x0B1822) }
+    var thread: Color { canvas }
+    var panel: Color { pair(light: 0xE3F4FF, dark: 0x112634) }
+    var line: Color { pair(light: 0xBDD7E6, dark: 0x294553) }
+    var active: Color { pair(light: 0xD8EFFF, dark: 0x153E50) }
+    var input: Color { pair(light: 0xFCFDFF, dark: 0x173241) }
+    var border: Color { pair(light: 0x758298, dark: 0x678B9E) }
+    var title: Color { pair(light: 0x152238, dark: 0xDEE9F0) }
+    var body: Color { pair(light: 0x283548, dark: 0xC2D3DF) }
+    var secondary: Color { pair(light: 0x495971, dark: 0x94B0C1) }
+    var accent: Color { pair(light: 0x005EAE, dark: 0x68DCFF) }
+    var actionText: Color { pair(light: 0xF7FAFF, dark: 0x052332) }
+    var action: Color { pair(light: 0x005FAF, dark: 0x66DAFF) }
+    var actionPressed: Color { pair(light: 0x004784, dark: 0x55C6ED) }
+    var error: Color { pair(light: 0x97394C, dark: 0xF2AAB8) }
+    var errorSurface: Color { pair(light: 0xFBE7ED, dark: 0x39232D) }
+    var warning: Color { pair(light: 0x775018, dark: 0xF2C378) }
+    var warningSurface: Color { pair(light: 0xF6F0E4, dark: 0x342B1F) }
+    var map: Color { pair(light: 0xEAF8FF, dark: 0x0A2231) }
+    var grid: Color { pair(light: 0xD0E7F4, dark: 0x193847) }
+    var orbit: Color { pair(light: 0xACCBDE, dark: 0x2B5060) }
+    var route: Color { pair(light: 0x7589A4, dark: 0x54B8D8) }
+    var waypoint: Color { pair(light: 0x0060AD, dark: 0xEFBE72) }
 
     private func pair(light: Int, dark: Int) -> Color {
         let rgb = self.dark ? dark : light
@@ -288,19 +323,20 @@ struct ActionStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     let palette: Palette
     var primary = false
+    var compact = false
 
     func makeBody(configuration: Configuration) -> some View {
         let active = primary && enabled
         let destructive = enabled && configuration.role == .destructive
         let foreground = active ? palette.actionText : destructive ? palette.error : enabled ? palette.body : palette.secondary
         let surface = active ? (configuration.isPressed ? palette.actionPressed : palette.action)
-            : destructive ? palette.errorSurface : palette.input
+            : destructive ? palette.errorSurface : (primary && !enabled ? palette.panel : palette.input)
         let outline = active ? Color.clear : configuration.isPressed ? palette.accent : palette.border
         return configuration.label
-            .font(.headline)
-            .padding(.horizontal, 14)
+            .font(compact ? .callout.weight(.semibold) : .headline)
+            .padding(.horizontal, compact ? 8 : 14)
             .padding(.vertical, 10)
-            .frame(minHeight: 44)
+            .frame(minWidth: 44, minHeight: 44)
             .frame(maxWidth: .infinity)
             .foregroundStyle(foreground)
             .background(surface, in: RoundedRectangle(cornerRadius: 8))

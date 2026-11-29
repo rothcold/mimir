@@ -1,6 +1,6 @@
 # rothcold-agent
 
-- When designing or restyling UI elements, use the color roles and foreground/background pairs in [COLORS.md](COLORS.md).
+- For UI changes, use the visible Orbital Index frames in [web.pen](designs/web.pen) and [mobile.pen](designs/mobile.pen), not their archived studies. Check [COLORS.md](COLORS.md) before editing Web CSS, SwiftUI or appearance tests. Use `assets/brand/icon-{light,dark}.svg` for the Meridian mark; the browser and iOS asset catalog reference those files. Regenerate the opaque 1024 px launcher PNGs when the mark changes.
 - Use `main` as the default branch. Before v1.0.0, tag releases on `main`; do not create release branches.
 
 - Keep the standalone Rust server in `server/`, the Python Hermes adapter only in `hermes-adapter/rothcold_agent/`, and React + TypeScript in `web/`. Build the API binary, `LICENSE`, and the adapter wheel in `dist/` via `script/build`; build the standalone web assets and notices in `web/dist/` with `script/pnpm build`, and run the web process with `script/pnpm start`. A standalone web stage keeps `web/default-web-config.json` beside `web/server.mjs`. Neither the API build nor its runtime uses web assets. Only `server/` opens the workspace database or listens on 8766. Keep build/test scripts in `script/` and test processes and fixtures in `tests/`.

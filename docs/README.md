@@ -10,7 +10,7 @@
 
 On an Apple silicon Mac with the local prerequisites in the [Web](noise-web.md) and [iPhone](noise-ios.md) guides, set `PLAYWRIGHT_DIR` and run `script/test-noise-joint`. The script creates and removes its own simulator. Keep adapter port 8766 free. It does not install on a physical phone or change system trust.
 
-Chromium uploads a fresh random file to a disposable workspace. The SwiftUI app downloads it in the conversation, saves it through Files, imports it and attaches it to a new reply. The original browser tab must display that reply without navigation or reload, then download identical bytes. The script checks for business HTTP requests and writes a receipt to the printed `mobile/core/target/joint-*/joint-result.json`.
+Chromium sets both display names and portraits, then uploads a fresh random file to a disposable workspace. The iPhone shows both identities in the conversation and Settings. It clears only the owner portrait, renames the agent, saves the file through Files, and attaches it to a new reply. Without a reload, the original browser tab must show the updated identities and download identical file bytes. The script checks for business HTTP requests and writes a receipt to the printed `mobile/core/target/joint-*/joint-result.json`.
 
 The first run exposed a stale settled thread in Web. After the foreground refresh fix, the repeated test passed with 98,345 bytes, SHA-256 `ac47e3bc25314fb8854cef3e97a07ddaeea45a9243725af2b7edacd6b26d5934` and zero browser business HTTP requests. Each rerun generates new bytes and a new digest. This is local protocol acceptance on iOS Simulator 27.2, not the Linux release gate or physical-iPhone sign-off.
 

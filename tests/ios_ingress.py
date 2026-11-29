@@ -120,14 +120,23 @@ def check_business(harness, driver, env, adapter, artifacts):
 def seed_simulator(driver, env, adapter, artifacts, manifest=None):
     client = fixture_client(driver, env, "Simulator seeder")
     try:
-        avatar_data = (artifacts / "fixture-avatar.png").read_bytes()
-        avatar = client.call("fixture_upload", purpose="avatar", filename="fixture-avatar.png", bytes=list(avatar_data))["attachment"]
-        client.call("update_profile", owner={"name": "Fixture Owner", "avatar": {"type": "set", "id": avatar["id"]}})
+        identities = {}
+        fixtures = Path(__file__).with_name("fixtures")
+        for role, name in (("owner", "Mira Fixture"), ("agent", "Kite Fixture")):
+            data = (fixtures / f"{role}-avatar.png").read_bytes()
+            avatar = client.call("fixture_upload", purpose="avatar", filename=f"fixture-{role}.png", bytes=list(data))["attachment"]
+            identities[role] = {"name": name, "avatar": {"type": "set", "id": avatar["id"]}}
+        assert identities["owner"]["avatar"]["id"] != identities["agent"]["avatar"]["id"]
+        client.call("update_profile", **identities)
         svg = client.upload("download-only.svg", (artifacts / "download-only.svg").read_bytes())
         payload = (artifacts / "ios-cross-client.bin").read_bytes()
         binary = client.upload("ios-cross-client.bin", payload)
+        attachments = [svg["id"], binary["id"]]
+        if manifest is not None:  # The revocation fixture needs a protected message preview, not a profile modal.
+            raster = client.upload("private-preview.png", (fixtures / "owner-avatar.png").read_bytes())
+            attachments.append(raster["id"])
         turn = str(uuid4())
-        _, thread = client.start({"id": turn, "text": "An attachment from another device", "attachments": [svg["id"], binary["id"]]})
+        _, thread = client.start({"id": turn, "text": "An attachment from another device", "attachments": attachments})
         client.call("rename_thread", id=thread["id"], title="Received files")
         claim = adapter_call(adapter, "claim")
         assert claim["id"] == turn
@@ -368,6 +377,9 @@ def main(binary, harness, driver, artifacts, simulator=None):
                 devices = client.pages("devices")
                 assert not any(device["name"] == "Simulator Flow" for device in devices), "logout did not revoke device"
                 assert all(not item["unread"] for item in client.pages("inbox")), "foreground final should have been marked seen"
+                profile = client.call("profile")["profile"]
+                assert profile["owner"]["name"] == "Mira Fixture" and profile["owner"]["avatar"] is None
+                assert profile["agent"]["name"] == "Kite Renamed" and profile["agent"]["avatar"] is not None
             finally:
                 client.call("logout")
                 client.close()

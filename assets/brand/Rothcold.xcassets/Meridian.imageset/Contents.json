@@ -1,0 +1,8 @@
+{
+  "images": [
+    { "filename": "icon-light.svg", "idiom": "universal" },
+    { "filename": "icon-dark.svg", "idiom": "universal", "appearances": [{ "appearance": "luminosity", "value": "dark" }] }
+  ],
+  "properties": { "preserves-vector-representation": true, "template-rendering-intent": "original" },
+  "info": { "author": "xcode", "version": 1 }
+}

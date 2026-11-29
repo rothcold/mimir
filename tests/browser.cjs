@@ -27,7 +27,7 @@ async function assertLayout(page, width, height, containers, targets = '') {
 async function assertGlobalPane(page,label) {
   const path = page.getByRole('navigation',{name:'Breadcrumb'});
   await path.getByText(label,{exact:true}).waitFor();
-  assert.equal(await path.innerText(),label);
+  assert.equal(await path.locator('.workspace-crumbs').innerText(),label);
   assert.equal(await page.locator('#workspace > .sidebar').count(),0);
   const settings = page.locator('.command-bar').getByRole('link',{name:'Settings',exact:true});
   assert.equal(await page.getByRole('link',{name:'Settings',exact:true}).count(),1);
@@ -36,9 +36,9 @@ async function assertGlobalPane(page,label) {
     const rail = document.querySelector('#workspace > .workspace-rail').getBoundingClientRect();
     const panel = el.getBoundingClientRect();
     const gear = document.querySelector('.command-settings').getBoundingClientRect();
-    return {left:panel.left,right:panel.right,railEnd:rail.right,width:innerWidth,gearEnd:gear.right};
+    return {left:panel.left,right:panel.right,top:panel.top,railBottom:rail.bottom,width:innerWidth,gearEnd:gear.right};
   });
-  assert(Math.abs(bounds.left-bounds.railEnd)<=1 && Math.abs(bounds.right-bounds.width)<=1 && bounds.width-bounds.gearEnd<=24,JSON.stringify(bounds));
+  assert(Math.abs(bounds.left)<=1 && Math.abs(bounds.top-bounds.railBottom)<=1 && Math.abs(bounds.right-bounds.width)<=1 && bounds.width-bounds.gearEnd<=36,JSON.stringify(bounds));
 }
 
 function editorText(editor) {
@@ -154,11 +154,16 @@ async function exerciseSlashMenu(page, form, mobile, { post, pages }, hash) {
       await editor.pressSequentially('body /s');
       assert.equal(await menu.count(), 0);
       await editor.clear();
-      await form.getByRole('button', {name:'Code block',exact:true}).click();
+      const formats = form.getByRole('button', {name:'Show formatting'});
+      await formats.click();
+      const toolbar = form.getByRole('toolbar', {name:'Formatting'});
+      await toolbar.getByRole('button', {name:'Code block',exact:true}).click();
       await editor.pressSequentially('/s');
       assert.equal(await editor.locator('pre').innerText(), '/s');
       assert.equal(await menu.count(), 0);
-      await form.getByRole('button', {name:'Code block',exact:true}).click();
+      await toolbar.getByRole('button', {name:'Code block',exact:true}).click();
+      await form.getByRole('button', {name:'Hide formatting'}).click();
+      await toolbar.waitFor({state:'detached'});
     }
     assert.deepEqual(await snapshot(), before, 'accepting, dismissing and composing must not submit');
     await editor.clear();
@@ -166,6 +171,24 @@ async function exerciseSlashMenu(page, form, mobile, { post, pages }, hash) {
     await cdp.send('Emulation.setTouchEmulationEnabled', {enabled:false});
     await cdp.detach();
     await page.setViewportSize({width:1100,height:800});
+  }
+}
+
+async function assertIdentityAvatars(page, selector) {
+  const avatars = page.locator(selector);
+  for (const [role, width] of [['owner',64],['hermes',80]]) {
+    const avatar = avatars.locator(`.${role}-avatar`).first();
+    const image = avatar.locator('img');
+    await image.waitFor();
+    const actual = await image.evaluate(async img => {
+      await img.decode();
+      const clip = getComputedStyle(img.parentElement);
+      return {width:img.naturalWidth, source:img.src.startsWith('blob:'), fit:getComputedStyle(img).objectFit, radius:clip.borderRadius, mask:clip.clipPath, overflow:clip.overflow};
+    });
+    assert.equal(actual.width,width,`wrong ${role} image`);
+    assert(actual.source && actual.fit === 'cover' && actual.overflow === 'hidden');
+    if (role === 'owner') assert(actual.radius === '25%' && actual.mask === 'none',JSON.stringify(actual));
+    else assert(actual.mask.startsWith('polygon(') && actual.mask.split(',').length === 6,JSON.stringify(actual));
   }
 }
 
@@ -216,7 +239,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await page.getByRole('heading', {name:'sample.png', exact:true}).waitFor();
   await ready(sent);
   await page.getByText('Queued. Waiting to send to Hermes.', {exact:true}).waitFor();
-  assert.equal(await page.locator('.user-turn .speaker').innerText(), 'You');
+  assert.equal(await page.locator('.user-turn .speaker-name').innerText(), 'You');
   const thread = page.url();
 
   const img = sent.locator('img');
@@ -252,6 +275,8 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await tray.getByRole('button', {name:'Remove sample.wav'}).click();
   await tray.getByRole('button', {name:'Remove sample.wav'}).waitFor({state:'detached'});
   const move = page.getByRole('button', {name:'Move thread'});
+  const controls = page.getByRole('button', {name:'Thread controls'});
+  await controls.click();
   await move.click();
   const destination = page.getByLabel('Move to category');
   await destination.waitFor();
@@ -266,7 +291,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await page.getByRole('link', {name:'Back to Research'}).waitFor();
   assert.equal(page.url(), thread);
   const crumb = page.getByRole('navigation',{name:'Breadcrumb'});
-  assert.deepEqual(await crumb.locator(':scope > *').allTextContents(),['Research','→','sample.png']);
+  assert.deepEqual(await crumb.locator('.workspace-crumbs > *').allTextContents(),['Research','/','sample.png']);
   assert.equal(await editorText(reply.getByRole('textbox')), 'Draft follows the thread');
   await tray.getByText('sample.png', {exact:true}).waitFor();
   await tray.getByRole('button', {name:'Remove sample.png'}).click();
@@ -274,7 +299,9 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await post('connect', {});
   await complete(original, 'The attachments reached the gateway.', 'Fixture commentary');
   await page.getByText('The attachments reached the gateway.', {exact:true}).waitFor();
-  const backendAvatar = await fixture.avatar(await readFile(image));
+  const ownerPortrait = path.join(__dirname, 'fixtures', 'owner-avatar.png');
+  const agentPortrait = path.join(__dirname, 'fixtures', 'agent-avatar.png');
+  const backendAvatar = await fixture.avatar(await readFile(agentPortrait));
   await post('profile', {backend:'hermes',kind:'hermes',name:'Passive fixture Hermes',avatar:backendAvatar.id});
   await page.getByRole('link', {name:'Settings',exact:true}).click();
   const owner = page.getByLabel('Owner name', {exact:true});
@@ -287,7 +314,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await page.getByRole('button', {name:'Remove Owner avatar'}).waitFor();
   await page.getByRole('button', {name:'Remove Owner avatar'}).click();
   await page.getByRole('button', {name:'Remove Owner avatar'}).waitFor({state:'detached'});
-  await ownerPicker.setInputFiles(image);
+  await ownerPicker.setInputFiles(ownerPortrait);
   await page.getByRole('button', {name:'Remove Owner avatar'}).waitFor();
   await agent.fill('Custom agent');
   await page.getByRole('button', {name:'Save Agent name'}).click();
@@ -310,6 +337,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await page.getByText('Updated from the backend.', {exact:true}).waitFor();
   assert.equal(await agent.inputValue(), 'Refreshed Workspace Hermes');
   assert.equal(await owner.inputValue(), 'Mara');
+  await assertIdentityAvatars(page, '.settings-profile');
   await shot('settings-profile', '.pane-scroll, .settings-profile');
   const sourceCategory = origin + '/#channel/' + sourceId;
   const threadHash = new URL(thread).hash;
@@ -317,6 +345,8 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   const categoryFeed = page.locator('.pane-scroll[data-category]');
   await page.goto(sourceCategory);
   await categoryRow.waitFor();
+  await orbitalDirectory(page, sourceId);
+  await page.setViewportSize({width:1100,height:800});
   const sourceScroll = await categoryFeed.evaluate(el => { el.scrollTop = 24; return el.scrollTop; });
   assert(sourceScroll > 0);
   await categoryRow.click();
@@ -327,9 +357,21 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await page.getByText('Activity (1 update)', {exact:true}).click();
   await page.getByText('Refreshed Workspace Hermes · update', {exact:true}).waitFor();
   await page.locator('.interim-label .avatar img').waitFor();
+  await assertIdentityAvatars(page, '#turns');
+  // A second device edits the identity while this conversation remains open.
+  await fixture.nativeCall({type:'update_profile', agent:{name:'Atlas', avatar:{type:'clear'}}});
+  await page.locator('.assistant-turn .speaker-name').getByText('Atlas',{exact:true}).first().waitFor({timeout:10500});
+  await page.locator('.assistant-turn .hermes-avatar img').first().waitFor({state:'detached'});
+  assert.equal(await page.locator('.assistant-turn .hermes-avatar').first().evaluate(el => getComputedStyle(el).clipPath.split(',').length),6);
+  await fixture.nativeCall({type:'update_profile', owner:{name:'Mara on iPhone'}, agent:{avatar:{type:'set',id:backendAvatar.id}}});
+  await page.locator('.assistant-turn .speaker-name').getByText('Atlas',{exact:true}).first().waitFor({timeout:10500});
+  await page.locator('.user-turn .speaker-name').getByText('Mara on iPhone',{exact:true}).first().waitFor();
+  await page.getByText('Atlas · update',{exact:true}).waitFor();
+  await assertIdentityAvatars(page, '#turns');
   await page.locator('#turns').evaluate(el => { el.scrollTop = 0; });
   await shot('profile-attachments-timeline', '#turns, .sent-attachments', 970);
   assert.equal(await editorText(reply.getByRole('textbox')), 'Draft follows the thread');
+  await controls.click();
   await move.click();
   await destination.selectOption(destinationId);
   await shot('thread-move-online', '.pane-head, #turns, #compose');
@@ -363,6 +405,44 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
 
 }
 
+const scrim = ['background-color','507c9833','031018b8','::backdrop'];
+
+async function orbitalDirectory(page, category) {
+  const plot = page.locator('.directory-plot');
+  const pins = plot.getByRole('link');
+  await pins.nth(2).waitFor();
+  assert.deepEqual(await pins.evaluateAll(links => links.map(link => link.hash)), await page.locator('.category-threads a').evaluateAll(links => links.slice(0,3).map(link => link.hash)));
+  assert.deepEqual(await plot.locator('.plot-label').evaluateAll(labels => labels.map(label => label.firstChild.textContent)), ['01','02','03']);
+  for (const [width,height] of [[1240,840],[390,844],[740,320]]) {
+    await assertLayout(page,width,height,'.category-pane, .pane-scroll, #create','.plot-waypoint, #create .composer-submit');
+    const desktop = width > 760;
+    await themeScreens(page, 'orbital-directory', [
+      ['.category-pane h1'], ['.plot-caption'], ['.plot-label'], ['.thread-row-title'], ['.thread-detail'],
+      ['#create','border-top-color','parent'], ['#create .composer-editor .is-editor-empty','color','self','::before'],
+      ...(desktop ? [['.search-trigger'], ['.search-trigger .icon'], ['.search-trigger','border-top-color','parent'], ['.rail-count']] : []),
+    ], [
+      ['.command-bar','background-color','d7f3ff','0c202d'], ['.command-bar','border-bottom-color','a4cadf','437081'],
+      ['.category-pane h1','color','152238','dee9f0'], ['.directory-plot','background-color','eaf8ff','0a2231'],
+      ['.plot-caption','color','52617a','bddce8'], ['.plot-route','stroke','7589a4','54b8d8'],
+      ['.plot-grid','stroke','d0e7f4','193847'], ['.plot-orbits','stroke','accbde','2b5060'],
+      ['.plot-waypoint[data-unread=true] .plot-pin','background-color','0060ad','efbe72'],
+      ...(desktop ? [['.sidebar','background-color','c6ebff','0d202c'], ['.search-trigger','background-color','f9fdff','102633'],
+        ['.search-trigger','border-top-color','738299','55788c'], ['.search-trigger','color','3d4e67','c3d7e2'],
+        ['.search-trigger .icon','color','485c78','7bdaf7'], ['.rail-count','background-color','005fae','71dcfd']] : []),
+    ]);
+  }
+  await page.setViewportSize({width:1240,height:840});
+  const first = pins.first();
+  const hash = await first.getAttribute('href');
+  await first.click();
+  await page.waitForURL(`**/${hash}`);
+  await page.locator('#compose').waitFor();
+  assert.equal(await plot.count(), 0, 'No plot belongs in the conversation');
+  await page.goBack();
+  await page.waitForURL(`**/#channel/${category}`);
+  await page.waitForFunction(() => document.activeElement?.matches('.plot-waypoint'));
+}
+
 async function navigation(page, origin, hash, fixture) {
   const heading = page.getByRole('heading', {name:'Mobile composer coverage',exact:true});
   const assertThreadOnly = async () => {
@@ -377,14 +457,23 @@ async function navigation(page, origin, hash, fixture) {
   await assertThreadOnly();
   await page.goBack();
   await row.waitFor();
-  await page.waitForFunction(hash => document.activeElement?.getAttribute('href') === hash, hash);
+  await page.waitForFunction(hash => document.activeElement?.closest('.category-threads') && document.activeElement.getAttribute('href') === hash, hash);
 
   await page.getByRole('button', {name:'Find threads or categories'}).click();
   const search = page.getByRole('dialog', {name:'Find threads or categories'});
   const filter = search.getByRole('textbox');
+  await filter.fill('General');
+  await filter.press('ArrowDown');
+  assert(await search.getByRole('link',{name:'General Category',exact:true}).evaluate(el => el === document.activeElement));
   await filter.fill('Mobile composer coverage');
   const match = search.getByRole('link', {name:/Mobile composer coverage/});
   await match.waitFor();
+  for (const width of [1100,390]) {
+    await assertLayout(page,width,800,'.search-panel, .search-results','.search-field input, .search-panel button, .search-results a');
+    await themeScreens(page,'orbital-search', [['.search-panel .eyebrow'], ['.search-results a'], ['.search-results a small'], ['.search-field input','outline-color','parent']], [
+      ['.search-dialog',...scrim], ['.search-panel','background-color','f3fbff','0b1822'], ['.search-results a[data-first=true]','background-color','d8efff','153e50'],
+    ]);
+  }
   await filter.press('ArrowDown');
   assert(await match.evaluate(el => document.activeElement === el));
   await match.press('Enter');
@@ -396,20 +485,59 @@ async function navigation(page, origin, hash, fixture) {
   await drawer.getByRole('button', {name:'Collapse General'}).click();
   assert.equal(await drawer.locator(`a[href="${hash}"]`).count(), 0);
   await drawer.getByRole('button', {name:'Expand General'}).click();
-  await themeScreens(page, 'regression-drawer', [['.nav-drawer .workspace-brand'], ['.nav-drawer .nav-heading']]);
+  await themeScreens(page, 'orbital-drawer', [['.nav-drawer .workspace-brand'], ['.nav-drawer .nav-heading'], ['.nav-drawer .archive-link']], [
+    ['.nav-drawer',...scrim], ['.nav-drawer .sidebar','background-color','c6ebff','0d202c'], ['.nav-drawer .workspace-rail a[data-active=true]','background-color','d8efff','153e50'],
+  ]);
   await drawer.locator(`a[href="${hash}"]`).click();
   await drawer.waitFor({state:'hidden'});
   await assertThreadOnly();
   await assertLayout(page, 375, 760, '.conversation, #compose, #turns');
+  const reply = page.locator('#compose').getByRole('textbox');
+  await reply.fill('Draft stays visible beside the short conversation viewport');
+  for (const [width,height] of [[1240,840],[740,320],[844,390],[390,844]]) {
+    await assertLayout(page,width,height,'.conversation, .pane-head, #compose, #turns','#compose .composer-submit');
+    const [timeline,dock] = await Promise.all([page.locator('#turns').boundingBox(), page.locator('#compose').boundingBox()]);
+    assert(timeline.height >= 55 && dock.y + dock.height <= height, JSON.stringify({timeline,dock}));
+    await themeScreens(page,'orbital-thread', [['.conversation h1'], ['.message'], ['.markdown'], ['.code-block code'], ['.turn-index'], ['.composer-submit']], [
+      ['.conversation','background-color','f3fbff','0b1822'], ['.message','color','283548','c2d3df'],
+      ['.code-block','background-color','e5f4fc','07131c'], ['.code-block code','color','24344c','c2e5f6'],
+      ['.composer-submit','background-color','005faf','66daff'], ['.composer-submit','color','f7faff','052332'],
+    ]);
+  }
+  assert.equal(await editorText(reply), 'Draft stays visible beside the short conversation viewport');
+  await reply.clear();
   const pushId = randomUUID();
   await page.goto(`${origin}/#inbox`);
   await fixture.post('push', {id:pushId,chat:hash.slice(1),text:'Read after opening the thread from Inbox.'});
   const notice = page.locator(`.inbox-pane a[href="${hash}"]`).filter({hasText:'Read after opening the thread from Inbox.'});
   await notice.waitFor();
+  for (const width of [1100,390]) {
+    await assertLayout(page,width,800,'.inbox-pane, .pane-scroll');
+    await page.mouse.move(0, 0);
+    await themeScreens(page,'orbital-inbox', [['.inbox-thread-title'], ['.inbox-preview'], ['.items small[data-unread=true]']], [
+      ['.inbox-pane .items a','background-color','e3f4ff','112634'],
+    ]);
+  }
   assert.equal((await fixture.pages({type:'inbox'})).find(item => item.request === pushId).unread, true);
   await notice.click();
   await assertThreadOnly();
   await fixture.eventually(async () => (await fixture.pages({type:'inbox'})).find(item => item.request === pushId)?.unread === false);
+
+  await page.getByRole('button', {name:'Thread controls'}).click();
+  const controls = page.getByRole('dialog', {name:'Thread controls'});
+  const obscured = randomUUID();
+  await fixture.post('push', {id:obscured,chat:hash.slice(1),text:'Do not read behind thread controls.'});
+  const delivered = page.locator('.markdown').getByText('Do not read behind thread controls.', {exact:true});
+  await delivered.waitFor();
+  await controls.getByRole('button',{name:'Mark thread read'}).waitFor();
+  await themeScreens(page,'orbital-controls', [['.thread-controls h2'], ['.thread-action']], [
+    ['.thread-controls',...scrim], ['.thread-controls','background-color','f3fbff','0b1822'],
+  ]);
+  assert.equal((await fixture.pages({type:'inbox'})).find(item => item.request === obscured)?.unread, true);
+  await controls.getByRole('button',{name:'Mark thread read'}).click();
+  await fixture.eventually(async () => (await fixture.pages({type:'inbox'})).find(item => item.request === obscured)?.unread === false);
+  await page.keyboard.press('Escape');
+  await controls.waitFor({state:'hidden'});
 }
 
 module.exports = async function workspaceBrowserRegressions(page, origin, fixture) {
@@ -435,7 +563,7 @@ module.exports = async function workspaceBrowserRegressions(page, origin, fixtur
   await composer.press('Enter');
   await page.getByRole('heading', {name:'Mobile composer coverage',exact:true}).waitFor();
   const hash = new URL(page.url()).hash;
-  await fixture.complete(hash.slice(1), 'Mobile fixture delivered');
+  await fixture.complete(hash.slice(1), 'Mobile fixture delivered.\n\n```sh\ngit log -1 --oneline\n```');
   await exerciseSlashMenu(page, page.locator('#compose'), true, fixture, hash);
   await navigation(page, origin, hash, fixture);
   const box = page.locator('#compose [contenteditable=true]');

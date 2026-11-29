@@ -150,12 +150,12 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
         try verify(try Data(contentsOf: file.url) == payload, "complete download bytes")
         file.discard()
         try verify(!FileManager.default.fileExists(atPath: file.url.path), "temporary download discarded")
-        try await avatar(api, artifacts: artifacts)
+        try await avatar(api, artifacts: artifacts, nonImage: unsafe.id)
         return CrossClientFile(filename: source.lastPathComponent, attachment: attachment.id, thread: thread.id,
                                size: payload.count, sha256: sha(payload))
     }
 
-    private static func avatar(_ api: NativeAPI, artifacts: URL) async throws {
+    private static func avatar(_ api: NativeAPI, artifacts: URL, nonImage: String) async throws {
         let url = artifacts.appending(path: "fixture-avatar.png")
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
         try png.write(to: url)
@@ -164,9 +164,10 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
             .updateProfile(owner: IdentityPatch(name: "Fixture Owner", avatar: .set(uploaded.id)), agent: nil), .profile
         )
         try verify(receipt.profile.owner.avatar == uploaded.id && uploaded.kind == "image", "profile avatar assigned")
-        let file = try await api.download(id: uploaded.id)
-        try verify(try Data(contentsOf: file.url) == png, "avatar exact bytes")
-        file.discard()
+        let unsupported = try await api.downloadAvatar(id: nonImage) { true }
+        try verify(unsupported == nil, "avatar transfer cancels a non-raster attachment")
+        let downloaded = try await api.downloadAvatar(id: uploaded.id) { true }
+        try verify(downloaded?.0.id == uploaded.id && downloaded?.1 == png, "authenticated avatar exact bytes, in memory")
     }
 
     private static func cancel(_ selection: ServerSelection, credential: Data, artifacts: URL) async throws {

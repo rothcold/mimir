@@ -39,9 +39,14 @@ async function run() {
     page.on('request', req => { if (/^\/((api|adapter|connection)\/)/.test(new URL(req.url()).pathname)) businessHTTP.push(req.url()); });
     await page.goto(origin); await choose(page, 'joint', pin); await signIn(page, owner, 'Joint browser');
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64');
-    await page.getByLabel('Owner avatar image').setInputFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: png });
-    await page.getByRole('button', { name: 'Remove Owner avatar' }).waitFor();
+    for (const [role, name] of [['Owner', 'Mira Fixture'], ['Agent', 'Kite Fixture']]) {
+      await page.getByLabel(`${role} name`, {exact:true}).fill(name);
+      await page.getByRole('button', {name:`Save ${role} name`}).click();
+      // Saving a name remounts the identity editor. Wait for the committed name before uploading.
+      const card = page.locator('.profile-identity').filter({has:page.getByRole('button',{name:`Save ${role} name`})});
+      await card.locator('input[type=file]:enabled').setInputFiles(path.join(__dirname, 'fixtures', `${role.toLowerCase()}-avatar.png`));
+      await page.getByRole('button', {name:`Remove ${role} avatar`}).waitFor();
+    }
     await page.goto(`${origin}/#channel/general`);
     const draft = page.locator('#create [contenteditable=true]');
     await draft.fill('Received files');
@@ -61,7 +66,7 @@ async function run() {
     await adapter('final', {id: thread, chat: thread, text:'Simulator final reply'});
     await page.getByText('Simulator final reply', {exact:true}).waitFor();
     // Reuse the same black-box UI suite as the iOS lane, but WITHOUT its native file seeder.
-    // The only source for both staged turn files and the owner avatar here is Chromium.
+    // Chromium supplies both turn files, both portraits and both display names.
     const ui = spawn('python3', ['-B', '-c', 'from pathlib import Path; import os,sys;sys.path.insert(0,"tests");from ios_ingress import UI_TRANSFER,simulator_test;simulator_test(sys.argv[1], {k:os.environ[k] for k in ("IOS_NOISE_TEST_ADDRESS","IOS_NOISE_TEST_PIN","IOS_NOISE_TEST_OWNER")}, Path(sys.argv[2]), only_testing=UI_TRANSFER)', process.argv[2], process.argv[3]], { env:{...process.env, IOS_NOISE_TEST_ADDRESS:native, IOS_NOISE_TEST_PIN:pin, IOS_NOISE_TEST_OWNER:owner}, stdio:['ignore','inherit','inherit'] });
     const [code] = await once(ui, 'exit'); assert.equal(code, 0, 'iPhone UI suite');
     // A long-running UI test may leave the browser on an expired link. Reconnect deliberately.
@@ -69,7 +74,10 @@ async function run() {
     assert.equal(new URL(page.url()).hash.slice(1), thread, 'browser stayed in the original thread');
     const turn = page.locator('.user-turn').filter({hasText:'Queued from iPhone simulator'});
     const returned = turn.getByRole('button', {name:'Download ios-cross-client.bin'});
-    await returned.waitFor(); const downloaded = page.waitForEvent('download'); await returned.click();
+    await returned.waitFor();
+    await page.locator('.assistant-turn .speaker-name').getByText('Kite Renamed',{exact:true}).first().waitFor();
+    assert.equal(await page.locator('.user-turn .owner-avatar img').count(), 0, 'iPhone cleared the owner portrait');
+    const downloaded = page.waitForEvent('download'); await returned.click();
     const delivered = await downloaded; const bytes = await readFile(await delivered.path()); assert.deepEqual(bytes, data);
     assert.deepEqual(businessHTTP, []);
     const receipt = { thread, size:data.length, sha256:createHash('sha256').update(bytes).digest('hex'), source:'Chromium WSS → simulator Files → new iOS turn → Chromium download', httpBusinessRequests:businessHTTP.length };

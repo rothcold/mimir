@@ -97,6 +97,7 @@ struct NativeRequest: Encodable, Sendable {
         case uploadFinish = "upload_finish"
         case download
         case downloadNext = "download_next"
+        case downloadCancel = "download_cancel"
     }
 
     private let type: Kind
@@ -167,6 +168,7 @@ struct NativeRequest: Encodable, Sendable {
     static var uploadFinish: Self { Self(type: .uploadFinish) }
     static func download(id: String) -> Self { Self(type: .download, id: id) }
     static var downloadNext: Self { Self(type: .downloadNext) }
+    static var downloadCancel: Self { Self(type: .downloadCancel) }
 }
 
 enum OutcomeKind: String, Decodable, Sendable {

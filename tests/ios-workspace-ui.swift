@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 @MainActor
@@ -26,7 +27,9 @@ final class IOSWorkspaceUITests: XCTestCase {
         capture("03-inbox", app: app)
         tap(app.buttons.containing(.staticText, identifier: "Received files").firstMatch, in: app)
         XCTAssertTrue(app.staticTexts["finalReply"].waitForExistence(timeout: 10))
+        verifyIdentityImages(app, agent: "Kite Fixture", customOwner: true)
         capture("04-conversation", app: app)
+        verifyProfileEdits(app)
 
         let svg = app.buttons["Open download-only.svg"]
         tap(svg, in: app)
@@ -39,10 +42,6 @@ final class IOSWorkspaceUITests: XCTestCase {
         startThread(app)
 
         tap(app.buttons["Settings"], in: app)
-        tap(app.buttons["View owner avatar"], in: app)
-        XCTAssertTrue(app.images["Image preview"].waitForExistence(timeout: 10))
-        capture("08-avatar", app: app)
-        tap(app.buttons["Done"], in: app)
         tap(app.buttons["Sign out this device"], in: app)
         tap(app.buttons["Sign out"], in: app)
         XCTAssertTrue(app.staticTexts["Reconnect"].waitForExistence(timeout: 10))
@@ -109,6 +108,8 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertEqual(headerFrame, app.buttons["Back"].frame)
 
         tap(app.buttons["Manage thread"], in: app)
+        capture("25-manage-thread", app: app)
+        XCTAssertFalse(app.buttons["Move thread"].isEnabled, "Do not offer moves without another active category")
         tap(app.buttons["Refresh conversation"], in: app)
         XCTAssertTrue(send.waitForExistence(timeout: 10))
         XCTAssertEqual(earlier.frame.minY, earlierY, accuracy: 3, "Refresh must not move a reading position")
@@ -168,6 +169,7 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertTrue(status.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["/approve"].exists)
         XCTAssertFalse(app.buttons["/deny"].exists)
+        capture("26-commands", app: app)
         tap(status, in: app)
         XCTAssertEqual(editor.value as? String, "/status ", "Choosing from the catalog only updates the draft")
         XCTAssertFalse(app.staticTexts["turnState-queued"].exists)
@@ -217,7 +219,11 @@ final class IOSWorkspaceUITests: XCTestCase {
         checkArchivedCategory(app)
 
         openCategory("Project notes", in: app)
-        let row = app.buttons["Project note 18"]
+        let directory = app.scrollViews["categoryDirectory"]
+        let row = app.buttons["Project note 08"]
+        for _ in 0..<5 where !row.isHittable { directory.swipeUp(velocity: .slow) }
+        XCTAssertTrue(row.isHittable)
+        let rowY = row.frame.minY
         tap(row, in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertEqual(editor.label, "Reply")
@@ -231,6 +237,8 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, "/status ")
         XCTAssertEqual(files.label, "Attached files: 1")
+        XCTAssertTrue(row.isHittable)
+        XCTAssertEqual(row.frame.minY, rowY, accuracy: 8, "Back restores the category reading position")
         tap(editor, in: app)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.30)).tap()
@@ -252,6 +260,7 @@ final class IOSWorkspaceUITests: XCTestCase {
         tap(row, in: app)
         XCTAssertTrue(app.buttons["Send reply"].waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, "Leave this reply in its own thread.")
+        checkThreadActions(app)
 
         app.terminate()
         app.launchArguments = ["-appearance", "Dark"]
@@ -262,7 +271,7 @@ final class IOSWorkspaceUITests: XCTestCase {
     }
 
     private func openCategory(_ title: String, in app: XCUIApplication) {
-        tap(app.buttons["Workspace directory"].firstMatch, in: app)
+        tap(app.buttons["workspaceHome"], in: app)
         tap(app.buttons[title], in: app)
     }
 
@@ -279,11 +288,14 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(initialStart.height, 44)
         XCTAssertLessThanOrEqual(directory.frame.maxY, initialEditor.minY)
         XCTAssertTrue((6...62).contains(app.frame.maxY - initialStart.maxY), "Composer is at the bottom, clear of the safe area")
+        let firstThread = app.buttons["Project note 18"]
+        let chartThreadY = firstThread.frame.minY
         capture(theme == "light" ? "30-category-light" : "32-category-dark", app: app)
 
         tap(editor, in: app)
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThan(firstThread.frame.minY, chartThreadY - 70, "The map leaves room for directory rows with the keyboard open")
         let draft = "Summarize the project notes.\nList the open questions."
         editor.typeText(draft)
         XCTAssertEqual(editor.value as? String, draft)
@@ -295,7 +307,8 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertLessThanOrEqual(directory.frame.maxY, focusedEditor.minY)
         capture(theme == "light" ? "31-category-keyboard-light" : "33-category-keyboard-dark", app: app)
 
-        let heading = app.staticTexts["Project notes"]
+        let heading = directory.staticTexts["workspaceHeading"]
+        XCTAssertEqual(heading.label, "Project notes")
         let initialHeading = heading.frame.minY
         directory.swipeUp(velocity: .slow)
         XCTAssertTrue(!heading.isHittable || heading.frame.minY < initialHeading - 40)
@@ -305,8 +318,10 @@ final class IOSWorkspaceUITests: XCTestCase {
         tap(app.buttons["Dismiss keyboard"], in: app)
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
         let undockedEditor = editor.frame
-        for _ in 0..<5 where !app.buttons["Project note 01"].isHittable { directory.swipeUp(velocity: .fast) }
-        XCTAssertTrue(app.buttons["Project note 01"].isHittable, "The oldest row can scroll above the composer")
+        let oldest = app.buttons["Project note 01"]
+        for _ in 0..<5 where !oldest.isHittable { directory.swipeUp(velocity: .fast) }
+        XCTAssertTrue(oldest.isHittable, "The oldest row can scroll above the composer")
+        XCTAssertTrue((oldest.value as? String)?.contains("Index ") == true)
         XCTAssertEqual(start.frame, initialStart)
         XCTAssertEqual(editor.frame, undockedEditor)
         XCTAssertEqual(editor.value as? String, draft)
@@ -327,6 +342,25 @@ final class IOSWorkspaceUITests: XCTestCase {
         tap(restore, in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, "Planning remains separate.")
+    }
+
+    private func checkThreadActions(_ app: XCUIApplication) {
+        let manage = app.buttons["Manage thread"]
+        tap(manage, in: app)
+        tap(app.buttons["Move thread"], in: app)
+        tap(app.buttons["Planning"], in: app)
+        let breadcrumb = app.staticTexts["threadCategory"]
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "PLANNING"), object: breadcrumb)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed, "Move updates the category breadcrumb")
+        tap(manage, in: app)
+        tap(app.buttons["Archive thread"], in: app)
+        XCTAssertTrue(app.staticTexts["Restore this thread and its category before sending a reply."].waitForExistence(timeout: 10))
+        let editor = app.textViews["messageEditor"]
+        XCTAssertFalse(editor.exists)
+        tap(manage, in: app)
+        tap(app.buttons["Restore thread"], in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, "Leave this reply in its own thread.")
     }
 
     private func findEarlierFinal(in app: XCUIApplication, timeline: XCUIElement, towardOlder: Bool = true) -> XCUIElement? {
@@ -439,13 +473,19 @@ final class IOSWorkspaceUITests: XCTestCase {
         tap(app.buttons["Verify and reconnect"], in: app)
         enroll(app, owner: owner, label: "Simulator Media Revocation")
         tap(app.buttons["Settings"], in: app)
-        tap(app.buttons["View owner avatar"], in: app)
+        verifyIdentityImages(app, agent: "Kite Fixture", customOwner: true)
+        _ = try await fixture(control, "discarded-media")
+        tap(app.buttons["Inbox"], in: app)
+        tap(app.buttons.containing(.staticText, identifier: "Received files").firstMatch, in: app)
+        tap(app.buttons["Open private-preview.png"], in: app)
         XCTAssertTrue(app.images["Image preview"].waitForExistence(timeout: 10))
         _ = try await fixture(control, "present-media")
         _ = try await fixture(control, "revoke-live-media")
         expectAuthorizationRejected(app)
         XCTAssertTrue(app.images["Image preview"].waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Save to Files"].exists)
+        XCTAssertFalse(app.staticTexts["Mira Fixture"].exists)
+        XCTAssertFalse(app.staticTexts["Kite Fixture"].exists)
         _ = try await fixture(control, "discarded-media")
         capture("12-live-revocation", app: app)
     }
@@ -550,6 +590,9 @@ final class IOSWorkspaceUITests: XCTestCase {
         }
         if let screenshot { capture(screenshot, app: app) }
         tap(save, in: app)
+        // The dedicated simulator may still hold this synthetic export from an earlier run.
+        let replace = app.buttons["Replace"].firstMatch
+        if replace.waitForExistence(timeout: 3) { tap(replace, in: app) }
         tap(app.buttons["Done"], in: app)
     }
 
@@ -571,6 +614,8 @@ final class IOSWorkspaceUITests: XCTestCase {
         attachFile("ios-cross-client.bin", in: app)
         let attachments = app.buttons["draftAttachments"]
         XCTAssertEqual(attachments.label, "Attached files: 1")
+        tap(editor, in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         tap(app.buttons["Send reply"], in: app)
         XCTAssertTrue(app.staticTexts["turnState-queued"].waitForExistence(timeout: 10))
         capture("07-queued-reply-with-file", app: app)
@@ -582,10 +627,75 @@ final class IOSWorkspaceUITests: XCTestCase {
         let editor = app.textViews["messageEditor"]
         tap(editor, in: app)
         editor.typeText("New iPhone simulator thread")
-        tap(app.buttons["Dismiss keyboard"], in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
         tap(app.buttons["Start thread"], in: app)
         XCTAssertTrue(app.staticTexts["turnState-queued"].waitForExistence(timeout: 10))
         capture("09-new-thread", app: app)
+    }
+
+    private func verifyProfileEdits(_ app: XCUIApplication) {
+        tap(app.buttons["Settings"], in: app)
+        XCTAssertTrue(app.staticTexts["Settings"].waitForExistence(timeout: 10))
+        let appearance = app.buttons["appearancePicker"]
+        verifyIdentityImages(app, agent: "Kite Fixture", customOwner: true)
+        capture("35-settings", app: app)
+        tap(app.buttons["View owner avatar"], in: app)
+        XCTAssertTrue(app.images["Image preview"].waitForExistence(timeout: 10))
+        tap(app.buttons["Done"], in: app)
+        tap(appearance, in: app)
+        tap(app.buttons["Dark"], in: app)
+        verifyIdentityImages(app, agent: "Kite Fixture", customOwner: true)
+        capture("36-settings-dark", app: app)
+        tap(appearance, in: app)
+        tap(app.buttons["System"], in: app)
+        tap(app.buttons["Clear owner avatar"], in: app)
+        XCTAssertTrue(app.buttons["Clear owner avatar"].waitForNonExistence(timeout: 10))
+        tap(app.buttons["Edit agent name"], in: app)
+        replace(app.alerts.textFields["Name"], with: "Kite Renamed")
+        tap(app.alerts.buttons["Save"], in: app)
+        verifyIdentityImages(app, agent: "Kite Renamed", customOwner: false)
+        capture("37-settings-avatar-fallback", app: app)
+        tap(app.buttons["Inbox"], in: app)
+        tap(app.buttons.containing(.staticText, identifier: "Received files").firstMatch, in: app)
+        verifyIdentityImages(app, agent: "Kite Renamed", customOwner: false)
+        capture("08-conversation-avatar-fallback", app: app)
+    }
+
+    private func verifyIdentityImages(_ app: XCUIApplication, agent: String, customOwner: Bool,
+                                      file: StaticString = #filePath, line: UInt = #line) {
+        let owner = app.staticTexts["Mira Fixture"].firstMatch
+        let agent = app.staticTexts[agent].firstMatch
+        XCTAssertTrue(owner.waitForExistence(timeout: 10), file: file, line: line)
+        XCTAssertTrue(agent.waitForExistence(timeout: 10), file: file, line: line)
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            let screenshot = app.screenshot().image.cgImage
+            let frame = app.frame
+            if let screenshot,
+               hasAvatarColor((248, 169, 109), beside: owner.frame, app: frame, screenshot: screenshot) == customOwner,
+               hasAvatarColor((165, 155, 235), beside: agent.frame, app: frame, screenshot: screenshot) {
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        XCTFail("Expected the distinct profile images (or cleared owner fallback) beside the two names", file: file, line: line)
+    }
+
+    private func hasAvatarColor(_ color: (Int, Int, Int), beside name: CGRect, app: CGRect, screenshot: CGImage) -> Bool {
+        let area = CGRect(x: name.minX - 52, y: name.midY - 24, width: 42, height: 42).intersection(app)
+        guard !area.isEmpty else { return false }
+        let relative = area.offsetBy(dx: -app.minX, dy: -app.minY)
+        let pixels = relative.applying(CGAffineTransform(scaleX: CGFloat(screenshot.width) / app.width,
+                                                        y: CGFloat(screenshot.height) / app.height)).integral
+        guard let crop = screenshot.cropping(to: pixels),
+              let context = CGContext(data: nil, width: crop.width, height: crop.height, bitsPerComponent: 8,
+                                      bytesPerRow: crop.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+        return stride(from: 0, to: crop.width * crop.height * 4, by: 4).lazy.filter {
+            abs(Int(data[$0]) - color.0) < 16 && abs(Int(data[$0 + 1]) - color.1) < 16 && abs(Int(data[$0 + 2]) - color.2) < 16
+        }.prefix(20).count == 20
     }
 
     private func capture(_ name: String, app: XCUIApplication) {

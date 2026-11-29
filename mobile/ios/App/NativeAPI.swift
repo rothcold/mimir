@@ -108,6 +108,10 @@ actor NativeAPI {
         try await transaction { try await $0.download(id: id) }
     }
 
+    func downloadAvatar(id: String, isCurrent: @escaping @Sendable () async -> Bool) async throws -> (NativeAttachment, Data)? {
+        try await transaction { try await $0.downloadAvatar(id: id, isCurrent: isCurrent) }
+    }
+
     private func transaction<T: Sendable>(_ run: (WireLink) async throws -> T) async throws -> T {
         guard !occupied else { throw APIError.connectionInUse }
         guard let link else { throw APIError.disconnected }

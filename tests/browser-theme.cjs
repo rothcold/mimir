@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-const canvas = {light:'rgb(246, 244, 238)', dark:'rgb(25, 33, 39)'};
+const canvas = {light:'rgb(243, 251, 255)', dark:'rgb(11, 24, 34)'};
 
 async function assertTheme(page, choice, effective) {
   const appearance = await page.locator('html').evaluate(el => {
@@ -9,6 +9,8 @@ async function assertTheme(page, choice, effective) {
     return [el.dataset.theme, backgroundColor, colorScheme];
   });
   assert.deepEqual(appearance, [choice === 'system' ? undefined : choice, canvas[effective], choice === 'system' ? 'light dark' : choice]);
+  const marks = await page.locator('.meridian-mark').evaluateAll(els => els.map(el => getComputedStyle(el).backgroundImage));
+  for (const mark of marks) assert.equal(mark, `url("${new URL(`/brand/icon-${effective}.svg`, page.url())}")`);
 }
 
 async function assertThemeFirstPaint(page, navigate, choice, effective) {
@@ -61,12 +63,19 @@ async function assertContrast(page, checks) {
   assert.deepEqual(failures, []);
 }
 
-async function themeScreens(page, surface, checks) {
+async function themeScreens(page, surface, checks, roles = []) {
   try {
     for (const theme of ['light','dark']) {
       await page.emulateMedia({colorScheme:theme});
       await assertTheme(page, 'system', theme);
       await assertContrast(page, checks);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${surface} overflows horizontally`);
+      for (const [selector, property, light, dark, pseudo] of roles) {
+        const actual = await page.locator(selector).first().evaluate((el, [name, part]) => getComputedStyle(el, part).getPropertyValue(name), [property, pseudo]);
+        const expected = (theme === 'light' ? light : dark).match(/../g).map(byte => Number.parseInt(byte, 16));
+        if (expected.length === 4) expected[3] = Number((expected[3] / 255).toFixed(2));
+        assert.equal(actual, `${expected.length === 4 ? 'rgba' : 'rgb'}(${expected.join(', ')})`, `${surface}: ${selector} ${property} in ${theme}`);
+      }
       if (process.env.SHOTS) {
         const {width} = page.viewportSize();
         await page.screenshot({path:path.join(process.env.SHOTS, `theme-${theme}-${surface}-${width}.png`)});
@@ -78,27 +87,29 @@ async function themeScreens(page, surface, checks) {
 }
 
 async function checkAppearanceSettings(page, origin, connect = gate => gate.getByRole('button',{name:'Connect',exact:true}).click()) {
-  const select = page.getByLabel('Theme', {exact:true});
-  await select.waitFor();
-  assert.equal(await select.inputValue(), 'system');
+  const option = name => page.getByRole('radio', {name, exact:true});
+  await option('System').waitFor();
+  assert(await option('System').isChecked());
   await assertTheme(page, 'system', 'dark');
   await page.emulateMedia({colorScheme:'light'});
   await assertTheme(page, 'system', 'light');
-  await select.selectOption('dark');
+  await option('System').focus();
+  await page.keyboard.press('ArrowLeft');
+  assert(await option('Dark').isChecked(), 'Native radio keyboard selection wraps from System to Dark');
   await assertTheme(page, 'dark', 'dark');
   await page.emulateMedia({colorScheme:'dark'});
   await page.emulateMedia({colorScheme:'light'});
   await assertTheme(page, 'dark', 'dark');
   await assertThemeFirstPaint(page, options => page.reload(options), 'dark', 'dark');
-  assert.equal(await select.inputValue(), 'dark');
+  assert(await option('Dark').isChecked());
   await page.emulateMedia({colorScheme:'dark'});
-  await select.selectOption('light');
+  await option('Light').check();
   await assertTheme(page, 'light', 'light');
   await page.emulateMedia({colorScheme:'light'});
   await page.emulateMedia({colorScheme:'dark'});
   await assertTheme(page, 'light', 'light');
   await assertThemeFirstPaint(page, options => page.reload(options), 'light', 'light');
-  assert.equal(await select.inputValue(), 'light');
+  assert(await option('Light').isChecked());
 
   const {origins} = await page.context().storageState();
   const {localStorage} = origins.find(entry => entry.origin === origin);
@@ -110,34 +121,59 @@ async function checkAppearanceSettings(page, origin, connect = gate => gate.getB
     const gate = await anonymous.newPage();
     await anonymous.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await assertThemeFirstPaint(gate, options => gate.goto(origin, options), 'light', 'light');
+    await gate.getByRole('heading', {name:'Connect to a server'}).waitFor();
+    await gate.evaluate(() => localStorage.removeItem('rothcold-theme'));
+    await gate.reload();
+    await gate.getByRole('heading', {name:'Connect to a server'}).waitFor();
+    for (const width of [1100,375,740]) {
+      await gate.setViewportSize({width,height:width === 740 ? 320 : 800});
+      assert((await gate.getByRole('button',{name:'Connect',exact:true}).boundingBox()).y + 44 <= gate.viewportSize().height, 'Connect is visible without scrolling');
+      await themeScreens(gate, 'connect', [
+        ['#gate h1'], ['.plot-caption'], ['#gate .primary-action'], ['#gate .primary-action','border-top-color','parent'],
+      ], [
+        ['header','background-color','d7f3ff','0c202d'], ['header','border-bottom-color','a4cadf','437081'],
+        ['.survey-plate','background-color','eaf8ff','0a2231'],
+        ['#gate .primary-action','background-color','fcfdff','173241'],
+      ]);
+    }
+    await gate.evaluate(() => localStorage.setItem('rothcold-theme', 'light'));
+    await gate.reload();
+    await gate.setViewportSize({width:1100,height:800});
     await connect(gate);
     await gate.getByLabel('Owner token').waitFor();
     await assertTheme(gate, 'light', 'light');
+    await assertThemeFirstPaint(gate, options => gate.reload(options), 'light', 'light');
+    await gate.getByLabel('Owner token').waitFor();
     await gate.evaluate(() => localStorage.removeItem('rothcold-theme'));
     await gate.emulateMedia({colorScheme:'light'});
     await assertThemeFirstPaint(gate, options => gate.reload(options), 'system', 'light');
     await gate.getByLabel('Owner token').waitFor();
-    for (const width of [1100,375]) {
-      await gate.setViewportSize({width,height:800});
+    for (const width of [1100,375,740]) {
+      await gate.setViewportSize({width,height:width === 740 ? 320 : 800});
+      assert((await gate.getByRole('button',{name:'Open workspace'}).boundingBox()).y + 44 <= gate.viewportSize().height, 'Login is visible without scrolling');
       await themeScreens(gate, 'login', [['#gate h1'], ['#gate label'], ['#gate input','border-top-color','parent'], ['#gate .primary-action']]);
     }
   } finally {
     await anonymous.close();
   }
 
-  await select.selectOption('system');
+  await option('System').check();
   await assertTheme(page, 'system', 'dark');
   await page.emulateMedia({colorScheme:'light'});
   await assertTheme(page, 'system', 'light');
   await assertThemeFirstPaint(page, options => page.reload(options), 'system', 'light');
-  assert.equal(await select.inputValue(), 'system');
+  assert(await option('System').isChecked());
   for (const width of [1100,375]) {
     await page.setViewportSize({width,height:800});
     await page.keyboard.press('Tab');
-    await select.focus();
+    await option('System').focus();
     await themeScreens(page, 'settings', [
-      ['.command-settings'], ['.settings-appearance label'], ['.settings-appearance select'],
-      ['.settings-appearance select','border-top-color','parent'], ['.settings-appearance select','outline-color','parent'],
+      ['.command-settings'], ['.theme-picker legend'], ['.theme-picker input:checked + span'],
+      ['.theme-picker input:checked + span','border-top-color','parent'], ['.theme-picker input:focus-visible + span','outline-color','parent'],
+    ], [
+      ['.settings-appearance','background-color','e3f4ff','112634'],
+      ['.theme-picker input:checked + span','background-color','d8efff','153e50'],
+      ['.theme-picker input:focus-visible + span','outline-color','005eae','68dcff'],
     ]);
   }
   await page.setViewportSize({width:1100,height:800});

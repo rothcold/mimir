@@ -115,6 +115,7 @@ pub enum NativeReply {
     DownloadStart { attachment: NativeAttachment },
     DownloadChunk { sequence: u32, bytes: Vec<u8> },
     DownloadComplete,
+    DownloadCancelled,
 }
 
 #[uniffi::export]
@@ -192,6 +193,7 @@ impl NativeCodec {
                 bytes: data,
             },
             Record::Control(Reply::DownloadComplete) => NativeReply::DownloadComplete,
+            Record::Control(Reply::DownloadCancelled) => NativeReply::DownloadCancelled,
             _ => return Err(NoiseFailure::InvalidRecord),
         })
     }

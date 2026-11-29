@@ -361,7 +361,17 @@ async function main() {
 		await post("update", { chat: thread, turn: thread, id: "browser-approval", kind: "commentary", text: "Browser approval fixture" });
 		const cards = { approvals: [{ chat: thread, id: "browser-approval", choices: ["once", "deny"] }] };
 		assert.equal(await post("claim", cards), null);
-		await page.getByRole("button", { name: "Approve once", exact: true }).click();
+		const approveOnce = page.getByRole("button", { name: "Approve once", exact: true });
+		await approveOnce.waitFor();
+		for (const [width,height] of [[1100,820],[390,844]]) {
+			await page.setViewportSize({width,height});
+			await approveOnce.scrollIntoViewIfNeeded();
+			await themeScreens(page,"orbital-approval", [[".approval-prompt"], [".approval-actions button"]], [
+				[".approval-prompt","background-color","f6f0e4","342b1f"], [".approval-prompt","color","775018","f2c378"],
+			]);
+		}
+		await page.setViewportSize({width:1100,height:820});
+		await approveOnce.click();
 		assert.equal((await post("claim", cards)).choice, "once");
 		const manual = { approvals:[{chat:thread,id:"manual-approval",choices:["deny"]}] };
 		await post("update", {chat:thread,turn:thread,id:"manual-approval",kind:"progress",text:"Restricted approval fixture"});
@@ -461,7 +471,10 @@ async function main() {
 		await page.getByRole("button", { name: "Confirm and continue", exact: true }).click();
 		await page.getByText(/Stopped waiting/i).waitFor();
 		assert.equal((await history()).find((item) => item.id === receipts[0].id).state, "released");
+		await page.getByRole('button',{name:'Thread controls'}).click();
 		await page.getByRole("button", { name: "Archive thread", exact: true }).click();
+		await page.getByText('Restore this thread to reply.', {exact:true}).waitFor();
+		await page.getByRole('button',{name:'Thread controls'}).click();
 		await page.getByRole("button", { name: "Restore thread", exact: true }).waitFor();
 		assert.equal(await page.locator("#compose").count(), 0);
 		assert.equal((await nativeCall({ type: "threads", include_archived: false })).page.items.some((item) => item.id === thread), false);
