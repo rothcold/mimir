@@ -1,8 +1,6 @@
-#[cfg(test)]
 use super::rows;
 use super::{Error, Result, inbox};
 use rusqlite::{Connection, OptionalExtension, params};
-#[cfg(test)]
 use serde_json::{Value, json};
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
@@ -13,6 +11,13 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
 }
 
 pub(crate) const CHAT_DIRECTORY: &str = "FROM chats JOIN placement ON placement.chat=chats.id JOIN channels ON channels.id=placement.channel";
+pub(crate) fn active_directory(db: &Connection) -> Result<Value> {
+    Ok(json!({
+        "categories": rows(db, "SELECT id,name FROM channels WHERE archived=0 ORDER BY rowid", [])?,
+        "threads": rows(db, &format!("SELECT chats.id,title,channel AS category_id {CHAT_DIRECTORY} WHERE chats.archived=0 AND channels.archived=0 ORDER BY chats.rowid DESC"), [])?,
+    }))
+}
+
 #[cfg(test)]
 const DIRECTORY_CHANNELS: &str = "SELECT id,name,archived FROM channels ORDER BY rowid";
 #[cfg(test)]

@@ -126,13 +126,20 @@ pub fn claim(db: &mut Connection) -> Result<Value> {
     tx.commit()?;
     Ok(turn.unwrap_or(Value::Null))
 }
-pub fn admission(db: &Connection, id: &str, accepted: bool) -> Result<()> {
-    db.execute(
+pub fn admission(db: &Connection, id: &str, accepted: bool) -> Result<bool> {
+    Ok(db.execute(
         "UPDATE turns SET state=? WHERE id=? AND state='reserved'",
         [if accepted { "accepted" } else { "unknown" }, id],
-    )?;
-    Ok(())
+    )? != 0)
 }
+pub(crate) fn is_live_turn(db: &Connection, chat: &str, turn: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM turns WHERE id=? AND chat=? AND state='accepted')",
+        [turn, chat],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn record_update(
     db: &mut Connection,
     chat: &str,
@@ -290,6 +297,35 @@ pub fn category(db: &mut Connection, name: &str) -> Result<Value> {
     tx.commit()?;
     Ok(json!({"id":id}))
 }
+fn check_new_thread(db: &Connection, chat: &str, cat: &str) -> Result<()> {
+    if count(db, "SELECT count(*) FROM chats WHERE id=?", [chat])? > 0 {
+        return Err(Error::Conflict("Thread ID already exists"));
+    }
+    if count(db, "SELECT count(*) FROM chats", [])? >= 128 {
+        return Err(Error::Conflict("Chat limit reached"));
+    }
+    archive::require_active_category(db, cat)?;
+    Ok(())
+}
+
+fn insert_thread(db: &Connection, chat: &str, cat: &str, title: &str) -> Result<()> {
+    db.execute("INSERT INTO chats(id,title) VALUES(?,?)", [chat, title])?;
+    db.execute(
+        "INSERT INTO placement(chat,channel,original_channel) VALUES(?,?,?)",
+        [chat, cat, cat],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn create_empty_thread(db: &mut Connection, cat: &str, title: &str) -> Result<String> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id = Uuid::new_v4().to_string();
+    check_new_thread(&tx, &id, cat)?;
+    insert_thread(&tx, &id, cat, title)?;
+    tx.commit()?;
+    Ok(id)
+}
+
 pub(crate) fn title(db: &Connection, chat: &str) -> Result<String> {
     db.query_row("SELECT title FROM chats WHERE id=?", [chat], |r| r.get(0))
         .optional()?
@@ -389,13 +425,7 @@ pub fn enqueue(
         }
     } else {
         if let Some(cat) = category {
-            if count(&tx, "SELECT count(*) FROM chats WHERE id=?", [chat])? > 0 {
-                return Err(Error::Conflict("Thread ID already exists"));
-            }
-            if count(&tx, "SELECT count(*) FROM chats", [])? >= 128 {
-                return Err(Error::Conflict("Chat limit reached"));
-            }
-            archive::require_active_category(&tx, cat)?;
+            check_new_thread(&tx, chat, cat)?;
             let first_filename = if text.trim().is_empty() {
                 tx.query_row("SELECT filename FROM attachments WHERE id=? AND purpose='turn' AND turn IS NULL",
                     [attachments.first().ok_or(Error::Conflict("Expected a message or attachment"))?], |r| r.get::<_, String>(0))
@@ -415,14 +445,7 @@ pub fn enqueue(
                 .chars()
                 .take(80)
                 .collect();
-            tx.execute(
-                "INSERT INTO chats(id,title) VALUES(?,?)",
-                [chat, label.trim_end()],
-            )?;
-            tx.execute(
-                "INSERT INTO placement(chat,channel,original_channel) VALUES(?,?,?)",
-                [chat, cat, cat],
-            )?;
+            insert_thread(&tx, chat, cat, label.trim_end())?;
         } else {
             // Existing request IDs were checked above, independently of archive state.
             archive::require_active_thread(&tx, chat)?;
