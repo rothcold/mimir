@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import pathlib
@@ -283,9 +284,12 @@ with (home/'fixture.log').open('w') as f, (home/'gateway.log').open('w') as g:
         gate.wait(10)
         requests = [{'id': str(uuid.uuid4()), 'text': 'Bridge boundary fixture.'} for _ in range(2)]
         assert client.send(chat, requests[0]) and client.send(empty, requests[1])
-        claims = [adapter_post('claim', {}) for _ in requests]
-        assert [row['id'] for status, row in claims if status == 200] == [row['id'] for row in requests]
-        first, second = [row for _, row in claims]
+        claimed = []
+        for expected in requests:
+            status, row = adapter_post('claim', {})
+            assert status == 200 and row is not None and row['id'] == expected['id']
+            claimed.append(row)
+        first, second = claimed
         action = {'operation': 'list'}
         proof = {'chat': chat, 'turn': first['id'], 'capability': first['workspace_capability'], 'action': action}
         assert adapter_post('workspace', proof)[0] == 401  # reserved is not accepted
@@ -300,6 +304,11 @@ with (home/'fixture.log').open('w') as f, (home/'gateway.log').open('w') as g:
         assert adapter_post('workspace', proof, bearer=owner)[0] == 401
         assert adapter_post('workspace', proof, host='localhost:8766')[0] == 403
         assert adapter_post('workspace', proof, origin='http://localhost:8766')[0] == 403
+        sys.path.insert(0, str(home/'plugins'))
+        from workspace_authorization import assert_workspace_authorization
+
+        asyncio.run(assert_workspace_authorization(adapter_post, proof))
+        print('Pinned workspace contexts: group, other platform, internal, cron, actor, inactive task, and admission-race denials passed.')
         assert adapter_post('final', {'chat': chat, 'id': first['id'], 'text': 'Correlated fixture final.'})[0] == 200
         assert adapter_post('workspace', proof)[0] == 401
         proof = dict(proof, chat=empty, turn=second['id'], capability=second['workspace_capability'])

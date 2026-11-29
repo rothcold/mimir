@@ -5,7 +5,7 @@ import json
 import weakref
 
 from aiohttp import ClientError, ClientResponseError
-from gateway.session_context import (  # pyright: ignore[reportMissingImports]
+from gateway.session_context import (
     _SESSION_TURN_EVENT,
     _bound_session_value,
     async_delivery_supported,
@@ -47,18 +47,19 @@ class WorkspaceTurn:
     def __init__(self, adapter, event, capability):
         self.adapter = adapter
         self.client = adapter.client
-        self.event = event
         self.chat = event.source.chat_id
         self.turn = event.message_id
         self.capability = capability
         self.admitted: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self.task: asyncio.Task | None = None
 
-    async def call(self, source, args):
-        # The model worker can start before /adapter/admission returns.
-        if (not await asyncio.shield(self.admitted) or self.task is None or self.task.done()
-                or self.adapter.client is not self.client or self.event.user_id != 'owner'
-                or source.chat_id != self.chat or source.message_id != self.turn):
+    async def call(self, event, args):
+        # Admission can yield while Hermes folds another actor into the bound event.
+        if not await asyncio.shield(self.admitted) or _bound_owner_adapter(event) is not self.adapter:
+            return DENIED
+        if (self.task is None or self.task.done() or self.adapter.client is not self.client
+                or self.adapter._workspace_turns.get(self.turn) is not self
+                or event.source.chat_id != self.chat or event.message_id != self.turn):
             return DENIED
         try:
             return await self.adapter.post('workspace', {
@@ -75,23 +76,30 @@ class WorkspaceTurn:
             return UNCERTAIN
 
 
-def invoke(args, *, turn_origin=None, **_):
+def _bound_owner_adapter(event):
     from .adapter import RothcoldAgent
 
-    # Hermes rehydrates its admitted event; restore_provenance reinstates the owning adapter
-    # reference. Both that reference and the bound actor are required, never env fallbacks.
-    event = _SESSION_TURN_EVENT.get()
-    if (turn_origin is not None or event is None or event.internal or not async_delivery_supported()
+    # Native Gateway turns bind an explicit non-cron marker. Never fall back to process env.
+    if (event is None or event is not _SESSION_TURN_EVENT.get() or event.internal
+            or _bound_session_value('HERMES_CRON_SESSION') != '' or not async_delivery_supported()
             or event.user_id != 'owner' or _bound_session_value('HERMES_SESSION_ACTOR_ID') != 'owner'):
-        return json.dumps(DENIED)
+        return None
     source = event.source
-    if (source.platform.value != 'rothcold_agent' or source.chat_type != 'dm' or source.thread_id
-            or source.is_bot or source.delivered_via_upstream_relay or source.user_id != 'owner'
+    if (source is None or source.platform is None or source.platform.value != 'rothcold_agent'
+            or source.chat_type != 'dm' or source.thread_id or source.is_bot
+            or source.delivered_via_upstream_relay or source.user_id != 'owner'
             or not event.message_id or event.message_id != source.message_id):
-        return json.dumps(DENIED)
+        return None
+    # Hermes rehydrates the admitted event and restores the verified transport adapter reference.
     adapter_ref = getattr(source, '_transport_adapter_ref', None)
     adapter = adapter_ref() if isinstance(adapter_ref, weakref.ReferenceType) else None
-    if not isinstance(adapter, RothcoldAgent):
+    return adapter if isinstance(adapter, RothcoldAgent) else None
+
+
+def invoke(args, *, turn_origin=None, **_):
+    event = _SESSION_TURN_EVENT.get()
+    adapter = _bound_owner_adapter(event) if turn_origin is None else None
+    if adapter is None:
         return json.dumps(DENIED)
     loop = adapter._workspace_loop
     if loop is None or loop.is_closed():
@@ -104,7 +112,7 @@ def invoke(args, *, turn_origin=None, **_):
 
     async def call():
         scope = adapter._workspace_turns.get(event.message_id)
-        return await scope.call(source, args) if scope is not None else DENIED
+        return await scope.call(event, args) if scope is not None else DENIED
 
     # The model worker submits to the adapter loop, which owns the live task and HTTP client.
     try:
