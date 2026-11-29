@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
+const { themeScreens } = require('./browser-theme.cjs');
 
-module.exports = async function workspaceArchive(page, origin, assertLayout) {
+module.exports = async function workspaceArchive(page, origin, assertLayout, { complete, post, pages, eventually }) {
   const sidebar = page.getByRole('complementary', {name:'Workspace navigation'});
   const categoryPane = page.locator('.category-pane');
   const breadcrumb = page.getByRole('navigation', {name:'Breadcrumb'});
@@ -10,7 +11,13 @@ module.exports = async function workspaceArchive(page, origin, assertLayout) {
   const inbox = page.locator('.inbox-pane');
   async function shot(view, width, height, containers) {
     await assertLayout(page, width, height, containers);
-    if (process.env.SHOTS) await page.screenshot({path:path.join(process.env.SHOTS, `${view}-${width}x${height}.png`)});
+    if (view === 'workspace-archive') {
+      await themeScreens(page, 'orbital-archive', [['.archive-pane h1'], ['.archive-pane .items a'], ['.archive-pane .items a small']]);
+    } else if (view === 'archived-thread') {
+      await themeScreens(page, 'orbital-archived-thread', [['.archive-notice']]);
+    } else if (process.env.SHOTS) {
+      await page.screenshot({path:path.join(process.env.SHOTS, `${view}-${width}x${height}.png`)});
+    }
   }
   async function categoryAction(name) {
     const menu = categoryPane.locator('.category-menu');
@@ -31,12 +38,17 @@ module.exports = async function workspaceArchive(page, origin, assertLayout) {
   await categoryPane.getByRole('heading', {name:'Archive fixtures', exact:true}).waitFor();
   const categoryHash = new URL(page.url()).hash;
   const parked = await start('Park this thread');
+  await complete(parked.slice(1), 'First archive reply');
   await page.getByText('First archive reply', {exact:true}).waitFor();
   const reply = page.locator('#text');
   await reply.fill('Reply again');
   await reply.press('Enter');
+  const second = await eventually(async () => (await pages({type:'history',chat:parked.slice(1)})).find(row => row.text === 'Reply again'));
+  await complete(second.id, 'Second archive reply', undefined, parked.slice(1));
   await page.getByText('Second archive reply', {exact:true}).waitFor();
   await reply.fill('Draft survives thread archive');
+  const controls = page.getByRole('button', {name:'Thread controls'});
+  await controls.click();
   await page.getByRole('button', {name:'Archive thread', exact:true}).click();
   await page.getByText('Restore this thread to reply.', {exact:true}).waitFor();
   assert.equal(await reply.count(), 0);
@@ -45,6 +57,7 @@ module.exports = async function workspaceArchive(page, origin, assertLayout) {
   await page.getByRole('link', {name:'Back to Archive fixtures'}).click();
   await categoryPane.getByRole('heading', {name:'Archive fixtures'}).waitFor();
   const kept = await start('Keep this thread');
+  await complete(kept.slice(1), 'Fixture delivered');
   await page.getByRole('link', {name:'Back to Archive fixtures'}).click();
   await page.locator('#first-message').fill('Draft survives category rename and archive');
   const menu = categoryPane.locator('.category-menu');
@@ -91,24 +104,23 @@ module.exports = async function workspaceArchive(page, origin, assertLayout) {
   assert.deepEqual(await sameThread.locator('.inbox-preview').allTextContents(), ['Second archive reply', 'First archive reply']);
   assert.deepEqual(await sameThread.locator('.inbox-thread-title').allTextContents(), ['Park this thread', 'Park this thread']);
   await inbox.getByText('Fixture delivered', {exact:true}).waitFor();
-  const observing = page.waitForResponse(r => r.url().endsWith('/api/notifications') && r.ok());
   await inbox.getByRole('button', {name:'Enable browser alerts'}).click();
   await inbox.getByRole('button', {name:'Turn off browser alerts'}).waitFor();
-  await observing;
-  const apiOrigin = 'http://127.0.0.1:8766';
+  assert.deepEqual(await page.evaluate(() => window.sentAlerts.map(({tag}) => tag)), []);
   const longText = '工作区'.repeat(46) + '👩🏽‍🚀🌈';
   const pushId = randomUUID();
-  const pushed = await fetch(apiOrigin + '/adapter/push', {
-    method:'POST',
-    headers:{Origin:apiOrigin, Authorization:'Bearer ' + process.env.ROTHCOLD_AGENT_ADAPTER_TOKEN, 'Content-Type':'application/json'},
-    body:JSON.stringify({id:pushId, chat:kept.slice(1), text:`**${longText}** [private](https://example.invalid/path)`})
-  });
-  assert.equal(pushed.status, 200);
+  await post('push', {id:pushId, chat:kept.slice(1), text:`**${longText}** [private](https://example.invalid/path)`});
   const pushPreview = inbox.getByText(longText + '…', {exact:true});
   await pushPreview.waitFor();
   assert.equal(await inbox.locator('.inbox-preview a').count(), 0);
+  assert.equal((await pages({type:'inbox'})).find(row => row.request === pushId).unread, true, 'opening Inbox does not clear the receipt');
   const tag = `rothcold:${pushId}`;
-  await page.waitForFunction((tag) => window.sentAlerts.some(n => n.tag === tag), tag);
+  try {
+    await page.waitForFunction((tag) => window.sentAlerts.some(n => n.tag === tag), tag);
+  } catch (error) {
+    const diagnostic = await page.evaluate(() => ({permission:Notification.permission, configured:localStorage.getItem('rothcold.browserAlerts'), status:document.querySelector('#notice')?.textContent, notices:window.sentAlerts.map(({tag}) => tag)}));
+    throw new Error(`Expected private notification ${tag}: ${JSON.stringify(diagnostic)}`, {cause:error});
+  }
   assert.deepEqual(await page.evaluate((tag) => window.sentAlerts.filter(n => n.tag === tag).map(n => [n.title, n.body]), tag),
                    [['Rothcold Agent', 'You have a new message.']]);
   await shot('inbox-preview', 390, 844, '.inbox-pane, .pane-scroll');
@@ -120,10 +132,11 @@ module.exports = async function workspaceArchive(page, origin, assertLayout) {
   await categoryAction('Restore category');
   await page.locator('#first-message').waitFor();
   assert.equal(await page.locator('#first-message').innerText(), 'Draft survives category rename and archive');
-  await categoryPane.locator(`a[href="${kept}"]`).getByText('Keep this thread', {exact:true}).waitFor();
+  await categoryPane.locator(`.category-threads a[href="${kept}"]`).getByText('Keep this thread', {exact:true}).waitFor();
   assert.equal(await categoryPane.locator(`a[href="${parked}"]`).count(), 0);
   await page.evaluate((hash) => { window.location.hash = hash; }, parked);
   await page.getByText('Restore this thread to reply.', {exact:true}).waitFor();
+  await controls.click();
   await page.getByRole('button', {name:'Restore thread', exact:true}).click();
   await reply.waitFor();
   assert.equal(await reply.innerText(), 'Draft survives thread archive');
@@ -131,10 +144,11 @@ module.exports = async function workspaceArchive(page, origin, assertLayout) {
   await page.evaluate(() => { document.documentElement.style.fontSize = '125%'; });
   const archiveControl = page.locator('.thread-archive button');
   for (const [width,height] of [[390,360],[320,420]]) {
-    await assertLayout(page, width, height, '.pane-head, #turns, #compose', '.thread-archive button');
+    await controls.click();
+    await assertLayout(page, width, height, '.thread-controls, #turns, #compose', '.thread-archive button');
     await page.waitForFunction(() => {
       const button = document.querySelector('.thread-archive button').getBoundingClientRect();
-      const head = document.querySelector('.conversation .pane-head').getBoundingClientRect();
+      const head = document.querySelector('.thread-controls').getBoundingClientRect();
       return button.top >= head.top && button.bottom <= head.bottom;
     });
     await shot('thread-archive-control-text125', width, height, '.pane-head, #turns, #compose');
@@ -142,13 +156,16 @@ module.exports = async function workspaceArchive(page, origin, assertLayout) {
     await page.keyboard.press('Enter');
     await page.getByText('Restore this thread to reply.', {exact:true}).waitFor();
     assert.equal(await reply.count(), 0);
-    assert(await archiveControl.evaluate(el => document.activeElement === el));
+    assert(await controls.evaluate(el => document.activeElement === el));
+    await controls.press('Enter');
+    await archiveControl.focus();
     await page.keyboard.press('Enter');
     await reply.waitFor();
     assert.equal(await reply.innerText(), 'Draft survives thread archive');
   }
   await page.reload();
   await reply.waitFor();
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
   assert.equal(new URL(page.url()).hash, parked);
   await page.setViewportSize({width:390, height:844});
   await page.getByRole('button', {name:'Workspace', exact:true}).click();

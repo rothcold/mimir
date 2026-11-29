@@ -15,6 +15,10 @@
 /.tools/
 /dist/
 /server/target/
+/mobile/core/target/
+/mobile/ios/Generated/
+/.build/
+xcuserdata/
 /server/static/
 /web/dist/
 /web/rothcold-web.json
@@ -24,6 +28,10 @@ __pycache__/
 *.py[cod]
 .ruff_cache/
 .pytest_cache/
+
+# Local Xcode build-server settings and compiler commands.
+.compile
+buildServer.json
 
 # Disposable gateway profiles, browser output and editor scratch files.
 /.pi/

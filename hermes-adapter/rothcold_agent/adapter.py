@@ -20,6 +20,7 @@ from gateway.platforms.event import MessageEvent
 
 from .slash_catalog import gateway_slash_catalog
 from .thread_titles import run_title_jobs
+from .workspace_management import WorkspaceTurn
 
 ORIGIN = 'http://127.0.0.1:8766'
 BACKEND = 'hermes'
@@ -120,6 +121,8 @@ class RothcoldAgent(BasePlatformAdapter):
     def __init__(self, config):
         super().__init__(config, Platform('rothcold_agent'))
         self.client = None
+        self._workspace_turns: dict[str, WorkspaceTurn] = {}
+        self._workspace_loop: asyncio.AbstractEventLoop | None = None
         self.worker = None
         self.title_worker = None
         self._cards = {}
@@ -130,6 +133,7 @@ class RothcoldAgent(BasePlatformAdapter):
             return False
         self.client = ClientSession(timeout=ClientTimeout(total=5), headers={
             'Origin': ORIGIN, 'Authorization': 'Bearer ' + get_scoped_secret('ROTHCOLD_AGENT_ADAPTER_TOKEN')})
+        self._workspace_loop = asyncio.get_running_loop()
         self.worker = asyncio.create_task(self.receive())
         self.title_worker = asyncio.create_task(run_title_jobs(self.post))
         self._mark_connected()
@@ -150,6 +154,8 @@ class RothcoldAgent(BasePlatformAdapter):
             await self.client.close()
             self.client = None
         self._cards.clear()
+        self._workspace_turns.clear()
+        self._workspace_loop = None
         self._mark_disconnected()
 
     async def post(self, route, data):
@@ -281,23 +287,41 @@ class RothcoldAgent(BasePlatformAdapter):
     async def admit(self, row):
         chat, rid = row['chat'], row['id']
         accepted = False
+        workspace = None
         try:
-            accepted = await self.dispatch(chat, rid, row['text'], row['title'], row.get('attachments', ()))
+            event = self.claim_event(chat, rid, row['text'], row['title'])
+            if capability := row.get('workspace_capability'):
+                workspace = self._workspace_turns[rid] = WorkspaceTurn(self, event, capability)
+            accepted = await self.dispatch(event, row.get('attachments', ()))
+            if workspace is not None and accepted:
+                workspace.task = self._session_tasks.get(self._event_session_key(event))
+                if workspace.task is not None:
+                    workspace.task.add_done_callback(lambda _: self._workspace_turns.pop(rid, None))
         except Exception:
             log.exception('Hermes admission did not complete')
+        confirmed = False
         try:
             await self.post('admission', {'id': rid, 'accepted': accepted is True})
+            confirmed = accepted is True
         except (ClientError, TimeoutError):
             log.warning('Admission not confirmed to platform; request will not be replayed')
+        finally:
+            if workspace is not None:
+                workspace.admitted.set_result(confirmed)
+                if not confirmed or workspace.task is None:
+                    self._workspace_turns.pop(rid, None)
 
-    async def dispatch(self, chat, rid, text, title, attachments=()):
+    def claim_event(self, chat, rid, text, title):
         source = self.build_source(chat, chat_name=title, user_id='owner',
                                    user_name='Owner', message_id=rid)
-        event = MessageEvent(text=text, source=source, message_id=rid, user_id='owner',
-                             allow_gateway_control=True)
+        return MessageEvent(text=text, source=source, message_id=rid, user_id='owner',
+                            allow_gateway_control=True)
+
+    async def dispatch(self, event, attachments=()):
         if event.get_command() in ('approve', 'deny'):
             # Legacy or noncanonical slash input must never resolve today's prompt.
-            await self.post('final', {'chat': chat, 'id': rid, 'text': 'Expired approval reply. Not sent to Hermes.'})
+            await self.post('final', {'chat': event.source.chat_id, 'id': event.message_id,
+                                      'text': 'Expired approval reply. Not sent to Hermes.'})
             return True
         await self._stage_media(attachments, event)
         # The previous final can commit just before its Hermes session guard releases.

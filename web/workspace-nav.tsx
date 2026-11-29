@@ -22,15 +22,6 @@ export function WorkspaceRail({
 	return (
 		<nav className="workspace-rail" aria-label="Workspace views">
 			<a
-				className="rail-brand"
-				href={`#channel/${category ?? "general"}`}
-				aria-label="Rothcold workspace"
-				onClick={close}
-			>
-				<img className="mark" src="/brand/icon-dark.svg" alt="" />
-				<span className="sr-only">Rothcold workspace</span>
-			</a>
-			<a
 				href={`#channel/${category ?? "general"}`}
 				data-active={
 					selected !== "inbox" &&
@@ -49,14 +40,23 @@ export function WorkspaceRail({
 				aria-current={selected === "inbox" ? "page" : undefined}
 				onClick={close}
 			>
-				<span className="rail-icon">
-					<WorkspaceIcon name="inbox" />
-					{total > 0 && (
-						<span className="rail-count">{total > 99 ? "99+" : total}</span>
-					)}
-				</span>
+				<WorkspaceIcon name="inbox" />
 				<span>Inbox</span>
+				{total > 0 && (
+					<span className="rail-count" aria-hidden="true">
+						{total > 99 ? "99+" : String(total).padStart(2, "0")}
+					</span>
+				)}
 			</a>
+			{["settings", "inbox", "archive"].includes(selected) && !close && (
+				<a
+					href="#archive"
+					aria-current={selected === "archive" ? "page" : undefined}
+				>
+					<WorkspaceIcon name="archive" />
+					Archived
+				</a>
+			)}
 		</nav>
 	);
 }
@@ -220,10 +220,7 @@ function WorkspaceSidebar(props: SidebarProps) {
 	return (
 		<aside className="sidebar" aria-label="Workspace navigation">
 			<div className="workspace-brand">
-				<div>
-					<strong>rothcold-agent</strong>
-					<small>Private workspace</small>
-				</div>
+				<strong>Workspace index</strong>
 				{mobile && (
 					<button
 						className="icon-button quiet"
@@ -235,14 +232,12 @@ function WorkspaceSidebar(props: SidebarProps) {
 					</button>
 				)}
 			</div>
-			{mobile && (
-				<WorkspaceRail
-					selected={selected}
-					category={category}
-					total={total}
-					close={close}
-				/>
-			)}
+			<WorkspaceRail
+				selected={selected}
+				category={category}
+				total={total}
+				close={close}
+			/>
 			<div className="sidebar-scroll">
 				<h2 className="nav-heading">Categories</h2>
 				<nav aria-label="Categories">
@@ -250,15 +245,17 @@ function WorkspaceSidebar(props: SidebarProps) {
 						<CategoryGroup key={channel.id} channel={channel} sidebar={props} />
 					))}
 				</nav>
-				<a
-					className="archive-link quiet"
-					href="#archive"
-					aria-current={selected === "archive" ? "page" : undefined}
-				>
-					Archived
-				</a>
 				{children}
 			</div>
+			{/* biome-ignore lint/a11y/useValidAnchor: #archive is a bookmarkable workspace route. */}
+			<a
+				className="archive-link quiet"
+				href="#archive"
+				aria-current={selected === "archive" ? "page" : undefined}
+				onClick={close}
+			>
+				<WorkspaceIcon name="archive" /> Archived
+			</a>
 		</aside>
 	);
 }
@@ -308,7 +305,15 @@ export function WorkspaceNav({
 		/>
 	);
 	if (!mobile)
-		return selected === "inbox" || selected === "settings" ? null : sidebar;
+		return ["inbox", "settings", "archive"].includes(selected) ? (
+			<WorkspaceRail
+				selected={selected}
+				total={total}
+				category={sidebarProps.category}
+			/>
+		) : (
+			sidebar
+		);
 	return (
 		<>
 			<button
@@ -321,7 +326,7 @@ export function WorkspaceNav({
 					setDrawerOpen(true);
 				}}
 			>
-				<img className="mark" src="/brand/icon-dark.svg" alt="" />
+				<WorkspaceIcon name="menu" />
 				{total > 0 && (
 					<span className="badge" aria-hidden="true">
 						{total}

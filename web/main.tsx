@@ -1,3 +1,13 @@
+import {
+	configuredBackends,
+	isApprovalDraft,
+	message,
+	selectionKey,
+	WorkspaceClient,
+	type Backend,
+	type Choice,
+	type Selection,
+} from "./noise-workspace.ts";
 import type { JSONContent } from "@tiptap/core";
 import {
 	useCallback,
@@ -11,12 +21,9 @@ import {
 	type ReactNode,
 } from "react";
 import { ReplyBody, foreground, useBrowserAlerts } from "./reply-attention.tsx";
-import {
-	isPlainLinkClick,
-	WorkspaceNav,
-	WorkspaceRail,
-} from "./workspace-nav.tsx";
+import { isPlainLinkClick, WorkspaceNav } from "./workspace-nav.tsx";
 import { WorkspaceIcon } from "./workspace-icon.tsx";
+import { MeridianMark, OrbitalPlate } from "./orbital.tsx";
 import { WorkspaceSearch } from "./workspace-search.tsx";
 import {
 	activeDirectory,
@@ -34,9 +41,6 @@ import {
 } from "./turn-media.tsx";
 import { createRoot } from "react-dom/client";
 import {
-	api,
-	connection,
-	SessionExpired,
 	pending,
 	replyDraft,
 	requestFor,
@@ -88,10 +92,11 @@ function useSubmit(report: Report) {
 			submitting.current = true;
 			setBusy(true);
 			report("");
+			const form = e.currentTarget;
 			try {
-				await action(e.currentTarget);
+				await action(form);
 			} catch (e) {
-				report(failure(e));
+				if (form.isConnected) report(failure(e));
 			} finally {
 				submitting.current = false;
 				setBusy(false);
@@ -166,19 +171,19 @@ function ActivityList({
 	updates,
 	agentName,
 	agentAvatar,
-	mediaBase,
+	mediaClient,
 	decide,
 }: {
 	updates: TurnUpdate[];
 	agentName: string;
 	agentAvatar?: string | null;
-	mediaBase: string;
-	decide?: (id: string, text: string) => void;
+	mediaClient: WorkspaceClient;
+	decide?: (id: string, choice: Choice) => void;
 }) {
 	return (
 		<div className="activity-list">
 			{updates.map((u) => {
-				if (u.kind === "progress")
+				if (u.kind === "progress" || u.choices?.length)
 					return (
 						<div key={u.id}>
 							<pre
@@ -197,9 +202,7 @@ function ActivityList({
 											type="button"
 											key={c}
 											className={c === "deny" ? "danger-action" : undefined}
-											onClick={() =>
-												decide(u.id, c === "deny" ? "/deny" : `/approve ${c}`)
-											}
+											onClick={() => decide(u.id, c)}
 										>
 											{
 												{
@@ -220,7 +223,7 @@ function ActivityList({
 							<IdentityAvatar
 								identity="agent"
 								id={agentAvatar}
-								base={mediaBase}
+								base={mediaClient}
 							/>
 							{agentName} · update
 						</p>
@@ -261,7 +264,10 @@ function RenameThreadForm({
 				disabled={busy}
 				onChange={(e) => change(e.target.value)}
 				onKeyDown={(e) => {
-					if (e.key === "Escape" && !e.nativeEvent.isComposing) close();
+					if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+						e.preventDefault();
+						close();
+					}
 				}}
 			/>
 			<div className="rename-actions">
@@ -326,9 +332,9 @@ function MoveThreadForm({
 					type="submit"
 					disabled={busy || destination === current}
 				>
-					Move
+					<WorkspaceIcon name="send" /> Move
 				</button>
-				<button className="quiet" type="button" disabled={busy} onClick={close}>
+				<button type="button" disabled={busy} onClick={close}>
 					Cancel
 				</button>
 			</div>
@@ -338,9 +344,11 @@ function MoveThreadForm({
 
 function ThreadTitle({
 	title,
+	sequence,
 	channel,
 	channels,
 	markRead,
+	setControlsOpen,
 	rename,
 	move,
 	archive,
@@ -349,6 +357,7 @@ function ThreadTitle({
 	report,
 }: {
 	title: string;
+	sequence?: string;
 	channel: Channel;
 	channels: Channel[];
 	move: (channel: string) => Promise<void>;
@@ -356,9 +365,11 @@ function ThreadTitle({
 	archived: Archived;
 	archiveReason: string;
 	markRead?: () => void;
+	setControlsOpen: (open: boolean) => void;
 	rename: (title: string) => Promise<void>;
 	report: Report;
 }) {
+	const controls = useRef<HTMLDialogElement>(null);
 	const [draft, setDraft] = useState<string | null>(null);
 	const [destination, setDestination] = useState<string | null>(null);
 	const moveTrigger = useRef<HTMLButtonElement>(null);
@@ -384,111 +395,170 @@ function ThreadTitle({
 	}
 	return (
 		<>
+			<p className="eyebrow">
+				{channel.name} / Thread{sequence && ` ${sequence}`}
+			</p>
+			<h1 id="thread-heading" tabIndex={-1}>
+				{title}
+			</h1>
+			<button
+				type="button"
+				className="pane-options quiet"
+				aria-haspopup="dialog"
+				aria-label="Thread controls"
+				onClick={() => {
+					controls.current?.showModal();
+					setControlsOpen(true);
+				}}
+			>
+				<WorkspaceIcon name="more" />
+			</button>
 			<div className="thread-bar">
 				<a
 					className="thread-back quiet"
 					href={`#channel/${channel.id}`}
 					aria-label={`Back to ${channel.name}`}
 				>
-					<WorkspaceIcon name="back" />
+					<WorkspaceIcon name="back" /> Back to {channel.name}
 				</a>
-				<span className="thread-kicker">Thread</span>
-				<form
-					className="thread-archive"
-					method="post"
-					onSubmit={submit(async () => {
-						await archive(!archived);
-						setDestination(null);
-					})}
-				>
-					<button className="quiet" type="submit" aria-disabled={busy}>
-						{archived ? "Restore thread" : "Archive thread"}
-					</button>
-				</form>
+				<span className="log-label">Conversation log</span>
 			</div>
-			<h1 id="thread-heading" tabIndex={-1}>
-				{title}
-			</h1>
-			<div className="thread-tools">
-				<button
-					ref={trigger}
-					className="quiet"
-					type="button"
-					aria-expanded={editing}
-					aria-disabled={busy}
-					onClick={() => {
-						if (busy) return;
-						if (editing) close();
-						else {
-							setDestination(null);
-							setDraft(title);
-						}
-					}}
-				>
-					Rename thread
-				</button>
-				{!archiveReason && (
+			<dialog
+				className="thread-controls"
+				aria-label="Thread controls"
+				ref={controls}
+				onClose={() => {
+					setDraft(null);
+					setDestination(null);
+					setControlsOpen(false);
+				}}
+				onPointerDown={(event) => {
+					if (event.target !== event.currentTarget) return;
+					const box = event.currentTarget.getBoundingClientRect();
+					if (
+						event.clientX < box.left ||
+						event.clientX >= box.right ||
+						event.clientY < box.top ||
+						event.clientY >= box.bottom
+					)
+						event.currentTarget.close();
+				}}
+			>
+				<div className="controls-head">
+					<span className="eyebrow">Thread / Controls</span>
 					<button
-						ref={moveTrigger}
-						className="quiet"
 						type="button"
-						aria-expanded={moving}
+						className="icon-button quiet"
+						aria-label="Close controls"
+						onClick={() => controls.current?.close()}
+					>
+						<WorkspaceIcon name="close" />
+					</button>
+				</div>
+				<h2>{title}</h2>
+				<div className="thread-tools">
+					<button
+						ref={trigger}
+						className="quiet thread-action"
+						type="button"
+						aria-expanded={editing}
 						aria-disabled={busy}
 						onClick={() => {
 							if (busy) return;
-							if (moving) closeMove();
+							if (editing) close();
 							else {
-								setDraft(null);
-								setDestination(channel.id);
+								setDestination(null);
+								setDraft(title);
 							}
 						}}
 					>
-						Move thread
+						<WorkspaceIcon name="rename" /> Rename thread
 					</button>
+					<form
+						className="thread-archive"
+						method="post"
+						onSubmit={submit(async () => {
+							await archive(!archived);
+							controls.current?.close();
+						})}
+					>
+						<button
+							className="quiet thread-action"
+							type="submit"
+							aria-disabled={busy}
+						>
+							<WorkspaceIcon name="archive" />
+							{archived ? "Restore thread" : "Archive thread"}
+						</button>
+					</form>
+					{!archiveReason && (
+						<button
+							ref={moveTrigger}
+							className="quiet thread-action"
+							type="button"
+							aria-expanded={moving}
+							aria-disabled={busy}
+							onClick={() => {
+								if (busy) return;
+								if (moving) closeMove();
+								else {
+									setDraft(null);
+									setDestination(channel.id);
+								}
+							}}
+						>
+							<WorkspaceIcon name="send" /> Move thread
+						</button>
+					)}
+					{markRead && (
+						<button
+							className="quiet thread-action"
+							type="button"
+							onClick={markRead}
+						>
+							Mark thread read
+						</button>
+					)}
+				</div>
+				{draft !== null && (
+					<RenameThreadForm
+						draft={draft}
+						busy={busy}
+						input={input}
+						change={setDraft}
+						close={close}
+						save={submit(async () => {
+							await rename(draft.trim());
+							controls.current?.close();
+						})}
+					/>
 				)}
-				{markRead && (
-					<button className="quiet" type="button" onClick={markRead}>
-						Mark thread read
-					</button>
+				{!archiveReason && destination !== null && (
+					<MoveThreadForm
+						destination={destination}
+						current={channel.id}
+						channels={channels}
+						busy={busy}
+						select={moveSelect}
+						change={setDestination}
+						close={closeMove}
+						save={submit(async () => {
+							await move(destination);
+							controls.current?.close();
+						})}
+					/>
 				)}
-			</div>
-			{draft !== null && (
-				<RenameThreadForm
-					draft={draft}
-					busy={busy}
-					input={input}
-					change={setDraft}
-					close={close}
-					save={submit(async () => {
-						await rename(draft.trim());
-						close();
-					})}
-				/>
-			)}
-			{!archiveReason && destination !== null && (
-				<MoveThreadForm
-					destination={destination}
-					current={channel.id}
-					channels={channels}
-					busy={busy}
-					select={moveSelect}
-					change={setDestination}
-					close={closeMove}
-					save={submit(async () => {
-						await move(destination);
-						closeMove();
-					})}
-				/>
-			)}
+			</dialog>
 		</>
 	);
 }
 type ConversationProps = {
 	chat: Chat;
+	sequence?: string;
 	channel: Channel;
 	channels: Channel[];
 	profile: Profile | undefined;
-	mediaBase: string;
+	mediaClient: WorkspaceClient;
 	attachmentDrafts: AttachmentDrafts;
 	setAttachmentDrafts: SetAttachmentDrafts;
 	move: (channel: string) => Promise<void>;
@@ -497,8 +567,8 @@ type ConversationProps = {
 	events: InboxEvent[];
 	alerts: ReturnType<typeof useBrowserAlerts>;
 	onRead: (id: string, chat: string) => Promise<boolean>;
-	drawerOpen: boolean;
-	server: string;
+	obscured: boolean;
+	server: WorkspaceClient;
 	report: Report;
 	drafts: Map<string, Draft>;
 	rename: (title: string) => Promise<void>;
@@ -506,8 +576,8 @@ type ConversationProps = {
 type ThreadAlerts = ReturnType<typeof useBrowserAlerts>;
 
 function useConversationHistory(
-	path: string,
-	server: string,
+	chat: string,
+	server: WorkspaceClient,
 	report: Report,
 	newest?: string,
 ) {
@@ -515,24 +585,43 @@ function useConversationHistory(
 	const [revision, reload] = useState(0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each successful POST invalidates the current history revision
 	useEffect(() => {
-		let active = true;
-		let timer: number;
+		const controller = new AbortController();
+		let timer: number | undefined;
+		let reading = false;
+		let unsettled = true;
+		const active = () => !controller.signal.aborted && !server.signal.aborted;
 		async function read() {
+			if (reading || !active()) return;
+			reading = true;
 			try {
-				const rows = await api<Turn[]>(path, server);
-				if (!active) return;
+				const rows = await server.history(chat, controller.signal);
+				if (!active()) return;
+				unsettled = pending(rows);
 				setTurns(rows);
-				if (pending(rows)) timer = window.setTimeout(read, 1500);
 			} catch (e) {
-				if (active) report(failure(e));
+				if (active()) report(failure(e));
+			} finally {
+				reading = false;
+				// A Native enqueue or another browser's turn can change an otherwise settled
+				// thread without producing an Inbox event. Only poll settled foreground detail.
+				if (active() && (unsettled || document.visibilityState === "visible"))
+					timer = window.setTimeout(read, unsettled ? 1500 : 4500);
 			}
 		}
+		function onVisibility() {
+			if (document.visibilityState === "visible") {
+				clearTimeout(timer);
+				void read();
+			} else if (!unsettled) clearTimeout(timer);
+		}
+		document.addEventListener("visibilitychange", onVisibility);
 		void read();
 		return () => {
-			active = false;
+			controller.abort();
 			clearTimeout(timer);
+			document.removeEventListener("visibilitychange", onVisibility);
 		};
-	}, [path, server, report, revision, newest]);
+	}, [chat, server, report, revision, newest]);
 	return { turns, invalidate: () => reload((n) => n + 1) };
 }
 
@@ -570,8 +659,15 @@ function ComposerActions({
 				<div className="composer-tools">
 					<AttachFiles draft={files} disabled={blocked} />
 					{formatToggle}
+					<span className="composer-caption" aria-hidden="true">
+						Markdown
+					</span>
 				</div>
-				{limit}
+				{limit || (
+					<span className="composer-hint" aria-hidden="true">
+						{mode === "reply" ? "Enter to send" : "Enter to start"}
+					</span>
+				)}
 				<button
 					className="primary-action composer-submit has-tip tip-end"
 					type="submit"
@@ -579,7 +675,8 @@ function ComposerActions({
 					data-tip={label}
 					disabled={blocked || files.busy}
 				>
-					<WorkspaceIcon name={mode === "reply" ? "send" : "plus"} />
+					{mode === "reply" ? "Send" : "Start thread"}
+					{mode === "reply" && <WorkspaceIcon name="send" />}
 				</button>
 			</div>
 		</>
@@ -594,7 +691,6 @@ function ReplyComposer({
 	attachmentDrafts,
 	setAttachmentDrafts,
 	report,
-	path,
 	sent,
 }: Pick<
 	ConversationProps,
@@ -606,7 +702,6 @@ function ReplyComposer({
 	| "report"
 > & {
 	turns: Turn[] | null;
-	path: string;
 	sent: () => void;
 }) {
 	const editor = useRef<ComposerEditorHandle>(null);
@@ -633,7 +728,7 @@ function ReplyComposer({
 					draft,
 					literalDraft(drafts.get(chat.id)),
 				);
-				await api(path, server, draft);
+				await server.send(chat.id, draft);
 				// A reopened composer may still hold this draft. Leave the entire request
 				// intact so its explicit retry keeps the same ID and attachments.
 				if (!form.isConnected || drafts.get(chat.id) !== draft) return;
@@ -643,6 +738,7 @@ function ReplyComposer({
 				sent();
 			})}
 		>
+			<span className="dock-label">Reply</span>
 			<ComposerEditor
 				id="text"
 				ref={editor}
@@ -691,7 +787,7 @@ function ReplyComposer({
 }
 
 type TurnActions = {
-	decide: (id: string, choice: string) => Promise<void>;
+	decide: (id: string, choice: Choice) => Promise<void>;
 	stopWaiting: (id: string) => Promise<void>;
 };
 
@@ -709,7 +805,7 @@ function PendingTurn({
 	return (
 		<>
 			<p className="status-line" data-state={turn.state}>
-				<small>
+				<small className="turn-status">
 					{working ? "Accepted by Hermes. Working…" : statuses[turn.state]}
 				</small>
 			</p>
@@ -727,12 +823,12 @@ function PendingTurn({
 function TurnActivity({
 	turn,
 	profile,
-	mediaBase,
+	mediaClient,
 	decide,
 }: {
 	turn: Turn;
 	profile: Profile | undefined;
-	mediaBase: string;
+	mediaClient: WorkspaceClient;
 	decide: TurnActions["decide"];
 }) {
 	if (!turn.updates.length) return null;
@@ -742,7 +838,7 @@ function TurnActivity({
 			updates={turn.updates}
 			agentName={agentName}
 			agentAvatar={profile?.agent.avatar}
-			mediaBase={mediaBase}
+			mediaClient={mediaClient}
 			decide={turn.answer === null ? decide : undefined}
 		/>
 	);
@@ -760,12 +856,16 @@ function TurnActivity({
 
 function OwnerTurn({
 	turn,
+	sequence,
 	profile,
-	mediaBase,
+	mediaClient,
+	report,
 }: {
 	turn: Turn;
+	sequence: string;
 	profile?: Profile;
-	mediaBase: string;
+	mediaClient: WorkspaceClient;
+	report: Report;
 }) {
 	if (!turn.text && !turn.attachments?.length) return null;
 	return (
@@ -773,12 +873,21 @@ function OwnerTurn({
 			<IdentityAvatar
 				identity="owner"
 				id={profile?.owner.avatar}
-				base={mediaBase}
+				base={mediaClient}
 			/>
-			<p className="speaker">{profile?.owner.name || fallbackName.owner}</p>
+			<p className="speaker">
+				<span className="speaker-name">
+					{profile?.owner.name || fallbackName.owner}
+				</span>
+				<span className="turn-index">Message / {sequence}</span>
+			</p>
 			{turn.text && <p className="message">{turn.text}</p>}
 			{turn.attachments && (
-				<SentAttachments items={turn.attachments} base={mediaBase} />
+				<SentAttachments
+					items={turn.attachments}
+					base={mediaClient}
+					report={report}
+				/>
 			)}
 		</div>
 	);
@@ -788,21 +897,23 @@ type TurnTimelineProps = Pick<
 	ConversationProps,
 	| "chat"
 	| "profile"
-	| "mediaBase"
+	| "mediaClient"
 	| "events"
 	| "alerts"
-	| "drawerOpen"
+	| "obscured"
 	| "onRead"
 	| "report"
 >;
 
 function TurnArticle({
 	turn,
+	sequence,
 	workspace,
 	actions,
 	next,
 }: {
 	turn: Turn;
+	sequence: string;
 	workspace: TurnTimelineProps;
 	actions: TurnActions;
 	next?: string;
@@ -810,10 +921,10 @@ function TurnArticle({
 	const {
 		chat,
 		profile,
-		mediaBase,
+		mediaClient,
 		events,
 		alerts,
-		drawerOpen,
+		obscured,
 		onRead,
 		report,
 	} = workspace;
@@ -821,15 +932,26 @@ function TurnArticle({
 	const delivered = answered && !turn.text && !turn.attachments?.length;
 	return (
 		<article className="turn">
-			<OwnerTurn turn={turn} profile={profile} mediaBase={mediaBase} />
+			<OwnerTurn
+				turn={turn}
+				sequence={sequence}
+				profile={profile}
+				mediaClient={mediaClient}
+				report={report}
+			/>
 			<div className="assistant-turn">
 				<IdentityAvatar
 					identity="agent"
 					id={profile?.agent.avatar}
-					base={mediaBase}
+					base={mediaClient}
 				/>
 				<p className="speaker">
-					{profile?.agent.name || fallbackName.agent}
+					<span className="speaker-name">
+						{profile?.agent.name || fallbackName.agent}
+					</span>
+					<span className="turn-index">
+						{delivered ? "Delivery" : "Reply"} / {sequence}
+					</span>
 					{answered && turn.state === "released" && (
 						<span className="push-tag">
 							Late reply after you stopped waiting
@@ -840,7 +962,7 @@ function TurnArticle({
 				<TurnActivity
 					turn={turn}
 					profile={profile}
-					mediaBase={mediaBase}
+					mediaClient={mediaClient}
 					decide={actions.decide}
 				/>
 				{turn.answer === null ? (
@@ -859,7 +981,7 @@ function TurnArticle({
 							!events.some((event) => event.request === turn.id && event.unread)
 						}
 						alert={alerts.fresh.current.has(turn.id)}
-						drawerOpen={drawerOpen}
+						obscured={obscured}
 						onRead={onRead}
 						notify={alerts.notify}
 					/>
@@ -900,10 +1022,11 @@ function TurnTimeline({
 					This thread is ready. Send a message when you want Hermes to begin.
 				</p>
 			)}
-			{turns?.map((turn) => (
+			{turns?.map((turn, index) => (
 				<TurnArticle
 					key={turn.id}
 					turn={turn}
+					sequence={String(index + 1).padStart(2, "0")}
 					workspace={workspace}
 					actions={actions}
 					next={queued}
@@ -914,15 +1037,15 @@ function TurnTimeline({
 }
 
 function threadActions(
-	path: string,
-	server: string,
+	chat: string,
+	server: WorkspaceClient,
 	report: Report,
 	invalidate: () => void,
 ): TurnActions {
 	return {
-		async decide(approval, text) {
+		async decide(approval, choice) {
 			try {
-				await api(path, server, { id: crypto.randomUUID(), text, approval });
+				await server.call("decide_approval", { chat, id: approval, choice });
 				invalidate();
 			} catch (error) {
 				report(failure(error));
@@ -930,7 +1053,7 @@ function threadActions(
 		},
 		async stopWaiting(id) {
 			try {
-				await api(`${path}/${encodeURIComponent(id)}/stop-waiting`, server, {});
+				await server.call("release_turn", { chat, id });
 			} finally {
 				invalidate();
 			}
@@ -952,9 +1075,9 @@ function Conversation(props: ConversationProps) {
 		events,
 	} = props;
 	const archiveReason = archivedThreadReason(chat, channel);
-	const path = `chats/${chat.id}/turns`;
+	const [controlsOpen, setControlsOpen] = useState(false);
 	const { turns, invalidate } = useConversationHistory(
-		path,
+		chat.id,
 		server,
 		report,
 		events[0]?.request,
@@ -965,6 +1088,7 @@ function Conversation(props: ConversationProps) {
 			<div className="pane-head">
 				<ThreadTitle
 					title={chat.title}
+					sequence={props.sequence}
 					channel={channel}
 					channels={channels}
 					move={move}
@@ -972,6 +1096,7 @@ function Conversation(props: ConversationProps) {
 					archived={chat.archived}
 					archiveReason={archiveReason}
 					markRead={markRead}
+					setControlsOpen={setControlsOpen}
 					rename={rename}
 					report={report}
 				/>
@@ -979,8 +1104,8 @@ function Conversation(props: ConversationProps) {
 			<TurnTimeline
 				turns={turns}
 				follow={follow}
-				workspace={props}
-				actions={threadActions(path, server, report, invalidate)}
+				workspace={{ ...props, obscured: props.obscured || controlsOpen }}
+				actions={threadActions(chat.id, server, report, invalidate)}
 			/>
 			{archiveReason ? (
 				<p className="archive-notice" role="status">
@@ -989,7 +1114,6 @@ function Conversation(props: ConversationProps) {
 			) : (
 				<ReplyComposer
 					{...props}
-					path={path}
 					turns={turns}
 					sent={() => {
 						follow.current = true;
@@ -1000,11 +1124,11 @@ function Conversation(props: ConversationProps) {
 		</section>
 	);
 }
-type ThreadOpener = { id: string; trigger?: HTMLElement };
+type ThreadOpener = { id: string; trigger?: HTMLElement | "plot" };
 type WorkspaceRoot = RefObject<HTMLDivElement | null>;
 type WorkspaceProps = {
-	server: string;
-	mediaBase: string;
+	server: WorkspaceClient;
+	mediaClient: WorkspaceClient;
 	attachmentDrafts: AttachmentDrafts;
 	setAttachmentDrafts: SetAttachmentDrafts;
 	report: Report;
@@ -1013,7 +1137,7 @@ type WorkspaceProps = {
 	drafts: Map<string, Draft>;
 };
 
-function useWorkspaceDirectory(server: string, report: Report) {
+function useWorkspaceDirectory(server: WorkspaceClient, report: Report) {
 	const [directory, setDirectory] = useState<WorkspaceDirectory>({
 		channels: [],
 		chats: [],
@@ -1025,7 +1149,7 @@ function useWorkspaceDirectory(server: string, report: Report) {
 		async function refresh() {
 			const started = revision.current;
 			try {
-				const value = await api<WorkspaceDirectory>("directory", server);
+				const value = await server.directory();
 				if (active && revision.current === started) setDirectory(value);
 			} catch (e) {
 				if (active) report(failure(e));
@@ -1088,33 +1212,56 @@ function useWorkspaceDirectory(server: string, report: Report) {
 type Directory = ReturnType<typeof useWorkspaceDirectory>;
 
 function useWorkspaceProfile(
-	server: string,
+	server: WorkspaceClient,
 	report: Report,
-	settings: boolean,
+	view: "settings" | "thread" | "other",
 ) {
 	const [profile, setProfile] = useState<Profile>();
-	// biome-ignore lint/correctness/useExhaustiveDependencies: opening Settings also refreshes discoverable backends
 	useEffect(() => {
 		let active = true;
-		void api<Profile>("profile", server).then(
-			(value) => {
-				if (active) setProfile(value);
-			},
-			(error) => {
+		let timer: number;
+		async function refresh() {
+			try {
+				if (view === "settings") {
+					const value = await server.profile();
+					if (active) setProfile(value);
+				} else if (
+					view === "thread" &&
+					document.visibilityState === "visible"
+				) {
+					const {
+						profile: { owner, agent },
+					} = await server.call("profile", {});
+					if (active)
+						setProfile((previous) =>
+							previous &&
+							previous.owner.name === owner.name &&
+							previous.owner.avatar === owner.avatar &&
+							previous.agent.name === agent.name &&
+							previous.agent.avatar === agent.avatar
+								? previous
+								: { owner, agent, backends: previous?.backends ?? [] },
+						);
+				}
+			} catch (error) {
 				if (active) report(failure(error));
-			},
-		);
+			} finally {
+				if (active && view === "thread" && !server.signal.aborted)
+					timer = window.setTimeout(refresh, 4000);
+			}
+		}
+		void refresh();
 		return () => {
 			active = false;
+			clearTimeout(timer);
 		};
-	}, [server, report, settings]);
+	}, [server, report, view]);
 	return { profile, setProfile };
 }
 
 function useWorkspaceInbox(
-	server: string,
+	server: WorkspaceClient,
 	report: Report,
-	expireWorkspace: Report,
 	alerts: ThreadAlerts,
 ) {
 	const [events, setEvents] = useState<InboxEvent[] | null>(null);
@@ -1126,15 +1273,14 @@ function useWorkspaceInbox(
 		let timer: number;
 		async function poll() {
 			try {
-				const rows = await api<InboxEvent[]>("notifications", server);
+				const rows = await server.inbox();
 				if (active) {
 					capture(rows);
 					setEvents(rows);
 				}
 			} catch (e) {
 				if (active) {
-					if (e instanceof SessionExpired) expireWorkspace(e.message);
-					else report(failure(e));
+					report(failure(e));
 				}
 			} finally {
 				if (active) timer = window.setTimeout(poll, 4000);
@@ -1145,11 +1291,11 @@ function useWorkspaceInbox(
 			active = false;
 			clearTimeout(timer);
 		};
-	}, [server, report, revision, capture, expireWorkspace]);
+	}, [server, report, revision, capture]);
 	const onRead = useCallback(
 		async (id: string, chat: string) => {
 			try {
-				await api(`chats/${chat}/read/${encodeURIComponent(id)}`, server, {});
+				await server.call("read_reply", { chat, id });
 				fresh.current.delete(id);
 				setEvents(
 					(rows) =>
@@ -1168,7 +1314,7 @@ function useWorkspaceInbox(
 	);
 	async function markRead(id: string) {
 		try {
-			await api(`chats/${id}/read`, server, {});
+			await server.call("read_thread", { chat: id });
 			refresh((n) => n + 1);
 		} catch (e) {
 			report(failure(e));
@@ -1242,14 +1388,19 @@ function focusCategoryReturn(
 	opening: ThreadOpener | null,
 ) {
 	const trigger = opening?.trigger;
-	if (trigger?.isConnected && trigger.getClientRects().length) {
+	if (
+		trigger instanceof HTMLElement &&
+		trigger.isConnected &&
+		trigger.getClientRects().length
+	) {
 		trigger.focus({ preventScroll: true });
 		return;
 	}
-	// A category row opener remounts on return; find it by its thread ID.
-	if (opening && !trigger) {
+	// Category links remount on return; find the original row or waypoint by its thread ID.
+	if (opening && !(trigger instanceof HTMLElement)) {
+		const source = trigger === "plot" ? ".directory-plot" : ".category-threads";
 		const row = feed.querySelector<HTMLAnchorElement>(
-			`a[href="#${CSS.escape(opening.id)}"]`,
+			`${source} a[href="#${CSS.escape(opening.id)}"]`,
 		);
 		if (row && rowInScrollport(row, feed)) {
 			row.focus({ preventScroll: true });
@@ -1359,7 +1510,10 @@ function useThreadFocus(
 		categoryPosition,
 		navigationSourceCategory,
 	]);
-	function rememberThreadOpener(thread: Chat, trigger?: HTMLElement) {
+	function rememberThreadOpener(
+		thread: Chat,
+		trigger?: ThreadOpener["trigger"],
+	) {
 		if (thread.id !== selected)
 			threadOpener.current = { id: thread.id, trigger };
 	}
@@ -1414,32 +1568,56 @@ function WorkspaceCommandBar({
 	const { channels, chats } = activeDirectory(directory);
 	return (
 		<div className="command-bar">
+			<a
+				className="masthead-brand"
+				href={`#channel/${channel?.archived ? "general" : (channel?.id ?? "general")}`}
+				aria-label="Rothcold workspace"
+			>
+				<MeridianMark />
+				<span>
+					rothcold<small>Workspace</small>
+				</span>
+			</a>
 			<nav className="workspace-path" aria-label="Breadcrumb">
-				{settings && <span aria-current="page">Settings</span>}
-				{inbox && <span aria-current="page">Inbox</span>}
-				{archive && <span aria-current="page">Archived</span>}
-				{channel && !chat && (
-					<span aria-current="page" title={channel.name}>
-						{channel.name}
-					</span>
-				)}
-				{channel && chat && (
-					<>
-						<a
-							href={`#channel/${channel.id}`}
-							aria-label={`Category: ${channel.name}`}
-							title={channel.name}
-						>
-							{channel.name}
-						</a>
-						<span className="path-arrow" aria-hidden="true">
-							→
-						</span>
-						<span aria-current="page" title={chat.title}>
-							{chat.title}
-						</span>
-					</>
-				)}
+				<span className="workspace-path-label" aria-hidden="true">
+					{chat ? "Thread" : channel ? "Category" : "Workspace"}
+				</span>
+				<div className="workspace-crumbs">
+					{settings && <span aria-current="page">Settings</span>}
+					{inbox && <span aria-current="page">Inbox</span>}
+					{archive && <span aria-current="page">Archived</span>}
+					{channel && !chat && (
+						<>
+							<span aria-current="page" title={channel.name}>
+								{channel.name}
+							</span>
+							<span className="directory-crumb" aria-hidden="true">
+								/ &nbsp; Directory
+							</span>
+						</>
+					)}
+					{channel && chat && (
+						<>
+							<a
+								href={`#channel/${channel.id}`}
+								aria-label={`Category: ${channel.name}`}
+								title={channel.name}
+							>
+								{channel.name}
+							</a>
+							<span className="path-arrow" aria-hidden="true">
+								/
+							</span>
+							<span
+								className="thread-crumb"
+								aria-current="page"
+								title={chat.title}
+							>
+								{chat.title}
+							</span>
+						</>
+					)}
+				</div>
 			</nav>
 			<WorkspaceSearch
 				channels={channels}
@@ -1466,19 +1644,21 @@ function CreateCategoryForm({
 	recordCategory,
 	submission,
 }: {
-	server: string;
+	server: WorkspaceClient;
 	recordCategory: Directory["recordCategory"];
 	submission: WorkspaceSubmit;
 }) {
 	const { busy, submit } = submission;
 	return (
-		<details>
-			<summary>New category</summary>
+		<details className="create-category">
+			<summary>
+				<WorkspaceIcon name="plus" /> New category
+			</summary>
 			<form
 				method="post"
 				onSubmit={submit(async (form) => {
 					const name = String(new FormData(form).get("name") ?? "").trim();
-					const { id } = await api<{ id: string }>("channels", server, {
+					const { id } = await server.call("create_category", {
 						name,
 					});
 					if (!form.isConnected) return;
@@ -1515,7 +1695,7 @@ function InboxPane({
 	return (
 		<section className="pane inbox-pane">
 			<div className="pane-head">
-				<p className="eyebrow">Inbox</p>
+				<p className="eyebrow">Workspace / Inbox</p>
 				<h1>Notifications</h1>
 			</div>
 			<div className="pane-scroll">
@@ -1601,8 +1781,8 @@ function NewThreadComposer({
 				const submittedAt = navigationRevision.current;
 				const draft = requestFor(text, drafts.get(key) ?? null, firstFiles.ids);
 				saveComposerDraft(drafts, key, draft, literalDraft(drafts.get(key)));
-				const thread = await api<Omit<Chat, "archived">>("chats", server, {
-					...draft,
+				const thread = await server.call("start_thread", {
+					message: message(draft),
 					channel: channel.id,
 				});
 				if (!workspace.current?.isConnected) return;
@@ -1623,6 +1803,7 @@ function NewThreadComposer({
 					location.hash = thread.id;
 			})}
 		>
+			<span className="dock-label">New thread</span>
 			<ComposerEditor
 				id="first-message"
 				ref={firstMessage}
@@ -1666,22 +1847,23 @@ function CategoryMenu({
 }: {
 	channel: Channel;
 	directory: Directory;
-	server: string;
+	server: WorkspaceClient;
 	report: Report;
 }) {
 	const { busy, submit } = useSubmit(report);
 	return (
 		<details className="category-menu">
-			<summary>Category actions</summary>
+			<summary aria-label="Category actions">
+				<WorkspaceIcon name="more" />
+			</summary>
 			<form
 				method="post"
 				onSubmit={submit(async (form) => {
 					const name = String(new FormData(form).get("name") ?? "").trim();
-					const saved = await api<Pick<Channel, "name">>(
-						`channels/${channel.id}/rename`,
-						server,
-						{ name },
-					);
+					const saved = await server.call("rename_category", {
+						id: channel.id,
+						name,
+					});
 					directory.updateCategory(channel.id, saved);
 					form.closest("details")?.removeAttribute("open");
 				})}
@@ -1703,12 +1885,13 @@ function CategoryMenu({
 				<form
 					method="post"
 					onSubmit={submit(async (form) => {
-						const saved = await api<Pick<Channel, "archived">>(
-							`channels/${channel.id}/archive`,
-							server,
-							{ archived: !channel.archived },
-						);
-						directory.updateCategory(channel.id, saved);
+						const saved = await server.call("archive_category", {
+							id: channel.id,
+							archived: !channel.archived,
+						});
+						directory.updateCategory(channel.id, {
+							archived: saved.archived ? 1 : 0,
+						});
 						const menu = form.closest("details");
 						menu?.removeAttribute("open");
 						menu?.querySelector("summary")?.focus();
@@ -1720,6 +1903,13 @@ function CategoryMenu({
 				</form>
 			)}
 		</details>
+	);
+}
+
+function directoryThreads(channel: Channel, chats: Chat[]) {
+	return chats.filter(
+		(chat) =>
+			chat.channel === channel.id && (channel.archived || !chat.archived),
 	);
 }
 
@@ -1740,22 +1930,18 @@ function CategoryPane({
 	menu: ReactNode;
 	compose: ReactNode;
 }) {
-	const threads = directory.chats.filter(
-		(chat) =>
-			chat.channel === channel.id && (channel.archived || !chat.archived),
-	);
+	const threads = directoryThreads(channel, directory.chats);
 	const { categoryFeed } = history;
 	const { categoryHeading, rememberThreadOpener } = focus;
 	return (
 		<section className="pane category-pane" key={channel.id}>
 			<div className="pane-head">
 				<div className="category-identity">
-					<span className="category-mark" aria-hidden="true">
-						#
-					</span>
 					<div>
 						<p className="eyebrow">
-							{channel.archived ? "Archived category" : "Category"}
+							{channel.archived
+								? "Workspace / Archived category"
+								: "Workspace / Category"}
 						</p>
 						<h1 ref={categoryHeading} tabIndex={-1}>
 							{channel.name}
@@ -1769,8 +1955,19 @@ function CategoryPane({
 				ref={categoryFeed}
 				data-category={channel.id}
 			>
+				<OrbitalPlate
+					directory={{
+						threads,
+						unread,
+						open: (chat) => rememberThreadOpener(chat, "plot"),
+					}}
+				/>
 				<h2 className="section-title">
-					Threads <span>{threads.length}</span>
+					Thread directory{" "}
+					<span>
+						{String(threads.length).padStart(2, "0")}{" "}
+						{threads.length === 1 ? "thread" : "threads"}
+					</span>
 				</h2>
 				{threads.length === 0 && (
 					<p className="empty">
@@ -1780,7 +1977,7 @@ function CategoryPane({
 					</p>
 				)}
 				<ul className="category-threads">
-					{threads.map((c) => {
+					{threads.map((c, index) => {
 						const count = unread.get(c.id) ?? 0;
 						return (
 							<li key={c.id}>
@@ -1791,18 +1988,20 @@ function CategoryPane({
 									}}
 								>
 									<span className="thread-row-icon">
-										<WorkspaceIcon name="thread" />
+										{String(index + 1).padStart(2, "0")}
 									</span>
-									<span className="thread-row-title">{c.title}</span>
-									{(c.archived === 1 || count > 0) && (
-										<span className="thread-row-meta">
-											{c.archived === 1 && (
-												<small className="badge">Archived</small>
-											)}
-											{count > 0 && (
-												<small className="badge">{count} unread</small>
-											)}
-										</span>
+									<span className="thread-row-title">
+										<span>{c.title}</span>
+										<small className="thread-detail">
+											{c.archived
+												? "Archived"
+												: count
+													? `${count} unread ${count === 1 ? "reply" : "replies"}`
+													: "Conversation · Read"}
+										</small>
+									</span>
+									{count > 0 && (
+										<span className="unread-locator" aria-hidden="true" />
 									)}
 									<WorkspaceIcon name="forward" />
 								</a>
@@ -1845,47 +2044,45 @@ function ThreadPane({
 		server,
 		drafts,
 		report,
-		mediaBase,
+		mediaClient,
 		attachmentDrafts,
 		setAttachmentDrafts,
 	} = config;
 	const events = inbox.events?.filter((event) => event.chat === chat.id) ?? [];
+	const index = directoryThreads(channel, directory.chats).findIndex(
+		(item) => item.id === chat.id,
+	);
 	async function move(destination: string) {
-		const moved = await api<Pick<Chat, "id" | "channel">>(
-			`chats/${chat.id}/move`,
-			server,
-			{ channel: destination },
-		);
+		const moved = await server.call("move_thread", {
+			id: chat.id,
+			channel: destination,
+		});
 		directory.updateThread(moved.id, { channel: moved.channel });
 		inbox.moveEvents(moved.id, moved.channel);
 	}
 	async function archive(archived: boolean) {
-		const saved = await api<Pick<Chat, "archived">>(
-			`chats/${chat.id}/archive`,
-			server,
-			{ archived },
-		);
-		directory.updateThread(chat.id, saved);
+		const saved = await server.call("archive_thread", {
+			id: chat.id,
+			archived,
+		});
+		directory.updateThread(chat.id, { archived: saved.archived ? 1 : 0 });
 	}
 	async function rename(title: string) {
-		const saved = await api<{ title: string }>(
-			`chats/${chat.id}/rename`,
-			server,
-			{ title },
-		);
+		const saved = await server.call("rename_thread", { id: chat.id, title });
 		directory.updateThread(chat.id, { title: saved.title });
 	}
 	return (
 		<Conversation
 			events={events}
 			alerts={alerts}
-			drawerOpen={obscured}
+			obscured={obscured}
 			onRead={inbox.onRead}
 			chat={chat}
+			sequence={index >= 0 ? String(index + 1).padStart(2, "0") : undefined}
 			channel={channel}
 			channels={directory.channels.filter((item) => !item.archived)}
 			profile={profile}
-			mediaBase={mediaBase}
+			mediaClient={mediaClient}
 			attachmentDrafts={attachmentDrafts}
 			setAttachmentDrafts={setAttachmentDrafts}
 			move={move}
@@ -1924,7 +2121,7 @@ function WorkspacePane({
 	expireWorkspace: Report;
 	category: ReactNode;
 }) {
-	const { server, report, mediaBase, changeServer } = config;
+	const { server, report, mediaClient, changeServer } = config;
 	if (route.settings)
 		return (
 			<DeviceSettings
@@ -1936,7 +2133,7 @@ function WorkspacePane({
 				<ProfileSettings
 					profile={profile.profile}
 					server={server}
-					base={mediaBase}
+					base={mediaClient}
 					onProfile={profile.setProfile}
 					report={report}
 				/>
@@ -1998,8 +2195,12 @@ function Workspace(config: WorkspaceProps) {
 		route.channel?.id,
 	);
 	useFirstMessageFocus(workspace, history);
-	const inbox = useWorkspaceInbox(server, report, expireWorkspace, alerts);
-	const profile = useWorkspaceProfile(server, report, route.settings);
+	const inbox = useWorkspaceInbox(server, report, alerts);
+	const profile = useWorkspaceProfile(
+		server,
+		report,
+		route.settings ? "settings" : route.chat ? "thread" : "other",
+	);
 	useBackgroundAlerts(inbox.events, history.selected, obscured, alerts.notify);
 	const { unread, total } = unreadCounts(inbox.events);
 	const submission = useSubmit(report);
@@ -2038,18 +2239,13 @@ function Workspace(config: WorkspaceProps) {
 		<div
 			id="workspace"
 			ref={workspace}
-			data-global-view={route.settings || route.inbox}
+			data-global-view={route.settings || route.inbox || route.archive}
 		>
 			<WorkspaceCommandBar
 				route={route}
 				directory={directory}
 				setSearchOpen={setSearchOpen}
 				rememberThreadOpener={focus.rememberThreadOpener}
-			/>
-			<WorkspaceRail
-				selected={history.selected}
-				category={route.channel?.archived ? undefined : route.channel?.id}
-				total={total}
 			/>
 			<WorkspaceNav
 				channels={active.channels}
@@ -2097,28 +2293,40 @@ function AppearanceSettings() {
 	);
 	return (
 		<section className="settings-appearance" aria-labelledby="appearance">
-			<h2 id="appearance">Appearance</h2>
-			<label htmlFor="theme">Theme</label>
-			<select
-				id="theme"
-				value={theme}
-				onChange={(event) => {
-					const choice = event.currentTarget.value;
-					const { dataset } = document.documentElement;
-					if (choice === "system") delete dataset.theme;
-					else dataset.theme = choice;
-					setTheme(choice);
-					try {
-						localStorage.setItem("rothcold-theme", choice);
-					} catch {
-						// The choice still applies to this page when storage is unavailable.
-					}
-				}}
-			>
-				<option value="system">Follow system</option>
-				<option value="light">Light</option>
-				<option value="dark">Dark</option>
-			</select>
+			<h2 id="appearance" className="eyebrow">
+				02 / Appearance
+			</h2>
+			<fieldset className="theme-picker">
+				<legend>Browser theme</legend>
+				{(["system", "light", "dark"] as const).map((choice) => (
+					<label key={choice}>
+						<input
+							type="radio"
+							name="theme"
+							value={choice}
+							checked={theme === choice}
+							onChange={() => {
+								const { dataset } = document.documentElement;
+								if (choice === "system") delete dataset.theme;
+								else dataset.theme = choice;
+								setTheme(choice);
+								try {
+									localStorage.setItem("rothcold-theme", choice);
+								} catch {
+									// The choice still applies to this page when storage is unavailable.
+								}
+							}}
+						/>
+						<span>
+							{choice === "system"
+								? "System"
+								: choice === "light"
+									? "Light"
+									: "Dark"}
+						</span>
+					</label>
+				))}
+			</fieldset>
 		</section>
 	);
 }
@@ -2130,7 +2338,7 @@ function DeviceSettings({
 	changeServer,
 	children,
 }: {
-	server: string;
+	server: WorkspaceClient;
 	report: Report;
 	logout: () => void;
 	changeServer: () => void;
@@ -2140,7 +2348,7 @@ function DeviceSettings({
 	const { busy, submit } = useSubmit(report);
 	useEffect(() => {
 		let active = true;
-		void api<Devices>("sessions", server).then(
+		void server.devices().then(
 			(list) => {
 				if (active) setDevices(list);
 			},
@@ -2153,14 +2361,36 @@ function DeviceSettings({
 		};
 	}, [server, report]);
 	return (
-		<section className="pane">
+		<section className="pane settings-pane">
 			<div className="pane-head">
+				<p className="eyebrow">Workspace / Configuration</p>
 				<h1>Settings</h1>
 			</div>
 			<div className="pane-scroll">
-				<div className="settings-connection">
+				<nav className="settings-index" aria-label="Settings sections">
+					<p className="eyebrow">Section index</p>
+					{[
+						["connection", "Connection"],
+						["appearance", "Appearance"],
+						["profile-heading", "Profile"],
+						["device-list", "Device sessions"],
+					].map(([id, name], i) => (
+						<button
+							key={id}
+							type="button"
+							onClick={() =>
+								document.getElementById(id)?.scrollIntoView({ block: "start" })
+							}
+						>
+							<small>0{i + 1}</small>
+							{name}
+						</button>
+					))}
+				</nav>
+				<div className="settings-connection" id="connection">
+					<p className="eyebrow">01 / Connection</p>
 					<p>
-						Connected to <code>{server}</code>
+						Connected to <strong>{server.selection.backend.label}</strong>
 					</p>
 					<div className="settings-actions">
 						<button
@@ -2174,7 +2404,8 @@ function DeviceSettings({
 						<form
 							method="post"
 							onSubmit={submit(async () => {
-								await api("logout", server, {});
+								await server.call("logout", {});
+								await server.forget().catch(() => {});
 								logout();
 							})}
 						>
@@ -2186,7 +2417,7 @@ function DeviceSettings({
 				</div>
 				<AppearanceSettings />
 				{children}
-				<h2>Signed-in devices</h2>
+				<h2 id="device-list">Device sessions</h2>
 				{devices && (
 					<ul className="items">
 						{devices.devices.map(({ id, name, created_at, expires_at }) => (
@@ -2205,7 +2436,7 @@ function DeviceSettings({
 									<form
 										method="post"
 										onSubmit={submit(async () => {
-											await api(`sessions/${id}/revoke`, server, {});
+											await server.call("revoke_device", { id });
 											setDevices(
 												(list) =>
 													list && {
@@ -2236,107 +2467,102 @@ function DeviceSettings({
 	);
 }
 
-const preference = "rothcold.api-server";
-function rememberedServer() {
+const connectionPreference = "rothcold.noise-selection";
+function rememberedSelection():
+	| { id: string; scope: string; pin: string }
+	| undefined {
 	try {
-		return localStorage.getItem(preference);
+		const data = JSON.parse(
+			localStorage.getItem(connectionPreference) ?? "null",
+		);
+		if (
+			data &&
+			typeof data.id === "string" &&
+			/^[0-9a-f]{64}$/.test(data.scope) &&
+			/^[0-9a-f]{64}$/.test(data.pin)
+		)
+			return data;
 	} catch {
-		return null;
+		/* Public preferences may be unavailable. */
 	}
 }
-function rememberServer(server: string) {
+function rememberSelection({ backend, pin }: Selection) {
 	try {
-		localStorage.setItem(preference, server);
+		localStorage.setItem(
+			connectionPreference,
+			JSON.stringify({ id: backend.id, scope: backend.scope, pin }),
+		);
 	} catch {
-		/* storage can be unavailable */
+		/* The current connection still works. */
 	}
 }
 
-type Gate = {
-	page: "loading" | "connect" | "login" | "workspace";
-	server: string;
-	mediaBase: string;
-};
-async function verifyServer(server: string) {
-	const { mediaBase } = await connection<{ mediaBase: string }>(
-		"check",
-		server,
-	);
-	let page: Gate["page"] = "workspace";
-	try {
-		await api("me", server);
-	} catch (e) {
-		if (!(e instanceof SessionExpired)) throw e;
-		page = "login";
-	}
-	return { page, server, mediaBase };
-}
-function useRestoreConnection(
-	setAddress: (address: string) => void,
-	setGate: (next: Gate) => void,
-	report: Report,
-) {
-	useEffect(() => {
-		let active = true;
-		async function restore() {
-			const saved = rememberedServer();
-			try {
-				const { defaultApi } = await connection<{ defaultApi: string }>(
-					"config",
-				);
-				if (!active) return;
-				setAddress(saved ?? defaultApi);
-				if (saved) {
-					const next = await verifyServer(saved);
-					if (active) setGate(next);
-				} else setGate({ page: "connect", server: "", mediaBase: "" });
-			} catch (e) {
-				if (active) {
-					if (saved) setAddress(saved);
-					report(failure(e));
-					setGate({ page: "connect", server: "", mediaBase: "" });
-				}
-			}
-		}
-		void restore();
-		return () => {
-			active = false;
-		};
-	}, [setAddress, setGate, report]);
-}
-
+type Gate =
+	| { page: "loading" | "connect" }
+	| { page: "login" | "workspace" | "reconnect"; client: WorkspaceClient };
 function ConnectScreen({
-	address,
-	changeAddress,
+	backends,
+	selected,
+	pin,
+	choose,
+	updatePin,
 	busy,
 	submit,
 	cancel,
 }: {
-	address: string;
-	changeAddress: (address: string) => void;
+	backends: Backend[];
+	selected: string;
+	pin: string;
+	choose: (id: string) => void;
+	updatePin: (pin: string) => void;
 	busy: boolean;
 	submit: FormEventHandler<HTMLFormElement>;
 	cancel?: () => void;
 }) {
 	return (
 		<section id="gate">
-			<p className="eyebrow">Private workspace</p>
+			<p className="eyebrow">01 / Verify server</p>
 			<h1>Connect to a server</h1>
-			<p>Use an API address configured by your web host administrator.</p>
+			<p>
+				Choose a trusted backend and enter the Noise pin verified independently
+				with its operator.
+			</p>
 			<form method="post" onSubmit={submit}>
-				<label htmlFor="server-address">Server address</label>
-				<input
-					id="server-address"
-					type="url"
-					value={address}
-					required
-					maxLength={512}
-					disabled={busy}
-					autoComplete="off"
-					onChange={(event) => changeAddress(event.target.value)}
-				/>
+				<div className="gate-field">
+					<label htmlFor="server-address">Trusted backend</label>
+					<select
+						id="server-address"
+						value={selected}
+						required
+						disabled={busy || !backends.length}
+						onChange={(event) => choose(event.target.value)}
+					>
+						{backends.map(({ id, label }) => (
+							<option key={id} value={id}>
+								{label}
+							</option>
+						))}
+					</select>
+				</div>
+				<div className="gate-field">
+					<label htmlFor="responder-pin">Trusted Noise pin</label>
+					<input
+						id="responder-pin"
+						value={pin}
+						required
+						maxLength={64}
+						disabled={busy}
+						autoComplete="off"
+						spellCheck={false}
+						onChange={(event) => updatePin(event.target.value)}
+					/>
+				</div>
 				<div className="rename-actions">
-					<button className="primary-action" type="submit" disabled={busy}>
+					<button
+						className="primary-action"
+						type="submit"
+						disabled={busy || !backends.length}
+					>
 						Connect
 					</button>
 					{cancel && (
@@ -2356,40 +2582,44 @@ function ConnectScreen({
 }
 
 function LoginScreen({
-	server,
+	backend,
 	busy,
 	submit,
 	changeServer,
 }: {
-	server: string;
+	backend: Backend;
 	busy: boolean;
 	submit: FormEventHandler<HTMLFormElement>;
 	changeServer: () => void;
 }) {
 	return (
 		<section id="gate">
-			<p className="eyebrow">Private workspace</p>
+			<p className="eyebrow">02 / Sign in</p>
 			<h1>Sign in</h1>
 			<p>
-				Connected to <code>{server}</code>
+				Connected to <strong>{backend.label}</strong> with a verified Noise pin.
 			</p>
 			<form method="post" onSubmit={submit}>
-				<label htmlFor="token">Owner token</label>
-				<input
-					id="token"
-					name="token"
-					type="password"
-					required
-					maxLength={512}
-					autoComplete="off"
-				/>
-				<label htmlFor="device-name">Device name (optional)</label>
-				<input
-					id="device-name"
-					name="name"
-					maxLength={80}
-					placeholder="Web browser"
-				/>
+				<div className="gate-field">
+					<label htmlFor="token">Owner token</label>
+					<input
+						id="token"
+						name="token"
+						type="password"
+						required
+						maxLength={512}
+						autoComplete="off"
+					/>
+				</div>
+				<div className="gate-field">
+					<label htmlFor="device-name">Device name (optional)</label>
+					<input
+						id="device-name"
+						name="name"
+						maxLength={80}
+						placeholder="Web browser"
+					/>
+				</div>
 				<div className="rename-actions">
 					<button className="primary-action" type="submit" disabled={busy}>
 						Open workspace
@@ -2408,78 +2638,258 @@ function LoginScreen({
 	);
 }
 
+function ReconnectScreen({
+	backend,
+	busy,
+	submit,
+	changeServer,
+}: {
+	backend: Backend;
+	busy: boolean;
+	submit: FormEventHandler<HTMLFormElement>;
+	changeServer: () => void;
+}) {
+	return (
+		<section id="gate">
+			<p className="eyebrow">Private workspace</p>
+			<h1>Connection lost</h1>
+			<p>
+				Reconnect to {backend.label} to refresh the workspace. Drafts are not
+				sent again automatically.
+			</p>
+			<form method="post" onSubmit={submit}>
+				<div className="rename-actions">
+					<button type="submit" className="primary-action" disabled={busy}>
+						Reconnect
+					</button>
+					<button
+						type="button"
+						className="quiet"
+						disabled={busy}
+						onClick={changeServer}
+					>
+						Change server
+					</button>
+				</div>
+			</form>
+		</section>
+	);
+}
+
 function App() {
-	const [gate, setGate] = useState<Gate>({
-		page: "loading",
-		server: "",
-		mediaBase: "",
-	});
-	const [address, setAddress] = useState("");
-	const [previous, setPrevious] = useState<Gate>();
+	const [gate, setGate] = useState<Gate>({ page: "loading" });
+	const [backends, setBackends] = useState<Backend[]>([]);
+	const [serverId, setServerId] = useState("");
+	const [pin, setPin] = useState("");
+	const [previous, setPrevious] = useState<{
+		selection: Selection;
+		wasDisconnected: boolean;
+	}>();
+	const [restoringPrevious, setRestoringPrevious] = useState(false);
+	const clientRef = useRef<WorkspaceClient>(undefined);
 	const drafts = useRef(new Map<string, Draft>());
 	const [attachmentDrafts, setAttachmentDrafts] = useState<AttachmentDrafts>(
 		{},
 	);
 	const [notice, report] = useState("");
 	const { busy, submit } = useSubmit(report);
-	const expire = useCallback((message: string) => {
+	const clearDrafts = useCallback(() => {
 		drafts.current = new Map();
 		setAttachmentDrafts({});
-		report(message);
-		setGate((gate) => ({ ...gate, page: "login" }));
 	}, []);
-	useRestoreConnection(setAddress, setGate, report);
+	const expire = useCallback(
+		(detail: string) => {
+			const client = clientRef.current;
+			if (!client) return;
+			client.close();
+			clearDrafts();
+			report(detail);
+			const next = new WorkspaceClient(client.selection);
+			clientRef.current = next;
+			setGate({ page: "login", client: next });
+		},
+		[clearDrafts],
+	);
+	const clearIncompleteUploads = useCallback(() => {
+		setAttachmentDrafts((all) =>
+			Object.fromEntries(
+				Object.entries(all).map(([key, entries]) => [
+					key,
+					entries.filter((entry) => entry.item),
+				]),
+			),
+		);
+	}, []);
+	const watchConnection = useCallback(
+		(client: WorkspaceClient) => {
+			client.onExpired((error) => {
+				if (clientRef.current === client) expire(error.message);
+			});
+			client.onLost(({ uncertain }) => {
+				if (clientRef.current !== client) return;
+				for (const [key, draft] of drafts.current) {
+					if (isApprovalDraft(draft.text)) drafts.current.delete(key);
+					else if (draft.approval)
+						drafts.current.set(key, { ...draft, approval: undefined });
+				}
+				clearIncompleteUploads();
+				report(
+					uncertain
+						? "A submitted change may have committed without a receipt. Check the workspace after reconnecting; nothing was retried."
+						: "",
+				);
+				setGate({ page: "reconnect", client });
+			});
+		},
+		[clearIncompleteUploads, expire],
+	);
+	const openSelection = useCallback(
+		async (selection: Selection, beforeDisplay?: () => void) => {
+			clientRef.current?.close();
+			const client = new WorkspaceClient(selection);
+			clientRef.current = client;
+			watchConnection(client);
+			const warning = await client.check();
+			if (clientRef.current !== client || client.signal.aborted) return;
+			if (warning) report(warning.message);
+			beforeDisplay?.();
+			setGate({ page: client.authorized ? "workspace" : "login", client });
+		},
+		[watchConnection],
+	);
+	useEffect(() => {
+		let active = true;
+		void (async () => {
+			try {
+				const config = await configuredBackends();
+				if (!active) return;
+				setBackends(config.backends);
+				const remembered = rememberedSelection();
+				const backend = config.backends.find(
+					(item) =>
+						item.id === remembered?.id && item.scope === remembered.scope,
+				);
+				setServerId(backend?.id ?? config.defaultBackend);
+				if (backend && remembered) {
+					setPin(remembered.pin);
+					await openSelection({ backend, pin: remembered.pin });
+				} else setGate({ page: "connect" });
+			} catch (error) {
+				if (active) {
+					report(failure(error));
+					setGate({ page: "connect" });
+				}
+			}
+		})();
+		return () => {
+			active = false;
+			clientRef.current?.close();
+			clientRef.current = undefined;
+		};
+	}, [openSelection]);
 	function changeServer() {
-		setPrevious(gate);
-		setAddress(gate.server);
-		report("");
-		setGate({ page: "connect", server: "", mediaBase: "" });
-	}
-	function cancelServerChange() {
-		if (!previous) return;
-		report("");
-		setGate(previous);
-		setPrevious(undefined);
-	}
-	const connect = async () => {
-		const next = await verifyServer(address.trim());
-		if (previous?.server !== next.server && (previous || rememberedServer())) {
-			drafts.current = new Map();
-			setAttachmentDrafts({});
-			history.replaceState(null, "", location.pathname);
-		}
-		rememberServer(next.server);
-		setPrevious(undefined);
-		setGate(next);
-	};
-	const signIn = async (form: HTMLFormElement) => {
-		const { token, name } = Object.fromEntries(new FormData(form));
-		form.reset();
-		await api("login", gate.server, {
-			token,
-			name: String(name).trim() || "Web browser",
+		const client = clientRef.current;
+		if (!client) return;
+		setPrevious({
+			selection: client.selection,
+			wasDisconnected: gate.page === "reconnect",
 		});
-		setGate({ ...gate, page: "workspace" });
-	};
+		setServerId(client.selection.backend.id);
+		setPin(client.selection.pin);
+		client.close();
+		clearIncompleteUploads();
+		clientRef.current = undefined;
+		report("");
+		setGate({ page: "connect" });
+	}
+	async function connect() {
+		const backend = backends.find(({ id }) => id === serverId);
+		if (!backend) throw new Error("Choose a configured trusted backend.");
+		const next = { backend, pin: pin.trim().toLowerCase() };
+		await openSelection(next, () => {
+			if (previous && selectionKey(previous.selection) !== selectionKey(next)) {
+				// Never apply a different responder's route or draft to the verified workspace.
+				history.replaceState(null, "", location.pathname);
+				clearDrafts();
+			}
+		});
+		rememberSelection(next);
+		setPrevious(undefined);
+	}
+	async function cancelServerChange() {
+		if (!previous || restoringPrevious) return;
+		report("");
+		if (previous.wasDisconnected) {
+			clientRef.current?.close();
+			const client = new WorkspaceClient(previous.selection);
+			clientRef.current = client;
+			setGate({ page: "reconnect", client });
+			setPrevious(undefined);
+			return;
+		}
+		setRestoringPrevious(true);
+		try {
+			await openSelection(previous.selection);
+			setPrevious(undefined);
+		} catch (error) {
+			report(failure(error));
+		} finally {
+			setRestoringPrevious(false);
+		}
+	}
+	async function signIn(form: HTMLFormElement) {
+		if (gate.page !== "login") return;
+		const { client } = gate;
+		const token = form.elements.namedItem("token");
+		const name = form.elements.namedItem("name");
+		if (
+			!(token instanceof HTMLInputElement) ||
+			!(name instanceof HTMLInputElement)
+		)
+			return;
+		watchConnection(client);
+		const enrollment = client.enroll(
+			token.value,
+			name.value.trim() || "Web browser",
+		);
+		form.reset();
+		await enrollment;
+		if (clientRef.current !== client || client.signal.aborted) return;
+		setGate({ page: "workspace", client });
+	}
+	const currentServer = gate.page === "workspace" ? gate.client : undefined;
+	const reportWorkspace = useCallback(
+		(detail: string) => {
+			if (clientRef.current === currentServer && !currentServer?.signal.aborted)
+				report(detail);
+		},
+		[currentServer],
+	);
 	return (
 		<>
 			{gate.page !== "workspace" && (
 				<header>
-					<img className="mark" src="/brand/icon-dark.svg" alt="" />
-					rothcold-agent <span className="sub">Hermes</span>
+					<div className="masthead-brand gate-brand">
+						<MeridianMark />
+						<span>
+							rothcold<small>Workspace</small>
+						</span>
+					</div>
+					<span className="sub">Private workspace</span>
 				</header>
 			)}
 			<main
 				className={gate.page === "workspace" ? "workspace-main" : "gate-main"}
 			>
+				{gate.page !== "workspace" && <OrbitalPlate />}
 				{gate.page === "workspace" && (
 					<Workspace
-						key={gate.server}
-						server={gate.server}
-						mediaBase={gate.mediaBase}
+						key={gate.client.key}
+						server={gate.client}
+						mediaClient={gate.client}
 						attachmentDrafts={attachmentDrafts}
 						setAttachmentDrafts={setAttachmentDrafts}
-						report={report}
+						report={reportWorkspace}
 						expire={expire}
 						drafts={drafts.current}
 						changeServer={changeServer}
@@ -2492,16 +2902,36 @@ function App() {
 				)}
 				{gate.page === "connect" && (
 					<ConnectScreen
-						address={address}
-						changeAddress={setAddress}
-						busy={busy}
+						backends={backends}
+						selected={serverId}
+						pin={pin}
+						choose={(id) => {
+							setServerId(id);
+							setPin(
+								id === previous?.selection.backend.id
+									? previous.selection.pin
+									: "",
+							);
+						}}
+						updatePin={setPin}
+						busy={busy || restoringPrevious}
 						submit={submit(connect)}
-						cancel={previous ? cancelServerChange : undefined}
+						cancel={previous ? () => void cancelServerChange() : undefined}
+					/>
+				)}
+				{gate.page === "reconnect" && (
+					<ReconnectScreen
+						backend={gate.client.selection.backend}
+						busy={busy}
+						changeServer={changeServer}
+						submit={submit(async () => {
+							await openSelection(gate.client.selection);
+						})}
 					/>
 				)}
 				{gate.page === "login" && (
 					<LoginScreen
-						server={gate.server}
+						backend={gate.client.selection.backend}
 						busy={busy}
 						submit={submit(signIn)}
 						changeServer={changeServer}

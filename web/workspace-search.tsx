@@ -74,43 +74,63 @@ function WorkspaceSearchResults({
 	close: () => void;
 	openThread: (chat: Chat) => void;
 }) {
+	const categories = (
+		<>
+			<li className="result-group eyebrow">Categories</li>
+			{matches.groups.length === 0 && (
+				<li className="empty">No matching categories</li>
+			)}
+			{matches.groups.map((group, index) => (
+				<li key={group.id}>
+					<a
+						href={`#channel/${group.id}`}
+						onClick={close}
+						data-first={index === 0}
+					>
+						<span aria-hidden="true" className="hash">
+							#
+						</span>
+						<strong>{group.name}</strong>
+						<small>Category</small>
+					</a>
+				</li>
+			))}
+		</>
+	);
 	return (
 		<>
-			<p className="search-scope" role="status">
-				{matches.label}
-			</p>
 			<ul
 				ref={results}
 				className="search-results"
 				onKeyDown={(event) => resultNavigation(event, input.current)}
 			>
-				{matches.groups.map((group) => (
-					<li key={group.id}>
-						<a href={`#channel/${group.id}`} onClick={close}>
-							<span aria-hidden="true" className="hash">
-								#
-							</span>
-							<span>{group.name}</span>
-							<small>Category</small>
-						</a>
-					</li>
-				))}
-				{matches.threads.map(({ chat, category }) => (
+				{matches.groups.length > 0 && categories}
+				<li className="result-group eyebrow">Threads</li>
+				{matches.threads.length === 0 && (
+					<li className="empty">No matching threads</li>
+				)}
+				{matches.threads.map(({ chat, category }, index) => (
 					<li key={chat.id}>
 						<a
 							href={`#${chat.id}`}
+							data-first={matches.groups.length === 0 && index === 0}
 							onClick={(event) => {
 								if (isPlainLinkClick(event)) openThread(chat);
 								close();
 							}}
 						>
 							<WorkspaceIcon name="thread" />
-							<span>{chat.title}</span>
+							<strong>{chat.title}</strong>
 							<small>{category}</small>
 						</a>
 					</li>
 				))}
+				{matches.groups.length === 0 && categories}
 			</ul>
+			<p className="search-scope" role="status">
+				{matches.label}
+				<span aria-hidden="true"> · Select a result to open it.</span>
+			</p>
 		</>
 	);
 }
@@ -171,7 +191,6 @@ export function WorkspaceSearch({
 			>
 				<WorkspaceIcon name="search" />
 				<span>Find threads or categories</span>
-				<kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd>
 			</button>
 			<dialog
 				ref={dialog}
@@ -186,6 +205,17 @@ export function WorkspaceSearch({
 				}}
 			>
 				<div className="search-panel">
+					<div className="controls-head">
+						<span className="eyebrow">Workspace query</span>
+						<button
+							className="search-close icon-button quiet"
+							type="button"
+							aria-label="Cancel search"
+							onClick={close}
+						>
+							<WorkspaceIcon name="close" />
+						</button>
+					</div>
 					<form
 						className="search-field"
 						onSubmit={(e) => {
@@ -193,7 +223,9 @@ export function WorkspaceSearch({
 							results.current?.querySelector("a")?.click();
 						}}
 					>
-						<WorkspaceIcon name="search" />
+						<span className="query-icon">
+							<WorkspaceIcon name="search" />
+						</span>
 						<input
 							ref={input}
 							aria-label="Filter thread titles and categories"
@@ -207,14 +239,6 @@ export function WorkspaceSearch({
 								}
 							}}
 						/>
-						<button
-							className="icon-button quiet"
-							type="button"
-							aria-label="Cancel search"
-							onClick={close}
-						>
-							<WorkspaceIcon name="close" />
-						</button>
 					</form>
 					<WorkspaceSearchResults
 						matches={matches}

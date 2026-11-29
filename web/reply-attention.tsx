@@ -129,9 +129,9 @@ function replyVisible(
 	el: HTMLElement,
 	root: Element,
 	chat: string,
-	drawerOpen: boolean,
+	obscured: boolean,
 ) {
-	if (drawerOpen || !foreground() || location.hash.slice(1) !== chat)
+	if (obscured || !foreground() || location.hash.slice(1) !== chat)
 		return false;
 	const box = el.getBoundingClientRect();
 	const pane = root.getBoundingClientRect();
@@ -147,7 +147,7 @@ export function ReplyBody({
 	chat,
 	read,
 	alert,
-	drawerOpen,
+	obscured,
 	onRead,
 	notify,
 }: {
@@ -156,7 +156,7 @@ export function ReplyBody({
 	chat: string;
 	read: boolean;
 	alert: boolean;
-	drawerOpen: boolean;
+	obscured: boolean;
 	onRead: (id: string, chat: string) => Promise<boolean>;
 	notify: (id: string, chat: string) => void;
 }) {
@@ -168,7 +168,7 @@ export function ReplyBody({
 		let timer: number;
 		let active = true;
 		let sending = false;
-		const visible = () => replyVisible(el, root, chat, drawerOpen);
+		const visible = () => replyVisible(el, root, chat, obscured);
 		async function recordVisibleReply() {
 			if (!active || !visible()) return;
 			sending = true;
@@ -199,7 +199,7 @@ export function ReplyBody({
 			window.removeEventListener("blur", check);
 			document.removeEventListener("visibilitychange", check);
 		};
-	}, [id, chat, read, alert, drawerOpen, onRead, notify]);
+	}, [id, chat, read, alert, obscured, onRead, notify]);
 	return (
 		<div ref={body}>
 			<Markdown text={text} />
