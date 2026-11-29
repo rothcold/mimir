@@ -25,7 +25,9 @@ platforms:
   rothcold_agent: {enabled: true}
   api_server: {enabled: false}
 platform_toolsets:
-  rothcold_agent: []
+  rothcold_agent: [rothcold_workspace]
+tools:
+  tool_search: {enabled: "off"}
 skills:
   platform_disabled:
     rothcold_agent: [rothcold-disabled-skill]

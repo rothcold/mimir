@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 from contextlib import closing
+from http.client import HTTPConnection
 
 from fixture_model import TITLE_CASES
 from hermes_yaml import safe_dump, safe_load  # pyright: ignore[reportMissingImports]
@@ -40,6 +41,17 @@ def await_(f, n=45):
     raise TimeoutError(f'Wait timed out: {f.__name__}')
 addr = '127.0.0.1:8768'
 pin = subprocess.check_output([home.parent / 'rothcold-agent', 'noise-pin'], env=platform_env, text=True).strip()
+
+
+def adapter_post(path, body, *, bearer=bridge, origin='http://127.0.0.1:8766', host='127.0.0.1:8766'):
+    with closing(HTTPConnection('127.0.0.1', 8766, timeout=5)) as connection:
+        connection.request('POST', '/adapter/' + path, json.dumps(body), {
+            'Host': host, 'Origin': origin, 'Authorization': 'Bearer ' + bearer,
+            'Content-Type': 'application/json',
+        })
+        response = connection.getresponse()
+        payload = response.read()
+        return response.status, json.loads(payload) if response.status == 200 else None
 
 
 def connect(credential=None):
@@ -220,6 +232,81 @@ with (home/'fixture.log').open('w') as f, (home/'gateway.log').open('w') as g:
         title_requests = [line for line in fixture_log.read_text().splitlines() if 'title request' in line]
         assert title_requests == ['title requested opener', 'title requested race', 'title requested failure'], title_requests
         print('Real Gateway titles: first Chinese opener alone produced 矮柜图书收纳 (Hermes language set to Japanese); FIFO completed while the title was held. Failure, filename-only, same-fallback manual rename, and both disable flags preserved the fallback.')
+
+        management = {'id': str(uuid.uuid4()), 'text': 'WORKSPACE_FIXTURE owner operations'}
+        assert client.send(chat, management)
+
+        def answer_for(thread_id, turn):
+            return next((row.get('answer') for row in client.history(thread_id) if row['id'] == turn['id']), None)
+
+        managed = json.loads(await_(lambda: answer_for(chat, management)))
+        assert all(uuid.UUID(v).version == 4 for v in managed.values())
+        empty = managed['empty']
+        assert client.history(empty) == []
+        assert client.history(managed['archived']) == []
+        assert {'id': empty, 'title': 'Fixture empty thread', 'channel': 'general'} in client.threads()
+        assert all(row['id'] != managed['archived'] for row in client.threads())
+        assert any(row['id'] == managed['category'] and row['name'] == 'Workspace renamed' and row['archived']
+                   for row in client.pages('categories', include_archived=True))
+        with closing(sqlite3.connect(db_uri, uri=True)) as db:
+            assert not db.execute('SELECT 1 FROM thread_title_jobs WHERE chat IN (?,?)', (empty, managed['archived'])).fetchall()
+        assert all(row['chat'] not in (empty, managed['archived']) for row in client.pages('inbox'))
+        follow = {'id': str(uuid.uuid4()), 'text': 'First real owner message in the empty thread.'}
+        assert client.send(empty, follow)
+        assert await_(lambda: answer_for(empty, follow)) == 'Local fixture reply.'
+        assert len(client.history(empty)) == 1
+        push_id = str(uuid.uuid4())
+        assert adapter_post('push', {'chat': empty, 'id': push_id, 'text': 'Explicit fixture push.'})[0] == 200
+        assert client.history(empty)[-1]['answer'] == 'Explicit fixture push.'
+        assert client.history(empty)[-1]['text'] == ''
+
+        bg = {'id': str(uuid.uuid4()), 'text': '/bg WORKSPACE_FIXTURE_DENIED background'}
+        assert client.send(chat, bg)
+        await_(lambda: any('Workspace denied by handler.' in (row['answer'] or '') for row in client.history(chat)))
+        assert answer_for(chat, bg)
+
+        # Even a configured and discoverable tool with the correct bridge token and copied
+        # routing env cannot get authority from a CLI worker.
+        cli = subprocess.run(
+            [os.environ['CORE']+'/venv/bin/hermes', 'chat', '-t', 'rothcold_workspace', '-q',
+             'WORKSPACE_FIXTURE_DENIED CLI'],
+            env=dict(env, HERMES_SESSION_PLATFORM='rothcold_agent', HERMES_SESSION_CHAT_ID=chat,
+                     HERMES_SESSION_USER_ID='owner', HERMES_SESSION_ACTOR_ID='owner',
+                     HERMES_SESSION_MESSAGE_ID=management['id']),
+            capture_output=True, text=True, timeout=40, check=True,
+        )
+        assert 'Workspace denied by handler.' in cli.stdout, cli.stdout[-1500:]
+        assert all(row['name'] != 'Forbidden fixture' for row in client.pages('categories', include_archived=True))
+
+        # Stop only the disposable Gateway to control delivery at the actual adapter HTTP boundary.
+        gate.terminate()
+        gate.wait(10)
+        requests = [{'id': str(uuid.uuid4()), 'text': 'Bridge boundary fixture.'} for _ in range(2)]
+        assert client.send(chat, requests[0]) and client.send(empty, requests[1])
+        claims = [adapter_post('claim', {}) for _ in requests]
+        assert [row['id'] for status, row in claims if status == 200] == [row['id'] for row in requests]
+        first, second = [row for _, row in claims]
+        action = {'operation': 'list'}
+        proof = {'chat': chat, 'turn': first['id'], 'capability': first['workspace_capability'], 'action': action}
+        assert adapter_post('workspace', proof)[0] == 401  # reserved is not accepted
+        for row in requests:
+            assert adapter_post('admission', {'id': row['id'], 'accepted': True})[0] == 200
+        assert adapter_post('admission', {'id': first['id'], 'accepted': True})[0] == 200
+        assert adapter_post('admission', {'id': first['id'], 'accepted': False})[0] == 200
+        assert adapter_post('workspace', proof)[0] == 200
+        assert adapter_post('workspace', {k: v for k, v in proof.items() if k != 'capability'})[0] == 401
+        assert adapter_post('workspace', dict(proof, chat=empty))[0] == 401
+        assert adapter_post('workspace', dict(proof, chat=empty, turn=second['id']))[0] == 401
+        assert adapter_post('workspace', proof, bearer=owner)[0] == 401
+        assert adapter_post('workspace', proof, host='localhost:8766')[0] == 403
+        assert adapter_post('workspace', proof, origin='http://localhost:8766')[0] == 403
+        assert adapter_post('final', {'chat': chat, 'id': first['id'], 'text': 'Correlated fixture final.'})[0] == 200
+        assert adapter_post('workspace', proof)[0] == 401
+        proof = dict(proof, chat=empty, turn=second['id'], capability=second['workspace_capability'])
+        assert adapter_post('workspace', proof)[0] == 200
+        assert adapter_post('connect', {})[0] == 200
+        assert adapter_post('workspace', proof)[0] == 401
+        print('Real Gateway workspace: all six model-callable mutations, metadata-only list, conflicts, typed empty-thread navigation and delivery, CLI/background denials, and bridge claim fencing passed.')
     finally:
         if active is not None:
             active.close()

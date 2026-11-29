@@ -1,5 +1,8 @@
 use super::auth::{Authorization, authorize};
-use crate::{App, BAD, Error, Result, S, approvals, lock, profiles, request_id, sessions, store};
+use crate::{
+    App, BAD, Error, Result, S, approvals, lock, profiles, request_id, sessions, short_label,
+    store, workspace_id,
+};
 use rothcold_noise_protocol::v1::{
     self, ApprovalChoice, AvatarPatch, IdentityPatch, Message, Outcome, Page, Request,
 };
@@ -159,30 +162,6 @@ fn inbox(db: &Connection, after: Option<v1::Cursor>) -> Result<Page<v1::Notifica
             })
         },
     )
-}
-
-fn short_label(label: &str) -> Result<&str> {
-    if label.chars().count() > 80 {
-        return Err(BAD);
-    }
-    let label = label.trim();
-    if label.is_empty() || label.chars().any(char::is_control) {
-        return Err(BAD);
-    }
-    Ok(label)
-}
-
-fn workspace_id(id: &str) -> Result<&str> {
-    // Upgraded workspaces can predate v4 UUID generation.
-    if id.is_empty()
-        || id.len() > 36
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-    {
-        return Err(BAD);
-    }
-    Ok(id)
 }
 
 fn message(msg: &Message) -> Result<Vec<&str>> {
