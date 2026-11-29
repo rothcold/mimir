@@ -43,6 +43,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.thread_title(request)
         if name == 'session_title':
             return self.completion(json.dumps({'title': 'Hermes Session'}))
+        messages = request['messages']
+        user_index = max((i for i, m in enumerate(messages) if m['role'] == 'user'), default=0)
+        text = str(messages[user_index].get('content'))
+        if 'WORKSPACE_FIXTURE' in text:
+            return self.workspace(request, messages[user_index + 1:], text)
         print('completion requested', flush=True)
         if any('rothcold-attachment-fixture.txt' in str(message.get('content', ''))
                for message in request.get('messages', []) if message.get('role') == 'user'):
@@ -79,15 +84,66 @@ class Handler(BaseHTTPRequestHandler):
         self.completion(json.dumps({'title': title}, ensure_ascii=False) if title else 'invalid JSON')
         print(f'title sent {case}', flush=True)
 
-    def completion(self, text, *, stream=False):
+    def workspace(self, request, history, text):
+        stream = request.get('stream', False)
+        names = [t['function']['name'] for t in request.get('tools', [])]
+        assert 'rothcold_workspace' in names, names
+        results = [json.loads(m['content']) for m in history if m['role'] == 'tool']
+        if 'WORKSPACE_FIXTURE_DENIED' in text:
+            if results:
+                assert results == [{'error': 'Workspace management requires a live, admitted Rothcold owner turn.'}], results
+                return self.completion('Workspace denied by handler.', stream=stream)
+            return self.completion(None, stream=stream, tool=(0, {'operation': 'create_category', 'name': 'Forbidden fixture'}))
+        category = results[1].get('id') if len(results) > 1 else None
+        thread = results[4].get('id') if len(results) > 4 else None
+        steps = [
+            ('list', {}),
+            ('create_category', {'name': 'Workspace fixture'}),
+            ('create_category', {'name': 'workspace fixture'}),
+            ('rename_category', {'target_id': category, 'name': 'Workspace renamed'}),
+            ('create_thread', {'target_id': category, 'name': 'Fixture initial title'}),
+            ('rename_thread', {'target_id': thread, 'name': 'Fixture archived thread'}),
+            ('archive_thread', {'target_id': thread}),
+            ('archive_thread', {'target_id': thread}),
+            ('archive_category', {'target_id': category}),
+            ('create_thread', {'target_id': category, 'name': 'Forbidden attachment'}),
+            ('archive_category', {'target_id': 'general'}),
+            ('create_thread', {'target_id': 'general', 'name': 'Fixture empty thread'}),
+            ('list', {}),
+        ]
+        if results:
+            assert set(results[0]) == {'categories', 'threads'} and {'id': 'general', 'name': 'General'} in results[0]['categories'], results
+            assert all(set(t) == {'id', 'title', 'category_id'} for t in results[0]['threads']), results[0]
+        if len(results) < len(steps):
+            op, fields = steps[len(results)]
+            return self.completion(None, stream=stream, tool=(len(results), {'operation': op, **fields}))
+        assert set(results[1]) == set(results[4]) == set(results[11]) == {'id'}, results
+        assert results[3] == results[8] == {'id': category}, results
+        assert results[5:8] == [{'id': thread}] * 3, results
+        assert all('error' in results[i] for i in (2, 9, 10)), results
+        assert all(row['id'] != category for row in results[12]['categories']), results
+        assert all(row['id'] != thread for row in results[12]['threads']), results
+        empty = results[11]['id']
+        assert {'id': empty, 'title': 'Fixture empty thread', 'category_id': 'general'} in results[12]['threads'], results
+        print('Workspace fixture observed 13 real tool responses', flush=True)
+        return self.completion(json.dumps({'category': category, 'archived': thread, 'empty': empty}), stream=stream)
+
+    def completion(self, text, *, stream=False, tool=None):
         common = {'id':'fixture-1', 'model':MODEL, 'created':1}
         message = {'role':'assistant','content':text}
+        finish = 'stop'
+        if tool is not None:
+            step, args = tool
+            call = dict(id=f'workspace-call-{step}', type='function',
+                        function=dict(name='rothcold_workspace', arguments=json.dumps(args)))
+            message['tool_calls'] = [dict(call, index=0) if stream else call]
+            finish = 'tool_calls'
         if stream:
             chunks = [dict(common, object='chat.completion.chunk', choices=[dict(index=0,delta=d,finish_reason=r)])
-                      for d,r in [(message,None), ({},'stop')]]
+                      for d,r in [(message,None), ({},finish)]]
             self.respond(''.join('data: '+json.dumps(c)+'\n\n' for c in chunks)+'data: [DONE]\n\n', 'text/event-stream')
         else:
-            self.respond(dict(common, object='chat.completion', choices=[dict(index=0,message=message,finish_reason='stop')],
+            self.respond(dict(common, object='chat.completion', choices=[dict(index=0,message=message,finish_reason=finish)],
                               usage=dict(prompt_tokens=10,completion_tokens=4,total_tokens=14)))
 
 

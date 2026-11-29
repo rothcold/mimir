@@ -69,6 +69,7 @@ impl Fixture {
             attachment_slots: Default::default(),
             profiles: Mutex::default(),
             slash_catalog: Mutex::default(),
+            workspace_claims: Mutex::default(),
             owner: "unused synthetic HTTP owner".into(),
             bridge: "unused synthetic adapter bearer".into(),
         });

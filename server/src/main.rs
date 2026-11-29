@@ -8,6 +8,7 @@ mod sessions;
 mod slash_catalog;
 mod store;
 mod thread_titles;
+mod workspace_management;
 
 use axum::{
     Extension, Json, Router,
@@ -21,6 +22,7 @@ use axum::{
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     env,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
@@ -43,6 +45,8 @@ struct Platform {
     attachment_slots: attachments::TransferSlots,
     profiles: Mutex<profiles::ProfilePolls>,
     slash_catalog: Mutex<slash_catalog::SlashCatalog>,
+    // Lock after db so claim acceptance, mutations, and finalization share a fence.
+    workspace_claims: Mutex<HashMap<String, Uuid>>,
     owner: String,
     bridge: String,
 }
@@ -85,6 +89,30 @@ fn field<'a>(v: &'a Value, key: &str, max: usize) -> Result<&'a str> {
         .filter(|s| !s.trim().is_empty() && s.chars().count() <= max)
         .ok_or(BAD)
 }
+fn short_label(label: &str) -> Result<&str> {
+    if label.chars().count() > 80 {
+        return Err(BAD);
+    }
+    let label = label.trim();
+    if label.is_empty() || label.chars().any(char::is_control) {
+        return Err(BAD);
+    }
+    Ok(label)
+}
+
+fn workspace_id(id: &str) -> Result<&str> {
+    // Upgraded workspaces can predate v4 UUID generation.
+    if id.is_empty()
+        || id.len() > 36
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(BAD);
+    }
+    Ok(id)
+}
+
 fn request_id(id: &str) -> Result<()> {
     let uuid = Uuid::parse_str(id).map_err(|_| BAD)?;
     if uuid.get_version_num() != 4
@@ -214,7 +242,9 @@ async fn checked(app: App, mut req: Request, next: Next) -> Result<Response> {
 async fn connect(State(a): State<App>) -> Result<Json<Value>> {
     *lock(&a.approvals) = approvals::Mailbox::default();
     *lock(&a.slash_catalog) = slash_catalog::SlashCatalog::default();
-    store::interrupt(&lock(&a.db))?;
+    let db = lock(&a.db);
+    store::interrupt(&db)?;
+    lock(&a.workspace_claims).clear();
     Ok(Json(json!({})))
 }
 async fn claim(State(a): State<App>, Extension(v): Input) -> Result<Json<Value>> {
@@ -231,14 +261,22 @@ async fn claim(State(a): State<App>, Extension(v): Input) -> Result<Json<Value>>
     if let Some(id) = refresh {
         return Ok(Json(json!({"sync_profile":true,"sync_id":id.to_string()})));
     }
-    Ok(Json(store::claim(&mut lock(&a.db))?))
+    let mut db = lock(&a.db);
+    let mut turn = store::claim(&mut db)?;
+    if let Some(id) = turn["id"].as_str() {
+        let cap = Uuid::new_v4();
+        lock(&a.workspace_claims).insert(id.to_owned(), cap);
+        turn["workspace_capability"] = json!(cap.to_string());
+    }
+    Ok(Json(turn))
 }
 async fn admission(State(a): State<App>, Extension(v): Input) -> Result<Json<Value>> {
-    store::admission(
-        &lock(&a.db),
-        field(&v, "id", 36)?,
-        v["accepted"].as_bool().ok_or(BAD)?,
-    )?;
+    let id = field(&v, "id", 36)?;
+    let accepted = v["accepted"].as_bool().ok_or(BAD)?;
+    let db = lock(&a.db);
+    if store::admission(&db, id, accepted)? && !accepted {
+        lock(&a.workspace_claims).remove(id);
+    }
     Ok(Json(json!({})))
 }
 async fn update(State(a): State<App>, Extension(v): Input) -> Result<Json<Value>> {
@@ -272,12 +310,15 @@ async fn push(State(a): State<App>, Extension(v): Input) -> Result<Json<Value>> 
     Ok(Json(json!({})))
 }
 async fn finish(State(a): State<App>, Extension(v): Input) -> Result<Json<Value>> {
+    let id = field(&v, "id", 36)?;
+    let mut db = lock(&a.db);
     store::finish(
-        &mut lock(&a.db),
+        &mut db,
         field(&v, "chat", 36)?,
-        field(&v, "id", 36)?,
+        id,
         field(&v, "text", 65536)?,
     )?;
+    lock(&a.workspace_claims).remove(id);
     Ok(Json(json!({})))
 }
 fn secret(name: &str) -> std::io::Result<String> {
@@ -350,6 +391,7 @@ async fn main() -> std::io::Result<()> {
         attachment_slots: Default::default(),
         profiles: Mutex::default(),
         slash_catalog: Mutex::default(),
+        workspace_claims: Mutex::default(),
         db: Mutex::new(db),
         approvals: Mutex::default(),
         auth: Mutex::new(Auth {
@@ -394,6 +436,7 @@ fn adapter_routes(app: App) -> Router {
         .route("/adapter/title-claim", post(thread_titles::claim))
         .route("/adapter/title-result", post(thread_titles::finish))
         .route("/adapter/admission", post(admission))
+        .route("/adapter/workspace", post(workspace_management::handle))
         .route("/adapter/update", post(update))
         .route("/adapter/push", post(push))
         .route("/adapter/final", post(finish))

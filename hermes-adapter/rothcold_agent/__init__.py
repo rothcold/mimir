@@ -1,5 +1,9 @@
 def register(ctx):
     from .adapter import RothcoldAgent, env_enablement, ready, standalone_send
+    from .workspace_management import SCHEMA, TOOL, invoke
+
+    ctx.register_tool(name=TOOL, toolset=TOOL, schema=SCHEMA, handler=invoke,
+                      description="Manage the live Rothcold workspace")
 
     ctx.register_platform(
         name="rothcold_agent", label="Rothcold Agent", adapter_factory=RothcoldAgent,
