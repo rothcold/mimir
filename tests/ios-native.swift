@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 
 private struct CheckFailed: Error, CustomStringConvertible { let description: String }
 
@@ -38,6 +39,7 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
     }
 
     private static func run(_ selection: ServerSelection, owner: String, artifacts: URL) async throws {
+        try noiseSocketConfiguration(selection)
         try await identity(selection, owner: owner)
         let primary = try await connected(selection)
         let receipt = try await primary.login(owner: owner, name: "Native harness")
@@ -60,6 +62,15 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
         try await denied { _ = try await loggedOut.restore(Data(receipt.credential)) }
         try JSONEncoder().encode(test).write(to: artifacts.appending(path: "cross-client-file.json"))
         print("Production Swift/UniFFI Noise: pin, unauthenticated denial, login, restore, revocation, directory, idempotency, paging, files/avatar, cancellation passed.")
+    }
+
+    private static func noiseSocketConfiguration(_ selection: ServerSelection) throws {
+        let socket = try NoiseSocket(endpoint: selection.endpoint())
+        defer { socket.close() }
+        let stack = socket.configuredProtocolStack
+        try verify((stack.transportProtocol as? NWProtocolTCP.Options)?.noDelay == true, "NoiseSocket TCP must disable Nagle")
+        try verify(stack.applicationProtocols.isEmpty, "NoiseSocket must use raw TCP without TLS")
+        print("NoiseSocket uses TCP with noDelay and no application protocol layer.")
     }
 
     private static func identity(_ selection: ServerSelection, owner: String) async throws {

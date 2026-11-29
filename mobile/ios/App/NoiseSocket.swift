@@ -88,8 +88,14 @@ final class NoiseSocket: @unchecked Sendable {
     private var closed = false
 
     init(endpoint: NWEndpoint) {
-        connection = NWConnection(to: endpoint, using: .tcp)
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        connection = NWConnection(to: endpoint, using: NWParameters(tls: nil, tcp: tcp))
         connection.start(queue: queue)
+    }
+
+    var configuredProtocolStack: NWParameters.ProtocolStack {
+        connection.parameters.copy().defaultProtocolStack
     }
 
     deinit { connection.cancel() }

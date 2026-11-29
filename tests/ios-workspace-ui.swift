@@ -11,24 +11,10 @@ final class IOSWorkspaceUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        let addressField = app.textFields["serverAddress"]
-        XCTAssertTrue(addressField.waitForExistence(timeout: 10))
-        addressField.tap()
-        addressField.typeText(address)
-        let pinField = app.descendants(matching: .any)["serverPin"].firstMatch
-        pinField.tap()
-        pinField.typeText(pin)
-        tap(app.buttons["Verify and connect"], in: app)
+        selectServer(app, address: address, pin: pin)
         XCTAssertTrue(app.staticTexts["Noise server identity verified."].waitForExistence(timeout: 10))
         capture("01-pin-verified", app: app)
-        let label = app.textFields["Device name"]
-        label.tap()
-        label.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6) + "Simulator Flow")
-        let credential = app.secureTextFields["Owner token"]
-        credential.tap()
-        credential.typeText(owner)
-        tap(app.buttons["Sign in"], in: app)
-        XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10))
+        enroll(app, owner: owner, label: "Simulator Flow")
         capture("02-workspace", app: app)
 
         app.terminate()
@@ -85,6 +71,321 @@ final class IOSWorkspaceUITests: XCTestCase {
         try await verifyLiveRevocation(app, control: control, owner: owner)
         try await verifyColdRevocation(app, control: control, owner: owner)
         try await verifyPinScope(app, control: control, address: address, owner: owner)
+    }
+
+    func testThreadTimelineViewport() async throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["IOS_NOISE_TEST_TIMELINE"] != nil, "Requires the disposable timeline fixture")
+        let control = try XCTUnwrap(env["IOS_NOISE_TEST_TIMELINE"].flatMap(URL.init(string:)))
+        let app = XCUIApplication()
+        app.launchArguments = ["-appearance", "Light"]
+        app.launch()
+        selectServer(app, address: try XCTUnwrap(env["IOS_NOISE_TEST_ADDRESS"]), pin: try XCTUnwrap(env["IOS_NOISE_TEST_PIN"]))
+        enroll(app, owner: try XCTUnwrap(env["IOS_NOISE_TEST_OWNER"]), label: "Simulator Timeline")
+
+        tap(app.buttons["General"], in: app)
+        tap(app.buttons["Timeline reading"], in: app)
+        let timeline = app.scrollViews["threadTimeline"]
+        let editor = app.textViews["messageEditor"]
+        let send = app.buttons["Send reply"]
+        let initial = final("Initial long final", in: app)
+        XCTAssertTrue(initial.waitForExistence(timeout: 10))
+        capture("20-long-initial-bottom", app: app)
+        assertAtEnd(initial, timeline: timeline)
+        let composerFrame = editor.frame
+        let sendFrame = send.frame
+        let headerFrame = app.buttons["Back"].frame
+        XCTAssertGreaterThanOrEqual(sendFrame.width, 44)
+        XCTAssertGreaterThanOrEqual(sendFrame.height, 44)
+        XCTAssertLessThan(timeline.frame.maxY, sendFrame.minY)
+        try await expectReadState(control, earliest: true, specific: true)
+
+        let earlier = try XCTUnwrap(findEarlierFinal(in: app, timeline: timeline))
+        let earlierY = earlier.frame.minY
+        XCTAssertTrue(app.buttons["Latest message"].isHittable)
+        XCTAssertEqual(composerFrame, editor.frame, "Editor is outside the history scroller")
+        XCTAssertEqual(sendFrame, send.frame)
+        XCTAssertEqual(headerFrame, app.buttons["Back"].frame)
+
+        tap(app.buttons["Manage thread"], in: app)
+        tap(app.buttons["Refresh conversation"], in: app)
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        XCTAssertEqual(earlier.frame.minY, earlierY, accuracy: 3, "Refresh must not move a reading position")
+        _ = try await fixture(control, "append-while-away")
+        try await Task.sleep(for: .seconds(5.8)) // ordinary foreground poll
+        XCTAssertEqual(earlier.frame.minY, earlierY, accuracy: 3, "A new final must not move a reading position")
+        XCTAssertEqual(editor.frame, composerFrame)
+
+        tap(editor, in: app)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThan(send.frame.maxY, sendFrame.maxY - 100)
+        XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY + 1)
+        XCTAssertEqual(earlier.frame.minY, earlierY, accuracy: 3, "Focusing the fixed composer must not scroll away from the earlier message")
+        XCTAssertEqual(headerFrame, app.buttons["Back"].frame)
+        tap(app.buttons["Dismiss keyboard"], in: app)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(earlier.frame.minY, earlierY, accuracy: 3)
+        XCTAssertEqual(editor.frame, composerFrame)
+
+        tap(app.buttons["Latest message"], in: app)
+        assertAtEnd(final("Appended final while away.", in: app), timeline: timeline)
+        _ = try await fixture(control, "queue-while-following")
+        let queueState = app.staticTexts["turnState-accepted"]
+        assertAtEnd(queueState, timeline: timeline)
+        _ = try await fixture(control, "finish-while-following")
+        assertAtEnd(final("Growing final", in: app), timeline: timeline)
+        XCTAssertFalse(app.buttons["Latest message"].exists)
+
+        tap(app.buttons["Inbox"], in: app)
+        tap(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Specific Inbox destination")).firstMatch, in: app)
+        let specific = final("Specific Inbox destination", in: app)
+        XCTAssertTrue(specific.waitForExistence(timeout: 10))
+        let specificY = specific.frame.minY
+        // Selectable text's accessibility frame includes padding outside the rendered glyphs.
+        XCTAssertEqual(specificY, timeline.frame.minY, accuracy: 20, "Inbox positions the requested reply, not the latest turn")
+        XCTAssertGreaterThan(specific.frame.maxY, timeline.frame.minY + 48)
+        try await expectReadState(control, earliest: true, specific: false)
+        try await Task.sleep(for: .seconds(5.8))
+        XCTAssertEqual(specific.frame.minY, specificY, accuracy: 3, "Poll must not overwrite the Inbox jump")
+        let afterInbox = try XCTUnwrap(findEarlierFinal(in: app, timeline: timeline, towardOlder: false))
+        let afterInboxY = afterInbox.frame.minY
+        _ = try await fixture(control, "append-after-inbox-jump")
+        try await Task.sleep(for: .seconds(5.8))
+        XCTAssertEqual(afterInbox.frame.minY, afterInboxY, accuracy: 3, "Poll must not reapply the Inbox jump")
+
+        tap(app.buttons["Workspace directory"], in: app)
+        let search = app.textFields["directorySearch"]
+        tap(search, in: app)
+        search.typeText("Timeline reading")
+        tap(app.buttons["Timeline reading"], in: app)
+        assertAtEnd(final("Later Inbox fixture final.", in: app), timeline: timeline)
+        captureOverview(app, theme: "light")
+        _ = try await fixture(control, "publish-commands")
+        tap(app.buttons["Slash commands"], in: app)
+        let status = app.buttons["/status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["/approve"].exists)
+        XCTAssertFalse(app.buttons["/deny"].exists)
+        tap(status, in: app)
+        XCTAssertEqual(editor.value as? String, "/status ", "Choosing from the catalog only updates the draft")
+        XCTAssertFalse(app.staticTexts["turnState-queued"].exists)
+        app.terminate()
+        app.launchArguments = ["-appearance", "Dark"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10))
+        captureOverview(app, theme: "dark")
+    }
+
+    func testCategoryDirectoryAndComposer() async throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["IOS_NOISE_TEST_CATEGORY"] != nil, "Requires the disposable category fixture")
+        let control = try XCTUnwrap(env["IOS_NOISE_TEST_CATEGORY"].flatMap(URL.init(string:)))
+        let app = XCUIApplication()
+        app.launchArguments = ["-appearance", "Light"]
+        app.launch()
+        selectServer(app, address: try XCTUnwrap(env["IOS_NOISE_TEST_ADDRESS"]), pin: try XCTUnwrap(env["IOS_NOISE_TEST_PIN"]))
+        enroll(app, owner: try XCTUnwrap(env["IOS_NOISE_TEST_OWNER"]), label: "Simulator Category")
+
+        tap(app.buttons["General"], in: app)
+        tap(app.buttons["Category file source"], in: app)
+        let filename = "category-first-file.bin"
+        saveBinary(app, filename: filename, screenshot: nil)
+        openCategory("Project notes", in: app)
+        checkCategoryViewport(app, theme: "light")
+
+        let editor = app.textViews["messageEditor"]
+        let start = app.buttons["Start thread"]
+        let files = app.buttons["draftAttachments"]
+        _ = try await fixture(control, "publish-commands")
+        tap(app.buttons["Slash commands"], in: app)
+        XCTAssertTrue(app.buttons["/status"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["/approve"].exists)
+        XCTAssertFalse(app.buttons["/deny"].exists)
+        tap(app.buttons["/status"], in: app)
+        XCTAssertEqual(editor.value as? String, "/status ")
+        XCTAssertTrue(start.isEnabled, "Selecting a command must not send or open a thread")
+        attachFile(filename, in: app)
+        XCTAssertEqual(files.label, "Attached files: 1")
+
+        openCategory("Planning", in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertFalse(start.isEnabled)
+        XCTAssertFalse(files.exists)
+        checkArchivedCategory(app)
+
+        openCategory("Project notes", in: app)
+        let row = app.buttons["Project note 18"]
+        tap(row, in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.label, "Reply")
+        XCTAssertFalse(app.buttons["Send reply"].isEnabled)
+        XCTAssertFalse(start.exists)
+        XCTAssertFalse(files.exists)
+        tap(editor, in: app)
+        editor.typeText("Leave this reply in its own thread.")
+        tap(app.buttons["Dismiss keyboard"], in: app)
+        tap(app.buttons["Back"], in: app)
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, "/status ")
+        XCTAssertEqual(files.label, "Attached files: 1")
+        tap(editor, in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.30)).tap()
+        editor.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "/status ".count))
+        XCTAssertTrue((editor.value as? String ?? "").isEmpty, "The staged attachment is the only opening content")
+        tap(app.buttons["Dismiss keyboard"], in: app)
+        tap(start, in: app)
+        XCTAssertTrue(app.buttons["Open \(filename)"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["turnState-queued"].exists)
+        XCTAssertFalse(start.exists)
+        XCTAssertTrue(app.buttons["Send reply"].exists)
+        XCTAssertFalse(app.buttons["Send reply"].isEnabled)
+        XCTAssertFalse(files.exists)
+        capture("34-category-attachment-start", app: app)
+        tap(app.buttons["Back"], in: app)
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertFalse(start.isEnabled)
+        XCTAssertFalse(files.exists)
+        tap(row, in: app)
+        XCTAssertTrue(app.buttons["Send reply"].waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, "Leave this reply in its own thread.")
+
+        app.terminate()
+        app.launchArguments = ["-appearance", "Dark"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10))
+        openCategory("Project notes", in: app)
+        checkCategoryViewport(app, theme: "dark")
+    }
+
+    private func openCategory(_ title: String, in app: XCUIApplication) {
+        tap(app.buttons["Workspace directory"].firstMatch, in: app)
+        tap(app.buttons[title], in: app)
+    }
+
+    private func checkCategoryViewport(_ app: XCUIApplication, theme: String) {
+        let directory = app.scrollViews["categoryDirectory"]
+        let editor = app.textViews["messageEditor"]
+        let start = app.buttons["Start thread"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertTrue(directory.exists)
+        XCTAssertEqual(editor.label, "First message")
+        XCTAssertFalse(start.isEnabled)
+        let initialEditor = editor.frame
+        let initialStart = start.frame
+        XCTAssertGreaterThanOrEqual(initialStart.height, 44)
+        XCTAssertLessThanOrEqual(directory.frame.maxY, initialEditor.minY)
+        XCTAssertTrue((6...62).contains(app.frame.maxY - initialStart.maxY), "Composer is at the bottom, clear of the safe area")
+        capture(theme == "light" ? "30-category-light" : "32-category-dark", app: app)
+
+        tap(editor, in: app)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let draft = "Summarize the project notes.\nList the open questions."
+        editor.typeText(draft)
+        XCTAssertEqual(editor.value as? String, draft)
+        XCTAssertTrue(start.isEnabled)
+        let focusedStart = start.frame
+        let focusedEditor = editor.frame
+        XCTAssertLessThan(focusedStart.maxY, initialStart.maxY - 100)
+        XCTAssertLessThanOrEqual(focusedStart.maxY, keyboard.frame.minY + 1)
+        XCTAssertLessThanOrEqual(directory.frame.maxY, focusedEditor.minY)
+        capture(theme == "light" ? "31-category-keyboard-light" : "33-category-keyboard-dark", app: app)
+
+        let heading = app.staticTexts["Project notes"]
+        let initialHeading = heading.frame.minY
+        directory.swipeUp(velocity: .slow)
+        XCTAssertTrue(!heading.isHittable || heading.frame.minY < initialHeading - 40)
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(start.frame, focusedStart)
+        XCTAssertEqual(editor.frame, focusedEditor)
+        tap(app.buttons["Dismiss keyboard"], in: app)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        let undockedEditor = editor.frame
+        for _ in 0..<5 where !app.buttons["Project note 01"].isHittable { directory.swipeUp(velocity: .fast) }
+        XCTAssertTrue(app.buttons["Project note 01"].isHittable, "The oldest row can scroll above the composer")
+        XCTAssertEqual(start.frame, initialStart)
+        XCTAssertEqual(editor.frame, undockedEditor)
+        XCTAssertEqual(editor.value as? String, draft)
+    }
+
+    private func checkArchivedCategory(_ app: XCUIApplication) {
+        let editor = app.textViews["messageEditor"]
+        tap(editor, in: app)
+        editor.typeText("Planning remains separate.")
+        tap(app.buttons["Dismiss keyboard"], in: app)
+        tap(app.buttons["Manage category"], in: app)
+        tap(app.buttons["Archive category"], in: app)
+        XCTAssertTrue(app.staticTexts["Restore this category before starting a thread."].waitForExistence(timeout: 10))
+        XCTAssertFalse(editor.exists)
+        XCTAssertFalse(app.buttons["Start thread"].exists)
+        let restore = app.buttons["Restore category"]
+        if !restore.exists { tap(app.buttons["Manage category"], in: app) }
+        tap(restore, in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, "Planning remains separate.")
+    }
+
+    private func findEarlierFinal(in app: XCUIApplication, timeline: XCUIElement, towardOlder: Bool = true) -> XCUIElement? {
+        for _ in 0..<7 {
+            if towardOlder { timeline.swipeDown(velocity: .slow) }
+            else { timeline.swipeUp(velocity: .slow) }
+            if let match = app.staticTexts.matching(identifier: "finalReply").allElementsBoundByIndex.first(where: {
+                $0.label.hasPrefix("Earlier final") && $0.frame.minY > timeline.frame.minY + 20 &&
+                    $0.frame.minY < timeline.frame.minY + 160 && $0.isHittable
+            }) { return match }
+        }
+        return nil
+    }
+
+    private func final(_ prefix: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(identifier: "finalReply")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
+
+    private func assertAtEnd(_ reply: XCUIElement, timeline: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let atEnd = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard timeline.exists, reply.exists else { return false }
+            let endGap = timeline.frame.maxY - reply.frame.maxY
+            return (-8...36).contains(endGap) && reply.frame.maxY > timeline.frame.minY + 44
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [atEnd], timeout: 12), .completed,
+                       "Expected the end of the message in the viewport (reply: \(reply.frame), timeline: \(timeline.frame))", file: file, line: line)
+    }
+
+    private func expectReadState(_ control: URL, earliest: Bool, specific: Bool) async throws {
+        var actual: [String: Bool] = [:]
+        let expected = ["earliest": earliest, "specific": specific, "initial": false]
+        for _ in 0..<10 {
+            actual = try JSONDecoder().decode([String: Bool].self, from: try await fixture(control, "read-state"))
+            if actual == expected { break }
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        XCTAssertEqual(actual, expected, "Only replies seen in the timeline may get receipts")
+    }
+
+    private func captureOverview(_ app: XCUIApplication, theme: String) {
+        tap(app.buttons["Workspace directory"], in: app)
+        tap(app.buttons["General"], in: app)
+        tap(app.buttons["Timeline overview"], in: app)
+        let reply = final("Final via the fixture adapter.", in: app)
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        let timeline = app.scrollViews["threadTimeline"]
+        XCTAssertLessThan(reply.frame.minY, timeline.frame.midY, "Short history starts below the header, not at the bottom")
+        capture(theme == "light" ? "21-thread-light" : "23-thread-dark", app: app)
+        let editor = app.textViews["messageEditor"]
+        tap(editor, in: app)
+        editor.typeText("Thanks for the update.\nI will review the next step.")
+        XCTAssertEqual(editor.value as? String, "Thanks for the update.\nI will review the next step.")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        let send = app.buttons["Send reply"]
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertLessThanOrEqual(send.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+        capture(theme == "light" ? "22-keyboard-light" : "24-keyboard-dark", app: app)
+        tap(app.buttons["Dismiss keyboard"], in: app)
     }
 
     private func verifyEndpointScope(_ app: XCUIApplication, control: URL, address: String, alias: String, pin: String) async throws {
@@ -209,7 +510,16 @@ final class IOSWorkspaceUITests: XCTestCase {
             pinField.typeText(pin)
             XCTAssertEqual(pinField.value as? String, pin)
         }
-        tap(app.buttons["Verify and connect"], in: app)
+        let connect = app.buttons["Verify and connect"]
+        let keyboard = app.keyboards.firstMatch
+        if !connect.isHittable && keyboard.exists {
+            // The keyboard's accessibility frame excludes its suggestions bar.
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let y = keyboard.frame.minY - 80
+            origin.withOffset(CGVector(dx: 10, dy: y)).press(forDuration: 0.05,
+                thenDragTo: origin.withOffset(CGVector(dx: 10, dy: y - 180)))
+        }
+        tap(connect, in: app)
     }
 
     private func replace(_ field: XCUIElement, with value: String) {
@@ -229,18 +539,27 @@ final class IOSWorkspaceUITests: XCTestCase {
         return bytes
     }
 
-    private func saveBinary(_ app: XCUIApplication) {
-        tap(app.buttons["Open ios-cross-client.bin"], in: app)
-        XCTAssertTrue(app.staticTexts["ios-cross-client.bin"].waitForExistence(timeout: 10))
+    private func saveBinary(_ app: XCUIApplication, filename: String = "ios-cross-client.bin", screenshot: String? = "06-system-save") {
+        tap(app.buttons["Open \(filename)"], in: app)
+        XCTAssertTrue(app.staticTexts[filename].waitForExistence(timeout: 10))
         tap(app.buttons["Save to Files"], in: app)
         let save = app.buttons["Save"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 10))
         if !save.isEnabled {
             tap(app.buttons["On My iPhone"].firstMatch, in: app)
         }
-        capture("06-system-save", app: app)
+        if let screenshot { capture(screenshot, app: app) }
         tap(save, in: app)
         tap(app.buttons["Done"], in: app)
+    }
+
+    private func attachFile(_ filename: String, in app: XCUIApplication) {
+        tap(app.buttons["Attach files"], in: app)
+        let imported = app.staticTexts[filename].firstMatch
+        XCTAssertTrue(imported.waitForExistence(timeout: 10))
+        tap(imported, in: app)
+        if app.buttons["Open"].firstMatch.waitForExistence(timeout: 2) { tap(app.buttons["Open"].firstMatch, in: app) }
+        XCTAssertTrue(app.buttons["draftAttachments"].waitForExistence(timeout: 10))
     }
 
     private func sendReplyAndAttachment(_ app: XCUIApplication) {
@@ -249,12 +568,9 @@ final class IOSWorkspaceUITests: XCTestCase {
         editor.typeText("Queued from iPhone simulator")
         capture("10-typing", app: app)
         tap(app.buttons["Dismiss keyboard"], in: app)
-        tap(app.buttons["Attach files"], in: app)
-        let imported = app.staticTexts["ios-cross-client.bin"].firstMatch
-        XCTAssertTrue(imported.waitForExistence(timeout: 10))
-        tap(imported, in: app)
-        if app.buttons["Open"].firstMatch.waitForExistence(timeout: 2) { tap(app.buttons["Open"].firstMatch, in: app) }
-        XCTAssertTrue(app.buttons["Remove ios-cross-client.bin"].waitForExistence(timeout: 10))
+        attachFile("ios-cross-client.bin", in: app)
+        let attachments = app.buttons["draftAttachments"]
+        XCTAssertEqual(attachments.label, "Attached files: 1")
         tap(app.buttons["Send reply"], in: app)
         XCTAssertTrue(app.staticTexts["turnState-queued"].waitForExistence(timeout: 10))
         capture("07-queued-reply-with-file", app: app)

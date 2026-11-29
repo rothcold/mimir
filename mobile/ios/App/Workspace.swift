@@ -29,6 +29,7 @@ final class Workspace {
     private(set) var catalog: SlashCatalog?
     private(set) var inbox: [InboxEntry] = []
     private(set) var turns: [Turn] = []
+    private(set) var threadHistoryLoaded = false
     private(set) var updates: [String: [TurnUpdate]] = [:]
     private(set) var file: DownloadedFile?
     private(set) var replyTarget: String?
@@ -159,10 +160,13 @@ final class Workspace {
         panel = next
         seen.removeAll()
         turns = []
+        threadHistoryLoaded = false
         updates = [:]
         catalog = nil
         replyTarget = reply
     }
+
+    func consumeReplyTarget() { replyTarget = nil }
 
     func refresh() async { await use { try await refreshWorkspace($0) } }
 
@@ -240,6 +244,7 @@ final class Workspace {
         for turn in items { newUpdates[turn.id] = try await api.updates(chat: chat, turn: turn.id) }
         turns = items
         updates = newUpdates
+        threadHistoryLoaded = true
     }
 
     private func loadSettings(_ api: NativeAPI) async throws {
@@ -331,6 +336,7 @@ final class Workspace {
         device = nil
         directory = nil
         turns = []
+        threadHistoryLoaded = false
         updates = [:]
         inbox = []
         devices = []

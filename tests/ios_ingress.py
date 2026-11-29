@@ -15,12 +15,14 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from ios_reconnect import reconnect_fixture
+from ios_reconnect import FixtureControl, background, reconnect_fixture
 from noise_fixture import NoiseFixture
 
 UI_SUITE = "RothcoldUITests/IOSWorkspaceUITests"
 UI_TRANSFER = f"{UI_SUITE}/testVerifiedWorkspaceRestoreAndFilePreview"
 UI_REVOCATION = f"{UI_SUITE}/testVerifiedWorkspaceRevocationAndReconnect"
+UI_TIMELINE = f"{UI_SUITE}/testThreadTimelineViewport"
+UI_CATEGORY = f"{UI_SUITE}/testCategoryDirectoryAndComposer"
 
 
 @contextlib.contextmanager
@@ -142,6 +144,154 @@ def seed_simulator(driver, env, adapter, artifacts, manifest=None):
         client.close()
 
 
+class ThreadTimelineFixture:
+    def __init__(self, authorize, adapter):
+        self.authorize, self.adapter = authorize, adapter
+        with self.peer() as client:
+            overview = self.start(client, "Timeline overview", "Noise browser fixture message")
+            adapter_call(adapter, "update", chat=overview, turn=overview,
+                         id="timeline-activity", kind="progress", text="Fixture progress")
+            self.finish(overview, overview, "Final via the fixture adapter.")
+            self.chat = self.start(client, "Timeline reading", "Earliest timeline message")
+            self.finish(self.chat, self.chat, "Earliest final stays unread off-screen.")
+            for number in range(1, 9):
+                turn = self.queue(client, self.chat, f"Timeline message {number:02}")
+                answer = "Specific Inbox destination" if number == 2 else f"Earlier final {number:02}"
+                self.finish(self.chat, turn, f"{answer}\n\nA synthetic reply with enough content to separate the turns. "
+                                            "This conversation has several screens of history.")
+                if number == 2:
+                    self.inbox_target = turn
+            self.initial = self.queue(client, self.chat, "Latest timeline question")
+            self.finish(self.chat, self.initial, self.long_final("Initial long final"))
+
+    @contextlib.contextmanager
+    def peer(self):
+        client = self.authorize()
+        try:
+            yield client
+        finally:
+            try:
+                client.call("logout")
+            finally:
+                client.close()
+
+    @staticmethod
+    def message(text):
+        return {"id": str(uuid4()), "text": text, "attachments": []}
+
+    @staticmethod
+    def long_final(title):
+        notes = ["Review the notes from the previous step.", "The fixture keeps the conversation in order.",
+                 "No external backend was contacted.", "The final stays with the turn that requested it."]
+        return title + "\n\n" + "\n".join(f"{i + 1}. {notes[i % len(notes)]}" for i in range(32)) + f"\n\nEnd of {title}."
+
+    def admit(self, turn):
+        assert adapter_call(self.adapter, "claim")["id"] == turn
+        adapter_call(self.adapter, "admission", id=turn, accepted=True)
+
+    def start(self, client, title, text):
+        message = self.message(text)
+        _, thread = client.start(message)
+        assert thread["id"] == message["id"]
+        client.call("rename_thread", id=thread["id"], title=title)
+        self.admit(thread["id"])
+        return thread["id"]
+
+    def queue(self, client, chat, text):
+        message = self.message(text)
+        assert client.send(chat, message)
+        self.admit(message["id"])
+        return message["id"]
+
+    def finish(self, chat, turn, text):
+        adapter_call(self.adapter, "final", chat=chat, id=turn, text=text)
+
+    def respond(self, action):
+        if action == "read-state":
+            with self.peer() as client:
+                unread = {entry["request"]: entry["unread"] for entry in client.pages("inbox")}
+            return {"earliest": unread[self.chat], "specific": unread[self.inbox_target], "initial": unread[self.initial]}
+        if action == "append-while-away":
+            with self.peer() as client:
+                new_turn = self.queue(client, self.chat, "New turn while reading earlier")
+            self.finish(self.chat, new_turn, "Appended final while away.")
+        elif action == "queue-while-following":
+            with self.peer() as client:
+                self.growing = self.queue(client, self.chat, "New turn for a following reader")
+        elif action == "finish-while-following":
+            self.finish(self.chat, self.growing, self.long_final("Growing final"))
+        elif action == "append-after-inbox-jump":
+            with self.peer() as client:
+                new_turn = self.queue(client, self.chat, "New turn after an Inbox jump")
+            self.finish(self.chat, new_turn, "Later Inbox fixture final.")
+        elif action == "publish-commands":
+            adapter_call(self.adapter, "slash-catalog", catalog={"commands": ["status", "approve", "deny"], "skills": []})
+        else:
+            raise ValueError(action)
+
+
+def check_timeline(binary, driver, simulator, output):
+    output.mkdir()
+    with server(binary) as (env, adapter, _):
+        fixture = ThreadTimelineFixture(lambda: fixture_client(driver, env, "Simulator timeline fixture"), adapter)
+        with background(FixtureControl(fixture)) as control:
+            simulator_test(simulator, {**env, "IOS_NOISE_TEST_TIMELINE": f"http://127.0.0.1:{control.server_address[1]}"},
+                           output, only_testing=UI_TIMELINE)
+    print("iPhone 27.2 UI: newest position, fixed reply composer, earlier reading, Inbox target, and read receipt geometry passed.")
+
+
+class CategoryDirectoryFixture:
+    def __init__(self, client, adapter, payload):
+        self.adapter = adapter
+        self.category = client.call("create_category", name="Project notes")["id"]
+        client.call("create_category", name="Planning")
+        self.file = client.upload("category-first-file.bin", payload)
+        source = str(uuid4())
+        assert client.start({"id": source, "text": "Category file fixture", "attachments": [self.file["id"]]})[0]
+        client.call("rename_thread", id=source, title="Category file source")
+        assert adapter_call(adapter, "claim")["id"] == source
+        adapter_call(adapter, "admission", id=source, accepted=True)
+        adapter_call(adapter, "final", chat=source, id=source, text="File ready for local export.")
+        self.rows = set()
+        for number in range(1, 19):
+            turn = str(uuid4())
+            assert client.start({"id": turn, "text": f"Fixture note {number}", "attachments": []}, self.category)[0]
+            client.call("rename_thread", id=turn, title=f"Project note {number:02}")
+            self.rows.add(turn)
+
+    def respond(self, action):
+        assert action == "publish-commands"
+        return adapter_call(self.adapter, "slash-catalog", catalog={"commands": ["status", "approve", "deny"], "skills": []})
+
+    def check_attachment_only_start(self, client):
+        created, = {row["id"] for row in client.threads() if row["channel"] == self.category} - self.rows
+        turn, = client.history(created)
+        assert turn["state"] == "queued" and turn["text"] == "", "Expected an attachment-only opening turn"
+        attachment, = turn["attachments"]
+        assert attachment["filename"] == self.file["filename"] and attachment["id"] != self.file["id"]
+
+
+def check_category(binary, driver, simulator, output, payload):
+    output.mkdir()
+    with server(binary) as (env, adapter, _):
+        client = fixture_client(driver, env, "Simulator category fixture")
+        try:
+            fixture = CategoryDirectoryFixture(client, adapter, payload)
+            client.call("logout")
+        finally:
+            client.close()
+        with background(FixtureControl(fixture)) as control:
+            simulator_test(simulator, {**env, "IOS_NOISE_TEST_CATEGORY": f"http://127.0.0.1:{control.server_address[1]}"},
+                           output, only_testing=UI_CATEGORY)
+        client = fixture_client(driver, env, "Simulator category assertions")
+        try:
+            fixture.check_attachment_only_start(client)
+            client.call("logout")
+        finally:
+            client.close()
+    print("iPhone 27.2 UI: scrollable category, fixed keyboard-aware composer, scoped drafts, archive and attachment-only start passed.")
+
+
 def simulator_test(simulator, env, output, only_testing=None):
     simulator_data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "-j"]))
     matches = [device for runtime, devices in simulator_data["devices"].items() for device in devices
@@ -229,6 +379,8 @@ def main(binary, harness, driver, artifacts, simulator=None):
                                artifacts, simulator) as env:
             simulator_test(simulator, env, authorization, only_testing=UI_REVOCATION)
         print("iPhone 27.2 UI: live revocation, protected preview dismissal, cold sign-in, swapped pin/endpoint scope, and explicit receipt recovery passed.")
+        check_timeline(binary, driver, simulator, artifacts / "timeline")
+        check_category(binary, driver, simulator, artifacts / "category", (artifacts / "ios-cross-client.bin").read_bytes())
     print(f"Evidence: {artifacts}")
 
 

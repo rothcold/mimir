@@ -119,28 +119,50 @@ struct DirectoryView: View {
     }
 }
 
-struct CategoryView: View {
+struct CategoryView<Feedback: View>: View {
     let workspace: Workspace
     let palette: Palette
     let id: String
+    @ViewBuilder let feedback: Feedback
     @State private var showArchived = false
     @State private var edit: EditName?
 
     var body: some View {
-        Button("Workspace directory", systemImage: "chevron.left") { Task { await workspace.navigate(.directory) } }
-            .disabled(workspace.busy)
-        if let directory = workspace.directory, let category = directory.categories.first(where: { $0.id == id }) {
-            WorkspaceHeading(category.name, palette: palette)
-            if category.archived { Text("Archived category").foregroundStyle(palette.secondary) }
-            categoryActions(category)
-            if !category.archived {
-                ComposerView(workspace: workspace, palette: palette, scope: .category(id), title: "Start thread")
-            }
-            if !category.archived { Toggle("Show archived threads", isOn: $showArchived) }
-            ForEach(directory.threads.filter { $0.channel == id && (category.archived || showArchived || !$0.archived) }) { thread in
-                ThreadRow(workspace: workspace, palette: palette, thread: thread)
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) { feedback }
+                .padding(.horizontal, 12)
+            if let directory = workspace.directory, let category = directory.categories.first(where: { $0.id == id }) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        listHeader(category)
+                        ForEach(directory.threads.filter { $0.channel == id && (category.archived || showArchived || !$0.archived) }) { thread in
+                            ThreadRow(workspace: workspace, palette: palette, thread: thread)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityIdentifier("categoryDirectory")
+                .scrollDismissesKeyboard(.never)
+                if !category.archived {
+                    MessageComposer(workspace: workspace, palette: palette, scope: .category(id))
+                }
             }
         }
+        .frame(maxWidth: 560, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func listHeader(_ category: DirectoryCategory) -> some View {
+        Button("Workspace directory", systemImage: "chevron.left") { Task { await workspace.navigate(.directory) } }
+            .disabled(workspace.busy)
+        WorkspaceHeading(category.name, palette: palette)
+        if category.archived {
+            Label("Restore this category before starting a thread.", systemImage: "archivebox")
+                .font(.callout).foregroundStyle(palette.secondary)
+        }
+        categoryActions(category)
+        if !category.archived { Toggle("Show archived threads", isOn: $showArchived) }
     }
 
     private func categoryActions(_ category: DirectoryCategory) -> some View {

@@ -28,7 +28,16 @@ private struct WorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            ScrollViewReader { proxy in
+            if workspace.screen == .workspace, case .thread(let chat) = workspace.panel {
+                ConversationView(workspace: workspace, palette: palette, chat: chat,
+                                 foreground: scenePhase == .active && workspace.file == nil) {
+                    feedback
+                }
+                .id(chat)
+            } else if workspace.screen == .workspace, case .category(let id) = workspace.panel {
+                CategoryView(workspace: workspace, palette: palette, id: id) { feedback }
+                    .id(id)
+            } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         feedback
@@ -45,9 +54,6 @@ private struct WorkspaceView: View {
                     .id(workspace.panel)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: workspace.turns.map(\.id)) { _, ids in
-                    if let target = workspace.replyTarget, ids.contains(target) { proxy.scrollTo(target) }
-                }
             }
         }
         .foregroundStyle(palette.body)
@@ -206,10 +212,7 @@ private struct WorkspaceView: View {
     @ViewBuilder private var workspacePanel: some View {
         switch workspace.panel {
         case .directory: DirectoryView(workspace: workspace, palette: palette)
-        case .category(let id): CategoryView(workspace: workspace, palette: palette, id: id)
-        case .thread(let id):
-            ConversationView(workspace: workspace, palette: palette, chat: id,
-                             foreground: scenePhase == .active && workspace.file == nil)
+        case .category, .thread: EmptyView() // These panels own their scroll viewports.
         case .inbox: InboxView(workspace: workspace, palette: palette)
         case .settings: SettingsView(workspace: workspace, palette: palette, changeServer: changeServer)
         }
@@ -258,6 +261,9 @@ struct Palette {
     let dark: Bool
     var navigation: Color { pair(light: 0xDCE7EB, dark: 0x2C4052) }
     var canvas: Color { pair(light: 0xFCFBF7, dark: 0x1C242B) }
+    var thread: Color { pair(light: 0xF6F4EE, dark: 0x192127) }
+    var line: Color { pair(light: 0xC9D2D6, dark: 0x394650) }
+    var active: Color { pair(light: 0xD4E3E9, dark: 0x384E60) }
     var input: Color { pair(light: 0xFFFFFF, dark: 0x28343D) }
     var border: Color { pair(light: 0x667984, dark: 0x889BA8) }
     var title: Color { pair(light: 0x1B2A33, dark: 0xEFECE3) }
