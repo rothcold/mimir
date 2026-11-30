@@ -59,6 +59,23 @@ pub fn workspace_lock(dir: &Path) -> io::Result<File> {
     lockfile(dir, ".workspace.lock")
 }
 
+pub fn print_pin(dir: &Path) -> io::Result<()> {
+    let identity = load_or_create(dir)?;
+    for byte in identity.pin {
+        print!("{byte:02x}");
+    }
+    println!();
+    Ok(())
+}
+
+pub fn load_required(dir: &Path) -> io::Result<Identity> {
+    load(dir).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::other("Missing Noise identity: restore it or run the local noise-pin command for a new workspace")
+        } else { error }
+    })
+}
+
 pub fn load(dir: &Path) -> io::Result<Identity> {
     let mut file = OpenOptions::new()
         .read(true)
