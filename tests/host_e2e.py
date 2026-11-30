@@ -22,6 +22,7 @@ ROOT = Path(os.environ['ROOT']).resolve()
 PROFILE = SCRATCH / 'profile'
 SERVER = SCRATCH / 'bin' / 'rothcold-agent'
 OBSERVER = SCRATCH / 'bin' / 'noise-fixture'
+NODE = os.environ.get('HOST_E2E_NODE')
 HOST_IP = '192.0.2.1'
 HERMES_IP = '192.0.2.2'
 HOSTNAME = 'integration.rothcold.test'
@@ -67,10 +68,15 @@ def stop(process):
 
 
 @contextmanager
-def process(args, name, *, env=None):
+def process(args, name, *, env=None, stdin=None):
     with (SCRATCH / (name + '.log')).open('w') as log:
-        child = subprocess.Popen(args, cwd=SCRATCH, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        child = subprocess.Popen(args, cwd=SCRATCH, env=env, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                                 stdout=log, stderr=log)
         try:
+            if stdin is not None:
+                assert child.stdin is not None
+                with child.stdin:
+                    child.stdin.write(stdin)
             yield child
         finally:
             stop(child)
@@ -83,7 +89,7 @@ def tls_certificate():
     openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=Host E2E Test CA',
             '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', 'ca.key', '-out', 'ca.pem')
     openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', f'/CN={HOSTNAME}', '-keyout', 'tls.key', '-out', 'tls.csr')
-    (SCRATCH / 'tls.ext').write_text(f'subjectAltName=DNS:{HOSTNAME}\nextendedKeyUsage=serverAuth\n'
+    (SCRATCH / 'tls.ext').write_text(f'subjectAltName=DNS:{HOSTNAME},IP:127.0.0.1\nextendedKeyUsage=serverAuth\n'
                                     'basicConstraints=critical,CA:FALSE\n'
                                     'keyUsage=critical,digitalSignature,keyEncipherment\n'
                                     'authorityKeyIdentifier=keyid,issuer\n')
@@ -112,7 +118,9 @@ class FixtureHTTPS(HTTPSConnection):
 
 class Suite:
     def __init__(self):
-        self.backend_port, self.noise_port, self.tls_port = free_ports(3)
+        (self.backend_port, self.noise_port, self.tls_port,
+         self.web_tls_port, self.web_port, self.ws_port) = free_ports(6)
+        self.web_origin = f'https://127.0.0.1:{self.web_tls_port}'
         self.authority = f'{HOSTNAME}:{self.tls_port}'
         self.noise_addr = f'127.0.0.1:{self.noise_port}'
         self.release = PROFILE / 'release-fixture'
@@ -142,7 +150,7 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
 ''', text=True)
 
     def host_environment(self):
-        return {
+        env = {
             'PATH': os.environ['PATH'], 'HOME': str(SCRATCH / 'home'),
             'ROTHCOLD_AGENT_MODE': 'hosted', 'ROTHCOLD_HOST_DATA_DIR': str(SCRATCH / 'host-data'),
             'ROTHCOLD_HOST_DATABASE_URL': f'host={SCRATCH}/pg port=5432 user=host_e2e dbname=host_e2e',
@@ -150,6 +158,13 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
             'ROTHCOLD_HOST_INTEGRATION_HOST': self.authority,
             'ROTHCOLD_NOISE_NATIVE_BIND': self.noise_addr,
         }
+        if NODE:
+            env |= {
+                'ROTHCOLD_NOISE_WS_BIND': f'127.0.0.1:{self.ws_port}',
+                'ROTHCOLD_NOISE_WS_HOST': f'127.0.0.1:{self.ws_port}',
+                'ROTHCOLD_NOISE_WS_ORIGIN': self.web_origin,
+            }
+        return env
 
     def account(self, env):
         self.username = 'host_e2e_owner'
@@ -192,12 +207,15 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
         return process(app + command, name, env=env)
 
     @contextmanager
-    def tls(self):
-        marker = SCRATCH / 'tls-ready'
+    def tls(self, *, web=False):
+        label = 'web-ingress' if web else 'ingress'
+        marker = SCRATCH / (label + '-ready')
         marker.unlink(missing_ok=True)
-        args = [sys.executable, '-B', ROOT / 'tests' / 'host_tls_ingress.py', HOST_IP, str(self.tls_port),
-                str(self.backend_port), SCRATCH / 'tls.pem', SCRATCH / 'tls.key', marker]
-        with process(args, 'ingress') as ingress:
+        address, port, backend = ('127.0.0.1', self.web_tls_port, self.web_port) if web else (
+            HOST_IP, self.tls_port, self.backend_port)
+        args = [sys.executable, '-B', ROOT / 'tests' / 'host_tls_ingress.py', address, str(port),
+                str(backend), SCRATCH / 'tls.pem', SCRATCH / 'tls.key', marker]
+        with process(args, label) as ingress:
             wait_for(marker.exists, 'TLS ingress ready', 5)
             yield ingress
 
@@ -218,7 +236,8 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
                                    password=self.password, name='Disposable native M1 observer')
             fail_unless(auth['type'] == 'native_login' and auth.get('pin') == self.pin_bytes,
                         'Hosted password login did not return a pinned device')
-            self.password = None
+            if not NODE:
+                self.password = None
             yield client
         finally:
             client.close()
@@ -283,13 +302,73 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
     def wait_for_call(self, previous):
         wait_for(lambda: self.model_count() > previous, 'real Gateway submitted a model request')
 
+    def web_first(self, device, gateway, pin):
+        if not NODE:
+            raise RuntimeError('Web fixture requires the staged Node process')
+        fail_unless(not device.threads(), 'The Web prompt must be the first turn in an empty workspace')
+        stage = SCRATCH / 'web'
+        browser_dir = SCRATCH / 'browser'
+        trust = browser_dir / '.pki' / 'nssdb'
+        trust.mkdir(mode=0o700, parents=True)
+        run('certutil', '-N', '-d', f'sql:{trust}', '--empty-password')
+        run('certutil', '-A', '-d', f'sql:{trust}', '-t', 'C,,', '-n', 'Disposable Host E2E CA',
+            '-i', SCRATCH / 'ca.pem')
+        public_config = stage / 'fixture.json'
+        public_config.write_text(json.dumps({
+            'defaultBackend': 'official',
+            'backends': {'official': {'label': 'Disposable Host', 'port': self.ws_port}},
+            'official': {'version': 1, 'backend': 'official', 'pin': pin},
+        }))
+        web_env = {'ROTHCOLD_WEB_CONFIG': str(public_config), 'ROTHCOLD_WEB_ORIGIN': self.web_origin,
+                   'ROTHCOLD_WEB_PORT': str(self.web_port)}
+        browser_env = {'PATH': os.environ['PATH'], 'HOME': str(browser_dir),
+                       'TMPDIR': str(SCRATCH / 'tmp'), 'PLAYWRIGHT_DIR': os.environ['PLAYWRIGHT_DIR'],
+                       'CHROMIUM': os.environ['CHROMIUM']}
+        prompt = 'First M1 prompt, sent from the hosted browser.'
+        private_input = json.dumps({'origin': self.web_origin, 'username': self.username, 'password': self.password,
+                                    'prompt': prompt, 'answer': ANSWER, 'directory': str(browser_dir)}).encode()
+        self.password = None
+        self.release.touch()
+
+        def web_ready():
+            with socket.create_connection(('127.0.0.1', self.web_port), timeout=1):
+                return True
+
+        with process([NODE, stage / 'server.mjs'], 'web', env=web_env), self.tls(web=True):
+            wait_for(web_ready, 'staged Web listener', 8)
+            with process([NODE, ROOT / 'tests' / 'browser-host-e2e.cjs'], 'chromium', env=browser_env,
+                         stdin=private_input) as browser:
+                grant = browser_dir / 'grant.json'
+                wait_for(lambda: self.browser_ready(browser, grant), 'browser issues and hides the first grant', 50)
+                original = json.loads(grant.read_text())
+                grant.unlink()
+                with self.gateway_process(gateway, 'gateway-first', original):
+                    done = browser_dir / 'first-turn.json'
+                    wait_for(lambda: self.browser_ready(browser, done), 'browser renders the first Gateway final', 65)
+                    fail_unless(browser.wait(10) == 0, 'Chromium did not finish its M1 assertions')
+                    first = json.loads(done.read_text())
+                    chat, expected = first['chat'], [(first['id'], ANSWER)]
+                    fail_unless(self.answers(device, chat, expected) and self.model_count() == 1,
+                                'Browser and Noise observer did not see the same first committed final')
+        print('Hosted Chromium: password sign-in, Settings grant, real Gateway contact, and first prompt/final in the original thread.',
+              flush=True)
+        return original, chat, expected
+
+    @staticmethod
+    def browser_ready(browser, marker):
+        if browser.poll() not in (None, 0):
+            diagnostic = (SCRATCH / 'chromium.log').read_text().splitlines()
+            safe = next((line for line in diagnostic if line.startswith('Hosted Web E2E failed: ')), None)
+            raise AssertionError(safe or 'Hosted Chromium fixture exited unsuccessfully')
+        return marker.exists()
+
     @staticmethod
     def gateway_seen(device, running):
         if running.poll() is not None:
             raise AssertionError(f'Gateway exited before contacting Host (status {running.returncode})')
         return device.call('integration_status').get('last_seen') is not None
 
-    def first_and_fifo(self, device, gateway, token):
+    def native_first(self, device, gateway, token):
         first = self.turn('First M1 prompt. Reply with the fixture answer.')
         fresh, thread = device.start(first)
         chat = thread['id']
@@ -300,6 +379,9 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
             wait_for(lambda: self.gateway_seen(device, running), 'first real Gateway contact')
             self.wait_for_call(0)
             wait_for(lambda: self.answers(device, chat, expected), 'first final in original thread')
+        return chat, expected
+
+    def offline_fifo(self, device, gateway, token, chat, expected):
         second = self.turn('Second M1 prompt, while Hermes is offline.')
         third = self.turn('Third M1 prompt, after the second.')
         fail_unless(device.send(chat, second) and device.send(chat, third), 'Offline queue rejected a turn')
@@ -316,7 +398,6 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
             fail_unless(self.model_count() == before + 2, 'An offline turn was replayed')
             print('First owner prompt: accepted; final in original thread. Two offline turns delivered in FIFO order.', flush=True)
             self.reconnect_and_revoke(device, chat, expected, active, token)
-        return chat, expected
 
     def reconnect_and_revoke(self, device, chat, expected, active, token):
         self.release.unlink()
@@ -422,11 +503,15 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
             env = self.host_environment()
             pin = self.account(env)
             with process([SERVER], 'host', env=env), self.gateway_process(model, 'model'), self.device(pin) as device:
-                original = self.issue(device)
                 with self.tls() as ingress:
                     self.ingress = ingress
                     self.verify_ingress()
-                    chat, expected = self.first_and_fifo(device, gateway, original)
+                    if NODE:
+                        original, chat, expected = self.web_first(device, gateway, pin)
+                    else:
+                        original = self.issue(device)
+                        chat, expected = self.native_first(device, gateway, original)
+                    self.offline_fifo(device, gateway, original, chat, expected)
                 self.rebind(device, gateway, chat, expected, original)
 
 

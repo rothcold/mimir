@@ -6,6 +6,13 @@ root=$(pwd)
 core=${HERMES_SOURCE:-$HOME/.hermes/hermes-agent}
 binary=${HOST_BINARY:-$root/server/target/release/rothcold-agent}
 observer=${HOST_NOISE_FIXTURE:-$root/server/target/release/examples/noise-fixture}
+web=false
+case "${1:-}" in
+    '') ;;
+    --web) web=true; shift ;;
+esac
+[ "$#" -eq 0 ] || { echo 'Usage: script/test-host-e2e [--web]' >&2; exit 1; }
+node=''
 [ "$(uname -s)" = Linux ] || { echo 'Host E2E requires Linux network namespaces.' >&2; exit 1; }
 for command in bwrap docker ip nft nsenter openssl unshare timeout; do command -v "$command" >/dev/null; done
 for executable in "$binary" "$observer" "$core/venv/bin/python" "$core/venv/bin/hermes"; do
@@ -24,6 +31,21 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -m700 "$scratch/home" "$scratch/profile" "$scratch/run" "$scratch/tmp" "$scratch/host-data" "$scratch/bin"
+if "$web"; then
+    : "${PLAYWRIGHT_DIR:?Set PLAYWRIGHT_DIR to the local Playwright package path}"
+    : "${CHROMIUM:?Set CHROMIUM to the local Chromium executable}"
+    node=$(command -v node)
+    command -v certutil >/dev/null
+    PLAYWRIGHT_DIR=$(realpath "$PLAYWRIGHT_DIR")
+    CHROMIUM=$(realpath "$(command -v "$CHROMIUM")")
+    test -d "$PLAYWRIGHT_DIR"
+    test -x "$CHROMIUM"
+    script/pnpm install --frozen-lockfile --ignore-scripts --offline
+    script/pnpm build
+    mkdir -m700 "$scratch/web" "$scratch/browser"
+    install -m600 web/server.mjs web/deployment.mjs web/default-web-config.json "$scratch/web"
+    cp -R web/dist "$scratch/web/dist"
+fi
 # Only the disposable workspace can traverse the parent. PostgreSQL is in another UID namespace.
 mkdir -m777 "$scratch/pg"
 install -m700 "$binary" "$scratch/bin/rothcold-agent"
@@ -70,5 +92,6 @@ done
 # A fresh user namespace lets unprivileged Linux users create both networks and their packet policy.
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$scratch/home" HERMES_HOME="$scratch/profile" \
   TMPDIR="$scratch/tmp" SCRATCH="$scratch" CORE="$core" ROOT="$root" OWNER_HOME="$HOME" \
+  HOST_E2E_NODE="$node" PLAYWRIGHT_DIR="${PLAYWRIGHT_DIR:-}" CHROMIUM="${CHROMIUM:-}" \
   PYTHONDONTWRITEBYTECODE=1 timeout --kill-after=15s 5m unshare -Urn \
   "$core/venv/bin/python" -B "$root/tests/host_e2e.py"
