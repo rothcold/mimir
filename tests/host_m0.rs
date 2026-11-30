@@ -1,50 +1,64 @@
 //! M0 transport harness; no hosted auth backend or application data.
 use super::*;
 use rothcold_noise_protocol::v1::{Initiator, Outcome, ResultReader};
-use std::{fs, net::Ipv4Addr};
+use std::{error::Error as StdError, fmt::Debug, fs};
+
+type TestResult = std::result::Result<(), Box<dyn StdError>>;
+
+fn noise_error(error: impl Debug) -> io::Error {
+    io::Error::other(format!("Noise fixture: {error:?}"))
+}
 
 #[test]
-fn official_bind_policy_does_not_change_selfhost_policy() {
-    let documentation = "192.0.2.10:8768".parse::<SocketAddr>().unwrap();
+fn official_bind_policy_does_not_change_selfhost_policy() -> TestResult {
+    let documentation = "192.0.2.10:8768".parse::<SocketAddr>()?;
     assert!(hosted_native_address(documentation.ip()));
     assert!(!selfhost_native_address(documentation.ip()));
     for rejected in [
-        Ipv4Addr::UNSPECIFIED,
-        Ipv4Addr::BROADCAST,
-        Ipv4Addr::new(224, 0, 0, 1),
+        "0.0.0.0",
+        "255.255.255.255",
+        "224.0.0.1",
+        "::",
+        "ff02::1",
+        "::ffff:0.0.0.0",
+        "::ffff:255.255.255.255",
+        "::ffff:224.0.0.1",
     ] {
-        assert!(!hosted_native_address(rejected.into()));
+        assert!(
+            !hosted_native_address(rejected.parse()?),
+            "accepted {rejected}"
+        );
     }
     assert!(parse_addr("host.fixture.invalid:8768").is_err());
+    Ok(())
 }
 
 #[tokio::test]
 #[ignore = "launched only by script/test-host-m0 in a disposable network namespace"]
-async fn hosted_endpoint_listener() {
-    let config = Config::load_hosted().unwrap();
-    let listener = TcpListener::bind(config.native).await.unwrap();
-    let keypair = v1::generate_keypair().unwrap();
-    let private = keypair.private.as_slice().try_into().unwrap();
-    let public: Key = keypair.public.as_slice().try_into().unwrap();
-    let ready = env::var("TEST_HOST_READY").unwrap();
+async fn hosted_endpoint_listener() -> TestResult {
+    let config = Config::load_hosted()?;
+    let listener = TcpListener::bind(config.native).await?;
+    let keypair = v1::generate_keypair()?;
+    let private = keypair.private.as_slice().try_into()?;
+    let public: Key = keypair.public.as_slice().try_into()?;
+    let ready = env::var("TEST_HOST_READY")?;
     fs::write(
         &ready,
-        serde_json::to_vec(&(listener.local_addr().unwrap(), public)).unwrap(),
-    )
-    .unwrap();
-    fs::rename(&ready, format!("{ready}.published")).unwrap();
+        serde_json::to_vec(&(listener.local_addr()?, public))?,
+    )?;
+    fs::rename(&ready, format!("{ready}.published"))?;
 
-    let (stream, _) = listener.accept().await.unwrap();
+    let (stream, _) = listener.accept().await?;
     let mut pipe = Pipe::Native(stream);
-    let (transport, _) = handshake(&private, &mut pipe).await.ok().unwrap();
+    let (transport, _) = handshake(&private, &mut pipe).await.map_err(noise_error)?;
     let mut link = Link {
         pipe,
         transport,
         deadline: Instant::now() + IDLE,
     };
     assert!(matches!(
-        link.receive().await.ok(),
-        Some(Record::Control(Request::Status))
+        link.receive().await.map_err(noise_error)?,
+        Record::Control(Request::Status)
     ));
     link.outcome(Outcome::Status {
         service: "rothcold-agent".into(),
@@ -52,10 +66,9 @@ async fn hosted_endpoint_listener() {
         capabilities: vec![],
     })
     .await
-    .ok()
-    .unwrap();
+    .map_err(noise_error)?;
 
-    let (stream, _) = listener.accept().await.unwrap();
+    let (stream, _) = listener.accept().await?;
     let mut pipe = Pipe::Native(stream);
     assert!(handshake(&private, &mut pipe).await.is_err());
     let Pipe::Native(mut stream) = pipe else {
@@ -63,65 +76,65 @@ async fn hosted_endpoint_listener() {
     };
     // The client sees EOF instead of a verifying responder handshake. Keep reading our
     // half of the socket so a premature auth write would fail the test.
-    stream.shutdown().await.unwrap();
+    stream.shutdown().await?;
     let mut byte = [0];
     assert_eq!(
-        stream.read(&mut byte).await.unwrap(),
+        stream.read(&mut byte).await?,
         0,
         "wrong pin client sent bytes beyond the initial handshake"
     );
+    Ok(())
 }
 
 #[tokio::test]
 #[ignore = "launched only by script/test-host-m0 in a disposable network namespace"]
-async fn hosted_endpoint_client() {
-    let endpoint = env::var("TEST_HOST_ENDPOINT").unwrap();
-    let published = format!("{}.published", env::var("TEST_HOST_READY").unwrap());
-    let (bound, pin): (SocketAddr, Key) =
-        serde_json::from_slice(&fs::read(published).unwrap()).unwrap();
+async fn hosted_endpoint_client() -> TestResult {
+    let endpoint = env::var("TEST_HOST_ENDPOINT")?;
+    let published = format!("{}.published", env::var("TEST_HOST_READY")?);
+    let (bound, pin): (SocketAddr, Key) = serde_json::from_slice(&fs::read(published)?)?;
     let connect = || async {
-        let stream = TcpStream::connect(&endpoint).await.unwrap();
-        assert_eq!(stream.peer_addr().unwrap(), bound);
-        Pipe::Native(stream)
+        let stream = TcpStream::connect(&endpoint).await?;
+        assert_eq!(stream.peer_addr()?, bound);
+        Ok::<_, io::Error>(Pipe::Native(stream))
     };
-    let mut pipe = connect().await;
-    let (initiator, bytes) = Initiator::start(pin).unwrap();
-    pipe.send(bytes.to_vec()).await.ok().unwrap();
+    let mut pipe = connect().await?;
+    let (initiator, bytes) = Initiator::start(pin)?;
+    pipe.send(bytes.to_vec()).await.map_err(noise_error)?;
     let mut verified = initiator
-        .verify(&pipe.receive().await.ok().unwrap())
-        .unwrap();
-    let status = verified.request(&Request::Status).unwrap();
-    pipe.send(status).await.ok().unwrap();
+        .verify(&pipe.receive().await.map_err(noise_error)?)
+        .map_err(noise_error)?;
+    let status = verified.request(&Request::Status).map_err(noise_error)?;
+    pipe.send(status).await.map_err(noise_error)?;
     let Record::Control(Reply::ResultStart { size }) = verified
-        .response(&pipe.receive().await.ok().unwrap())
-        .unwrap()
+        .response(&pipe.receive().await.map_err(noise_error)?)
+        .map_err(noise_error)?
     else {
-        panic!("expected Status result")
+        return Err("expected Status result".into());
     };
-    let mut result = ResultReader::new(size).unwrap();
+    let mut result = ResultReader::new(size).map_err(noise_error)?;
     let Record::Chunk { sequence, data } = verified
-        .response(&pipe.receive().await.ok().unwrap())
-        .unwrap()
+        .response(&pipe.receive().await.map_err(noise_error)?)
+        .map_err(noise_error)?
     else {
-        panic!("expected Status JSON")
+        return Err("expected Status JSON".into());
     };
-    result.chunk(sequence, &data).unwrap();
+    result.chunk(sequence, &data).map_err(noise_error)?;
     assert!(matches!(
         verified
-            .response(&pipe.receive().await.ok().unwrap())
-            .unwrap(),
+            .response(&pipe.receive().await.map_err(noise_error)?)
+            .map_err(noise_error)?,
         Record::Control(Reply::ResultComplete)
     ));
     assert!(
-        matches!(result.finish().unwrap(), Outcome::Status { service, version: 1, capabilities } if service == "rothcold-agent" && capabilities.is_empty())
+        matches!(result.finish().map_err(noise_error)?, Outcome::Status { service, version: 1, capabilities } if service == "rothcold-agent" && capabilities.is_empty())
     );
     drop(pipe);
 
     let mut wrong = pin;
     wrong[0] ^= 1;
-    let (initiator, bytes) = Initiator::start(wrong).unwrap();
-    let mut pipe = connect().await;
-    pipe.send(bytes.to_vec()).await.ok().unwrap();
+    let (initiator, bytes) = Initiator::start(wrong)?;
+    let mut pipe = connect().await?;
+    pipe.send(bytes.to_vec()).await.map_err(noise_error)?;
     if let Some(mut verified) = pipe
         .receive()
         .await
@@ -134,10 +147,10 @@ async fn hosted_endpoint_client() {
             password: "vector-placeholder".into(),
             name: "Fixture iPhone".into(),
         };
-        pipe.send(verified.request(&request).unwrap())
+        pipe.send(verified.request(&request).map_err(noise_error)?)
             .await
-            .ok()
-            .unwrap();
-        panic!("wrong pin unexpectedly verified");
+            .map_err(noise_error)?;
+        return Err("wrong pin unexpectedly verified".into());
     }
+    Ok(())
 }

@@ -4,23 +4,41 @@ use rothcold_noise_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::{error::Error, io};
 
-#[test]
-fn host_v1_vectors_round_trip() {
-    fn check<T: for<'a> Deserialize<'a> + Serialize>(samples: &Value) {
-        for sample in samples.as_array().unwrap() {
-            let decoded: T = serde_json::from_value(sample.clone()).unwrap();
-            assert_eq!(serde_json::to_value(decoded).unwrap(), *sample);
-        }
-    }
-    let vectors: Value = serde_json::from_str(include_str!("../vectors/host-v1.json")).unwrap();
-    check::<Request>(&vectors["requests"]);
-    check::<Outcome>(&vectors["outcomes"]);
-    check::<Reply>(&vectors["replies"]);
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+fn invalid_record(_: v1::InvalidRecord) -> io::Error {
+    io::Error::other("unexpected invalid v1 record in fixture")
+}
+
+fn samples() -> TestResult<Value> {
+    Ok(serde_json::from_str(include_str!(
+        "../vectors/host-v1.json"
+    ))?)
+}
+
+fn array(value: &Value) -> TestResult<&[Value]> {
+    Ok(value.as_array().ok_or("expected a vector array")?)
 }
 
 #[test]
-fn status_negotiation_preserves_v1() {
+fn host_v1_vectors_round_trip() -> TestResult {
+    fn check<T: for<'a> Deserialize<'a> + Serialize>(samples: &Value) -> TestResult {
+        for sample in array(samples)? {
+            let decoded: T = serde_json::from_value(sample.clone())?;
+            assert_eq!(serde_json::to_value(decoded)?, *sample);
+        }
+        Ok(())
+    }
+    let vectors = samples()?;
+    check::<Request>(&vectors["requests"])?;
+    check::<Outcome>(&vectors["outcomes"])?;
+    check::<Reply>(&vectors["replies"])
+}
+
+#[test]
+fn status_negotiation_preserves_v1() -> TestResult {
     // The previous v1 Status decoder ignored unknown fields.
     #[derive(Deserialize)]
     #[serde(tag = "type", rename_all = "snake_case")]
@@ -34,69 +52,60 @@ fn status_negotiation_preserves_v1() {
         capabilities,
     };
     let base = json!({"type":"status","service":"rothcold-agent","version":1});
-    assert_eq!(serde_json::to_value(outcome(vec![])).unwrap(), base);
-    assert!(matches!(serde_json::from_value::<Outcome>(base).unwrap(),
+    assert_eq!(serde_json::to_value(outcome(vec![]))?, base);
+    assert!(matches!(serde_json::from_value::<Outcome>(base)?,
         Outcome::Status { version: 1, capabilities, .. } if capabilities.is_empty()));
-    let advertised = serde_json::to_value(outcome(vec![Capability::HistoryWindowV1])).unwrap();
-    assert!(
-        matches!(serde_json::from_value::<Legacy>(advertised).unwrap(),
-        Legacy::Status { version: 1, service } if service == "rothcold-agent")
-    );
+    let advertised = serde_json::to_value(outcome(vec![Capability::HistoryWindowV1]))?;
+    assert!(matches!(serde_json::from_value::<Legacy>(advertised)?,
+        Legacy::Status { version: 1, service } if service == "rothcold-agent"));
     let future = json!({"type":"status","service":"rothcold-agent","version":1,
         "capabilities":["future_v2","hosted_account_v1"]});
-    assert!(matches!(serde_json::from_value::<Outcome>(future).unwrap(),
+    assert!(matches!(serde_json::from_value::<Outcome>(future)?,
         Outcome::Status { capabilities, .. }
         if capabilities == [Capability::Unknown, Capability::HostedAccountV1]));
+    Ok(())
 }
 
 #[test]
-fn history_window_round_trips_large_order_and_keeps_legacy_history_shape() {
-    let samples: Value = serde_json::from_str(include_str!("../vectors/host-v1.json")).unwrap();
-    for request in samples["requests"]
-        .as_array()
-        .unwrap()
+fn history_window_round_trips_large_order_and_keeps_legacy_history_shape() -> TestResult {
+    let samples = samples()?;
+    for request in array(&samples["requests"])?
         .iter()
         .filter(|request| request["type"] == "latest_history" && request.get("older").is_none())
-        .chain(samples["accepted_requests"].as_array().unwrap())
+        .chain(array(&samples["accepted_requests"])?)
     {
         assert!(matches!(
-            serde_json::from_value::<Request>(request.clone()).unwrap(),
+            serde_json::from_value::<Request>(request.clone())?,
             Request::LatestHistory { older: None, .. }
         ));
     }
 
-    let results = samples["outcomes"].as_array().unwrap();
-    let Outcome::LatestHistory { page } = serde_json::from_value(
+    let results = array(&samples["outcomes"])?;
+    let result = |name: &str| {
         results
             .iter()
-            .find(|outcome| outcome["type"] == "latest_history")
-            .unwrap()
-            .clone(),
-    )
-    .unwrap() else {
-        panic!("missing current window")
+            .find(|outcome| outcome["type"] == name)
+            .cloned()
+            .ok_or_else(|| format!("missing {name} result vector"))
     };
-    let unknown = &page.items[0];
+    let Outcome::LatestHistory { page } = serde_json::from_value(result("latest_history")?)? else {
+        return Err("missing current window".into());
+    };
+    let unknown = page.items.first().ok_or("missing unknown turn")?;
     assert_eq!(unknown.order_seq.sequence(), 9_007_199_254_740_993);
     assert!(unknown.has_updates);
     assert!(matches!(unknown.turn.state, v1::TurnState::Unknown));
     let Outcome::HistoryChanges {
         items, more: true, ..
-    } = serde_json::from_value(
-        results
-            .iter()
-            .find(|outcome| outcome["type"] == "history_changes")
-            .unwrap()
-            .clone(),
-    )
-    .unwrap()
+    } = serde_json::from_value(result("history_changes")?)?
     else {
-        panic!("missing late final")
+        return Err("missing late final".into());
     };
-    assert_eq!(items[0].turn.id, unknown.turn.id);
-    assert_eq!(items[0].order_seq, unknown.order_seq);
-    assert_eq!(items[0].turn.answer.as_deref(), Some("Late reply"));
-    assert!(matches!(items[0].turn.state, v1::TurnState::Answered));
+    let answered = items.first().ok_or("missing answered turn")?;
+    assert_eq!(answered.turn.id, unknown.turn.id);
+    assert_eq!(answered.order_seq, unknown.order_seq);
+    assert_eq!(answered.turn.answer.as_deref(), Some("Late reply"));
+    assert!(matches!(answered.turn.state, v1::TurnState::Answered));
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -107,11 +116,8 @@ fn history_window_round_trips_large_order_and_keeps_legacy_history_shape() {
         answer: Option<String>,
         attachments: Vec<Value>,
     }
-    let legacy = results
-        .iter()
-        .find(|outcome| outcome["type"] == "history")
-        .unwrap();
-    let legacy: LegacyTurn = serde_json::from_value(legacy["page"]["items"][0].clone()).unwrap();
+    let legacy = result("history")?;
+    let legacy: LegacyTurn = serde_json::from_value(legacy["page"]["items"][0].clone())?;
     assert_eq!(legacy.id, unknown.turn.id);
     assert_eq!(legacy.text, "First");
     assert_eq!(legacy.state, "answered");
@@ -130,25 +136,31 @@ fn history_window_round_trips_large_order_and_keeps_legacy_history_shape() {
     ] {
         assert!(serde_json::from_value::<v1::OrderSeq>(invalid).is_err());
     }
-    let mut window = serde_json::to_value(&page.items[0]).unwrap();
+    let mut window = serde_json::to_value(unknown)?;
     for required in ["order_seq", "has_updates"] {
-        let value = window.as_object_mut().unwrap().remove(required).unwrap();
+        let value = window
+            .as_object_mut()
+            .ok_or("expected a WindowTurn object")?
+            .remove(required)
+            .ok_or("missing required WindowTurn field")?;
         assert!(serde_json::from_value::<v1::WindowTurn>(window.clone()).is_err());
         window[required] = value;
     }
+    Ok(())
 }
 
 #[test]
-fn password_requests_require_verified_matching_pin_without_advancing_nonce_on_rejection() {
-    let identity = v1::generate_keypair().unwrap();
-    let pin: Key = identity.public.as_slice().try_into().unwrap();
-    let (initiator, first) = Initiator::start(pin).unwrap();
-    let mut server = v1::responder(identity.private.as_slice().try_into().unwrap()).unwrap();
-    assert_eq!(server.read_message(&first, &mut []).unwrap(), 0);
+fn password_requests_require_verified_matching_pin_without_advancing_nonce_on_rejection()
+-> TestResult {
+    let identity = v1::generate_keypair()?;
+    let pin: Key = identity.public.as_slice().try_into()?;
+    let (initiator, first) = Initiator::start(pin)?;
+    let mut server = v1::responder(identity.private.as_slice().try_into()?)?;
+    assert_eq!(server.read_message(&first, &mut [])?, 0);
     let mut reply = [0; v1::HANDSHAKE_PACKET];
-    assert_eq!(server.write_message(&[], &mut reply).unwrap(), reply.len());
-    let mut client = initiator.verify(&reply).unwrap();
-    let mut server = server.into_transport_mode().unwrap();
+    assert_eq!(server.write_message(&[], &mut reply)?, reply.len());
+    let mut client = initiator.verify(&reply).map_err(invalid_record)?;
+    let mut server = server.into_transport_mode()?;
 
     let native = |pin| Request::LoginNativePassword {
         pin,
@@ -168,12 +180,15 @@ fn password_requests_require_verified_matching_pin_without_advancing_nonce_on_re
     wrong[0] ^= 1;
     assert!(client.request(&native(wrong)).is_err());
     assert!(client.request(&browser(wrong)).is_err());
+    let request = client.request(&native(pin)).map_err(invalid_record)?;
     assert!(
-        matches!(v1::open::<Request>(&mut server, &client.request(&native(pin)).unwrap()).unwrap(),
+        matches!(v1::open::<Request>(&mut server, &request).map_err(invalid_record)?,
         Record::Control(Request::LoginNativePassword { password, .. }) if password == "vector-placeholder")
     );
+    let request = client.request(&browser(pin)).map_err(invalid_record)?;
     assert!(
-        matches!(v1::open::<Request>(&mut server, &client.request(&browser(pin)).unwrap()).unwrap(),
+        matches!(v1::open::<Request>(&mut server, &request).map_err(invalid_record)?,
         Record::Control(Request::RegisterBrowserPassword { password, .. }) if password == "vector-placeholder")
     );
+    Ok(())
 }

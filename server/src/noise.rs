@@ -81,6 +81,7 @@ fn selfhost_native_address(ip: IpAddr) -> bool {
 }
 
 fn hosted_native_address(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
     !ip.is_unspecified() && !ip.is_multicast() && !matches!(ip, IpAddr::V4(ip) if ip.is_broadcast())
 }
 
