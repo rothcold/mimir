@@ -19,6 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+pub use noise::Config;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
@@ -362,7 +363,7 @@ async fn main() -> std::io::Result<()> {
             "Owner and adapter tokens must differ",
         ));
     }
-    let config = noise::Config::load()?;
+    let config = Config::load()?;
     noise::identity::check_dir(&dir)?;
     let _workspace = noise::identity::workspace_lock(&dir)?;
     let identity = noise::identity::load(&dir).map_err(|error| {
