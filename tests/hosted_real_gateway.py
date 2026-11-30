@@ -49,7 +49,7 @@ class IntegrationFixture:
         self.bad_requests = []
         self.requests = []
         self.turns = []
-        self.break_poll = self.drop_final_receipt = self.revoked = self.redirect = False
+        self.break_poll = self.drop_final_receipt = self.revoked = self.redirect = self.oversized_json = False
         self.title = {'claim': uuid_string(), 'text': fixture_model.TITLE_CASES['opener'][0]}
         self.avatar = uuid_string()
 
@@ -173,6 +173,18 @@ class HostHandler(BaseHTTPRequestHandler):
             payload = self.rfile.read(size)
             body = payload if route == 'avatar' else json.loads(payload)
         status, payload = host.handle(route, is_get, body, self.headers)
+        if status == 200 and route == 'connect' and host.oversized_json:
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            try:
+                for _ in range(17):
+                    self.wfile.write(b'10000\r\n' + b' ' * 65536 + b'\r\n')
+                self.wfile.write(b'0\r\n\r\n')
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The client can close immediately after detecting the overflow.
+            return None
         if status == 0:
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
@@ -367,23 +379,27 @@ with running(model), running(https):
     assert not host.requests, 'Invalid TLS or mode reached the Host'
     host.redirect = True
     # The push-only handshake is not redirected in the fixture; probe normal connect explicitly.
-    redirect_probe = ('import asyncio; from rothcold_agent.integration import HostedTransport, hosted_config; '
-                      'from aiohttp import ClientError\n'
+    connect_probe = ('import asyncio, sys; from rothcold_agent.integration import HostedTransport, hosted_config; '
+                     'from aiohttp import ClientError\n'
                       'async def test():\n'
                       ' t = HostedTransport(hosted_config())\n'
                       ' async with t.client:\n'
                       '  try: await t.connect()\n'
                       '  except ClientError as exc:\n'
-                      '   assert str(exc) == "Unexpected Rothcold integration response status", type(exc).__name__\n'
+                      '   assert str(exc) == sys.argv[1], type(exc).__name__\n'
                       '   return\n'
-                      '  raise AssertionError("Redirect accepted")\n'
+                      '  raise AssertionError("Invalid response accepted")\n'
                       'asyncio.run(test())')
-    subprocess.run([sys.executable, '-B', '-c', redirect_probe],
-                   env=settings | {'PYTHONPATH': settings['PYTHONPATH'] + ':' + str(profile / 'plugins')},
-                   check=True, timeout=15)
+    probe_environment = settings | {'PYTHONPATH': settings['PYTHONPATH'] + ':' + str(profile / 'plugins')}
+    subprocess.run([sys.executable, '-B', '-c', connect_probe, 'Unexpected Rothcold integration response status'],
+                   env=probe_environment, check=True, timeout=15)
     assert [r['status'] for r in host.requests] == [307], [(r['route'], r['status']) for r in host.requests]
     assert not host.bad_requests, host.bad_requests
     host.redirect = False
+    host.oversized_json = True
+    subprocess.run([sys.executable, '-B', '-c', connect_probe, 'Rothcold integration response exceeds size limit'],
+                   env=probe_environment, check=True, timeout=15)
+    host.oversized_json = False
     assert first['state'] == second['state'] == 'queued'
     with (scratch / 'gateway.log').open('w') as log:
         try:

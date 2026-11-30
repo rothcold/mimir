@@ -8,18 +8,18 @@ from functools import partial
 from urllib.parse import quote
 from uuid import uuid4
 
-from aiohttp import (  # pyright: ignore[reportMissingImports]
+from aiohttp import (
     ClientError,
     ClientResponseError,
     ClientSession,
     ClientTimeout,
 )
-from gateway.config import Platform  # pyright: ignore[reportMissingImports]
-from gateway.platforms._shared import (  # pyright: ignore[reportMissingImports]
+from gateway.config import Platform
+from gateway.platforms._shared import (
     get_scoped_secret,
     seed_extra_from_env,
 )
-from gateway.platforms.base import (  # pyright: ignore[reportMissingImports]
+from gateway.platforms.base import (
     BasePlatformAdapter,
     SendResult,
     cache_audio_from_bytes_async,
@@ -27,10 +27,10 @@ from gateway.platforms.base import (  # pyright: ignore[reportMissingImports]
     cache_image_from_bytes_async,
     cache_video_from_bytes_async,
 )
-from gateway.platforms.event import (  # pyright: ignore[reportMissingImports]
+from gateway.platforms.event import (
     MessageEvent,
 )
-from gateway.session_context import (  # pyright: ignore[reportMissingImports]
+from gateway.session_context import (
     _SESSION_TURN_EVENT,
 )
 
@@ -70,10 +70,10 @@ _hosted_delivery: ContextVar[HostedClaim | None] = ContextVar('rothcold_hosted_d
 
 
 def _profile_snapshot():
-    from hermes_cli.profiles import (  # pyright: ignore[reportMissingImports]
+    from hermes_cli.profiles import (
         read_profile_meta,
     )
-    from hermes_constants import (  # pyright: ignore[reportMissingImports]
+    from hermes_constants import (
         get_hermes_home,
         profile_name_for_home,
     )
@@ -512,7 +512,7 @@ class RothcoldAgent(BasePlatformAdapter):
         return result or SendResult(success=False, error='No active turn for approval')
 
     def _live_cards(self):
-        from tools.approval import (  # pyright: ignore[reportMissingImports]
+        from tools.approval import (
             ack_gateway_approval,
         )
         cards = []
@@ -530,7 +530,7 @@ class RothcoldAgent(BasePlatformAdapter):
                                        and self._live_hosted_claim(chat, claim=claim) is claim)
 
     async def _answer_card(self, row):
-        from tools.approval import (  # pyright: ignore[reportMissingImports]
+        from tools.approval import (
             resolve_gateway_approval_card,
         )
         key, choice = row['approval'], row['choice']
