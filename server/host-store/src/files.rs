@@ -17,6 +17,24 @@ pub struct Upload<'a> {
 }
 
 impl Store {
+    /// A bounded temporary write or cancellation for a device upload, not publication.
+    pub fn with_device_upload_step<T>(
+        &mut self,
+        scope: &DeviceScope,
+        step: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        self.with_device(scope, |_| step())
+    }
+
+    /// A bounded temporary write or cancellation for a consumer avatar upload.
+    pub fn with_integration_upload_step<T>(
+        &mut self,
+        integration: &Integration,
+        step: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        self.with_integration(integration, false, |_, _| step())
+    }
+
     /// Finalize staged bytes while device authorization is fenced against revocation.
     /// `publish` must atomically move to the private UUID path, without replacing any blob.
     /// On a failed commit the listener must not serve an unreferenced private blob.
@@ -84,8 +102,7 @@ impl Store {
     ) -> Result<T> {
         self.with_integration(integration, false, |tx, integration| {
             active_claim(tx, integration, turn, claim, false)?;
-            let row = tx.query_opt("SELECT id,filename,mime,kind,size FROM host_attachments WHERE id=$1 AND turn=$2 AND purpose='turn'", &[&id,&turn])?.ok_or(Error::Missing)?;
-            step(attachment(&row))
+            step(claim_attachment(tx, turn, id)?)
         })
     }
     pub fn with_wire_attachment<T>(
@@ -95,12 +112,16 @@ impl Store {
         id: Uuid,
         step: impl FnOnce(Attachment) -> Result<T>,
     ) -> Result<T> {
-        self.with_integration(integration,false,|tx,i| {
-            wire_active_claim(tx,i,turn,false)?;
-            let row = tx.query_opt("SELECT id,filename,mime,kind,size FROM host_attachments WHERE id=$1 AND turn=$2 AND purpose='turn'", &[&id,&turn])?.ok_or(Error::Missing)?;
-            step(attachment(&row))
+        self.with_integration(integration, false, |tx, i| {
+            wire_active_claim(tx, i, turn, false)?;
+            step(claim_attachment(tx, turn, id)?)
         })
     }
+}
+
+fn claim_attachment(tx: &mut Transaction<'_>, turn: Uuid, id: Uuid) -> Result<Attachment> {
+    let row = tx.query_opt("SELECT id,filename,mime,kind,size FROM host_attachments WHERE id=$1 AND turn=$2 AND purpose='turn'", &[&id,&turn])?.ok_or(Error::Missing)?;
+    Ok(attachment(&row))
 }
 
 pub(crate) fn insert(
