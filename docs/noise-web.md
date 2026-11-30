@@ -65,6 +65,14 @@ All workspace calls and all file bytes (including avatars) use typed Noise. File
 
 Settings → Profile changes the display names and portraits used in conversations. A visible thread refreshes both identities over Noise, including changes from another device. The owner uses a rounded rectangle; the agent uses a hexagon, including on commentary updates. The Meridian header mark identifies the app and does not change with either profile.
 
+## Windowed thread history
+
+When the verified `Status` advertises `history_window_v1`, opening a thread asks for `latest_history` once and displays the newest page of up to 20 turns immediately. A previous page is read only when scrolling to the top or choosing **Load earlier messages**, and the first visible turn keeps its viewport offset. **Jump to latest** resumes following the newest reply. History polling merges `history_changes` using immutable decimal insertion positions; an unloaded old final does not appear as a new message at the bottom. A reset discards the stale window and obtains a new latest page. Only actual foreground-visible replies qualify for automatic read receipts.
+
+Each authorized connection caches at most six recent latest pages (2 MiB) keyed by thread; a displayed window keeps at most 160 rows and 4 MiB of encoded projections. Extremely long or large histories slide toward the requested older rows, with an explicit jump back to the latest page. Activity is read only on demand or for the current visible live turn when advertised by a projection, never taken from cache for an approval. It is not needed to show a page. Device expiry, logout, disconnection and switching clear the authorized cache. A successful send draws the owner's row by receipt UUID without rereading the window first. Following a lost receipt, a matching UUID discovered in an authorized page clears the pending draft; there is no offline replay or exhaustive backscan. Reopening an older chat or loading earlier pages can be necessary to verify an old receipt. Backends omitting the capability still use the original v1 ascending History and TurnUpdates.
+
+On Mac, preserve these Web behaviors when running the joint fixture; compare Web and iPhone against the frozen [host-v1 vectors](../server/noise-protocol/vectors/host-v1.json), not against the Web implementation. Verify a cold 48/128-turn thread renders the latest page first, a warm switch revalidates, earlier pages do not shift the visual anchor or mark off-screen replies read, a late final updates its original UUID, and a revoked device shows no cached thread. Treat any local timing as environment-specific. This Web implementation does not validate SwiftUI, Keychain or a physical device.
+
 ## Disposable browser checks
 
 ```sh

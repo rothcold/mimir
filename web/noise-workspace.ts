@@ -10,6 +10,12 @@ import type {
 	WorkspaceDirectory,
 } from "./chat.ts";
 import {
+	HistoryCache,
+	type HistoryDelta,
+	type HistoryPage,
+	retainLiveActivity,
+} from "./history-window.ts";
+import {
 	type BrowserDevice,
 	loadDevice,
 	removeDevice,
@@ -270,6 +276,7 @@ const mimeByKind = {
 
 export class WorkspaceClient {
 	readonly key: string;
+	readonly historyCache = new HistoryCache();
 	readonly #pin: number[];
 	readonly #lifetime = new AbortController();
 	#link?: NoiseLink;
@@ -309,6 +316,7 @@ export class WorkspaceClient {
 		this.#lifetime.abort(lost());
 		this.#device = undefined;
 		this.#capabilities.clear();
+		this.historyCache.clear();
 		this.#link?.close();
 	}
 	#lost() {
@@ -568,6 +576,58 @@ export class WorkspaceClient {
 			chats: chats.map((item) => ({ ...item, archived: flag(item.archived) })),
 		};
 	}
+	async latestHistory(chat: string, signal: AbortSignal, older?: string) {
+		return this.#run(async (link) => {
+			const request = { type: "latest_history", chat, older };
+			const result = (await link.outcome(request, "latest_history")) as {
+				type: "latest_history";
+				page: HistoryPage;
+			};
+			return result.page;
+		}, signal);
+	}
+	async historyChanges(chat: string, since: string, signal: AbortSignal) {
+		return this.#run(async (link) => {
+			const request = { type: "history_changes", chat, since };
+			return (await link.outcome(
+				request,
+				"history_changes",
+				"history_reset",
+			)) as HistoryDelta | { type: "history_reset" };
+		}, signal);
+	}
+	async historyActivity(chat: string, turn: string, signal: AbortSignal) {
+		let updates: TurnUpdate[] = [];
+		let after: string | null = null;
+		do {
+			const { page }: { page: Page<TurnUpdate> } = await this.call(
+				"turn_updates",
+				{ chat, turn, after },
+				signal,
+			);
+			if (page.next !== null && page.next === after)
+				throw new Error("Noise activity did not advance its cursor.");
+			updates = retainLiveActivity([...updates, ...page.items]);
+			after = page.next;
+		} while (after !== null);
+		return updates;
+	}
+	recordTurnReceipt(
+		chat: string,
+		draft: Draft,
+		attachments: Attachment[],
+		fresh: boolean,
+	) {
+		if (!this.supports("history_window_v1") || !this.authorized) return;
+		this.historyCache.recordReceipt(chat, {
+			id: draft.id,
+			text: draft.text,
+			attachments,
+			state: "queued",
+			answer: null,
+			fresh,
+		});
+	}
 	async history(chat: string, signal?: AbortSignal): Promise<Turn[]> {
 		const turns = await pages(
 			async (after) =>
@@ -634,7 +694,7 @@ export class WorkspaceClient {
 			(await this.call("update_profile", { [role]: patch })).profile,
 		);
 	}
-	async send(chat: string, draft: Draft) {
+	async send(chat: string, draft: Draft, attachments: Attachment[]) {
 		const words = draft.text.trim().toLowerCase().split(/\s+/);
 		if (isApprovalDraft(words[0])) {
 			const choice = approvalChoice(words.join(" "));
@@ -644,7 +704,12 @@ export class WorkspaceClient {
 				);
 			return this.call("decide_approval", { chat, id: draft.approval, choice });
 		}
-		return this.call("send_turn", { chat, message: message(draft) });
+		const receipt = await this.call("send_turn", {
+			chat,
+			message: message(draft),
+		});
+		if (receipt.id !== draft.id) throw new Error("Invalid Noise send receipt.");
+		this.recordTurnReceipt(chat, draft, attachments, receipt.fresh);
 	}
 	upload(file: File, purpose: "turn" | "avatar", signal?: AbortSignal) {
 		if (file.size > (purpose === "avatar" ? 5 : 25) * MiB)

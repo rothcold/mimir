@@ -53,6 +53,7 @@ import {
 	SentAttachments,
 	type SetAttachmentDrafts,
 } from "./turn-media.tsx";
+import { useHistoryWindow, type WindowTurn } from "./use-history-window.ts";
 import {
 	ArchivePane,
 	activeDirectory,
@@ -577,6 +578,7 @@ type ConversationProps = {
 type ThreadAlerts = ReturnType<typeof useBrowserAlerts>;
 
 function useConversationHistory(
+	enabled: boolean,
 	chat: string,
 	server: WorkspaceClient,
 	report: Report,
@@ -586,6 +588,7 @@ function useConversationHistory(
 	const [revision, reload] = useState(0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each successful POST invalidates the current history revision
 	useEffect(() => {
+		if (!enabled) return;
 		const controller = new AbortController();
 		let timer: number | undefined;
 		let reading = false;
@@ -622,7 +625,7 @@ function useConversationHistory(
 			clearTimeout(timer);
 			document.removeEventListener("visibilitychange", onVisibility);
 		};
-	}, [chat, server, report, revision, newest]);
+	}, [enabled, chat, server, report, revision, newest]);
 	return { turns, invalidate: () => reload((n) => n + 1) };
 }
 
@@ -689,6 +692,7 @@ function ReplyComposer({
 	server,
 	drafts,
 	turns,
+	verifiedHistory,
 	attachmentDrafts,
 	setAttachmentDrafts,
 	report,
@@ -702,7 +706,8 @@ function ReplyComposer({
 	| "setAttachmentDrafts"
 	| "report"
 > & {
-	turns: Turn[] | null;
+	turns: WindowTurn[] | null;
+	verifiedHistory: boolean;
 	sent: () => void;
 }) {
 	const editor = useRef<ComposerEditorHandle>(null);
@@ -714,6 +719,20 @@ function ReplyComposer({
 		server,
 		report,
 	);
+	const localDraft = drafts.get(chat.id);
+	const foundPrevious =
+		verifiedHistory &&
+		!!localDraft &&
+		turns?.some(
+			(turn) => turn.receipt === undefined && turn.id === localDraft.id,
+		);
+	useEffect(() => {
+		if (!foundPrevious || drafts.get(chat.id) !== localDraft) return;
+		drafts.delete(chat.id);
+		setAttachmentDrafts((all) => ({ ...all, [chat.id]: [] }));
+		editor.current?.clear();
+		report("Your previous send was saved. It was not sent again.");
+	}, [chat.id, drafts, foundPrevious, localDraft, report, setAttachmentDrafts]);
 	const blocked = !turns || busy;
 	return (
 		<form
@@ -729,7 +748,11 @@ function ReplyComposer({
 					draft,
 					literalDraft(drafts.get(chat.id)),
 				);
-				await server.send(chat.id, draft);
+				await server.send(
+					chat.id,
+					draft,
+					files.entries.flatMap(({ item }) => (item ? [item] : [])),
+				);
 				// A reopened composer may still hold this draft. Leave the entire request
 				// intact so its explicit retry keeps the same ID and attachments.
 				if (!form.isConnected || drafts.get(chat.id) !== draft) return;
@@ -797,8 +820,10 @@ function PendingTurn({
 	stopWaiting,
 	report,
 	next,
+	verified,
 }: Pick<TurnActions, "stopWaiting"> & {
-	turn: Turn;
+	turn: WindowTurn;
+	verified: boolean;
 	report: Report;
 	next?: string;
 }) {
@@ -807,10 +832,14 @@ function PendingTurn({
 		<>
 			<p className="status-line" data-state={turn.state}>
 				<small className="turn-status">
-					{working ? "Accepted by Hermes. Working…" : statuses[turn.state]}
+					{turn.receipt === false
+						? "Saved. Checking current status…"
+						: working
+							? "Accepted by Hermes. Working…"
+							: statuses[turn.state]}
 				</small>
 			</p>
-			{turn.state === "unknown" && (
+			{turn.state === "unknown" && verified && (
 				<Recovery
 					next={next}
 					report={report}
@@ -826,13 +855,15 @@ function TurnActivity({
 	profile,
 	mediaClient,
 	decide,
+	browse,
 }: {
 	turn: Turn;
 	profile: Profile | undefined;
 	mediaClient: WorkspaceClient;
 	decide: TurnActions["decide"];
+	browse?: { open: boolean; toggle: () => void };
 }) {
-	if (!turn.updates.length) return null;
+	if (!turn.updates.length && !browse) return null;
 	const agentName = profile?.agent.name || fallbackName.agent;
 	const activity = (
 		<ActivityList
@@ -843,6 +874,25 @@ function TurnActivity({
 			decide={turn.answer === null ? decide : undefined}
 		/>
 	);
+	if (browse)
+		return (
+			<div className="activity-details">
+				<button
+					type="button"
+					className="quiet"
+					aria-expanded={browse.open}
+					onClick={browse.toggle}
+				>
+					Activity
+				</button>
+				{browse.open &&
+					(turn.updates.length ? (
+						activity
+					) : (
+						<p className="hint">Checking turn activity…</p>
+					))}
+			</div>
+		);
 	if (turn.answer === null) return activity;
 	const label = turn.updates.length === 1 ? "update" : "updates";
 	return (
@@ -863,7 +913,7 @@ function OwnerTurn({
 	report,
 }: {
 	turn: Turn;
-	sequence: string;
+	sequence?: string;
 	profile?: Profile;
 	mediaClient: WorkspaceClient;
 	report: Report;
@@ -880,7 +930,9 @@ function OwnerTurn({
 				<span className="speaker-name">
 					{profile?.owner.name || fallbackName.owner}
 				</span>
-				<span className="turn-index">Message / {sequence}</span>
+				<span className="turn-index">
+					Message{sequence && ` / ${sequence}`}
+				</span>
 			</p>
 			{turn.text && <p className="message">{turn.text}</p>}
 			{turn.attachments && (
@@ -912,12 +964,16 @@ function TurnArticle({
 	workspace,
 	actions,
 	next,
+	verified,
+	browse,
 }: {
-	turn: Turn;
-	sequence: string;
+	turn: WindowTurn;
+	sequence?: string;
 	workspace: TurnTimelineProps;
 	actions: TurnActions;
 	next?: string;
+	verified: boolean;
+	browse?: { open: boolean; toggle: () => void };
 }) {
 	const {
 		chat,
@@ -932,7 +988,7 @@ function TurnArticle({
 	const answered = turn.answer !== null;
 	const delivered = answered && !turn.text && !turn.attachments?.length;
 	return (
-		<article className="turn">
+		<article className="turn" data-turn={turn.id}>
 			<OwnerTurn
 				turn={turn}
 				sequence={sequence}
@@ -951,7 +1007,8 @@ function TurnArticle({
 						{profile?.agent.name || fallbackName.agent}
 					</span>
 					<span className="turn-index">
-						{delivered ? "Delivery" : "Reply"} / {sequence}
+						{delivered ? "Delivery" : "Reply"}
+						{sequence && ` / ${sequence}`}
 					</span>
 					{answered && turn.state === "released" && (
 						<span className="push-tag">
@@ -965,6 +1022,7 @@ function TurnArticle({
 					profile={profile}
 					mediaClient={mediaClient}
 					decide={actions.decide}
+					browse={browse}
 				/>
 				{turn.answer === null ? (
 					<PendingTurn
@@ -972,6 +1030,7 @@ function TurnArticle({
 						stopWaiting={actions.stopWaiting}
 						report={report}
 						next={next}
+						verified={verified}
 					/>
 				) : (
 					<ReplyBody
@@ -992,48 +1051,160 @@ function TurnArticle({
 	);
 }
 
+type WindowHistory = ReturnType<typeof useHistoryWindow>;
+type TurnAnchor = { id: string; offset: number };
+function anchorTurn(timeline: HTMLDivElement): TurnAnchor | undefined {
+	const top = timeline.getBoundingClientRect().top;
+	for (const row of timeline.querySelectorAll<HTMLElement>("[data-turn]")) {
+		const bounds = row.getBoundingClientRect();
+		if (bounds.bottom > top && row.dataset.turn)
+			return { id: row.dataset.turn, offset: bounds.top - top };
+	}
+}
+
 function TurnTimeline({
 	turns,
 	follow,
 	workspace,
 	actions,
+	history,
 }: {
-	turns: Turn[] | null;
+	turns: WindowTurn[] | null;
 	follow: RefObject<boolean>;
 	workspace: TurnTimelineProps;
 	actions: TurnActions;
+	history?: WindowHistory;
 }) {
 	const timeline = useRef<HTMLDivElement>(null);
+	const before = useRef<TurnAnchor>(undefined);
+	const previousTop = useRef(0);
+	const [following, setFollowing] = useState(true);
+	const setVisible = history?.setVisible;
+	const turnIds = history && turns?.map(({ id }) => id).join(" ");
+	// Reobserve newly mounted rows, not versions of the same turn.
+	useEffect(() => {
+		const root = timeline.current;
+		if (!root || !setVisible) return;
+		const visible = new Set<string>();
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					const id = (entry.target as HTMLElement).dataset.turn;
+					if (id && entry.isIntersecting) visible.add(id);
+					else if (id) visible.delete(id);
+				}
+				setVisible([...visible].sort());
+			},
+			{ root },
+		);
+		for (const row of root.querySelectorAll("[data-turn]"))
+			observer.observe(row);
+		if (!turnIds) setVisible([]);
+		return () => observer.disconnect();
+	}, [turnIds, setVisible]);
 	useLayoutEffect(() => {
 		const el = timeline.current;
-		if (el && turns && follow.current) el.scrollTop = el.scrollHeight;
-	}, [turns, follow]);
+		if (!el) return;
+		if (!turns) {
+			follow.current = true;
+			setFollowing(true);
+		}
+		const anchor = before.current;
+		before.current = undefined;
+		if (anchor) {
+			const row = Array.from(
+				el.querySelectorAll<HTMLElement>("[data-turn]"),
+			).find((node) => node.dataset.turn === anchor.id);
+			if (row)
+				el.scrollTop +=
+					row.getBoundingClientRect().top -
+					el.getBoundingClientRect().top -
+					anchor.offset;
+		} else if (turns && follow.current) {
+			if (!following) setFollowing(true);
+			el.scrollTop = el.scrollHeight;
+		}
+		previousTop.current = el.scrollTop;
+	}, [turns, following, follow]);
+	function loadOlder() {
+		history?.loadOlder(() => {
+			if (timeline.current) before.current = anchorTurn(timeline.current);
+			follow.current = false;
+			setFollowing(false);
+		});
+	}
+	function showLatest() {
+		follow.current = true;
+		setFollowing(true);
+		if (timeline.current && history?.atLatest)
+			timeline.current.scrollTop = timeline.current.scrollHeight;
+		history?.showLatest();
+	}
 	const queued = turns?.find((row) => row.state === "queued")?.text;
 	return (
-		<div
-			id="turns"
-			ref={timeline}
-			onScroll={(event) => {
-				const el = event.currentTarget;
-				follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-			}}
-		>
-			{turns?.length === 0 && (
-				<p className="empty">
-					This thread is ready. Send a message when you want Hermes to begin.
-				</p>
+		<>
+			<div
+				id="turns"
+				ref={timeline}
+				onScroll={(event) => {
+					const el = event.currentTarget;
+					follow.current =
+						el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+					if (history) setFollowing(follow.current);
+					const nearTop =
+						el.scrollTop <= 24 && el.scrollTop < previousTop.current;
+					previousTop.current = el.scrollTop;
+					if (nearTop && history?.hasOlder) loadOlder();
+				}}
+			>
+				{history?.hasOlder && (
+					<button
+						className="quiet history-older"
+						type="button"
+						onClick={loadOlder}
+						disabled={history.loadingOlder}
+					>
+						{history.loadingOlder
+							? "Loading earlier messages…"
+							: "Load earlier messages"}
+					</button>
+				)}
+				{turns?.length === 0 && (
+					<p className="empty">
+						This thread is ready. Send a message when you want Hermes to begin.
+					</p>
+				)}
+				{turns?.map((turn, index) => (
+					<TurnArticle
+						key={turn.id}
+						turn={turn}
+						sequence={history ? undefined : String(index + 1).padStart(2, "0")}
+						workspace={workspace}
+						actions={actions}
+						next={queued}
+						verified={history?.verified ?? true}
+						browse={
+							history &&
+							turn.has_updates &&
+							(turn.answer !== null ||
+								(turn.state !== "accepted" && turn.state !== "reserved"))
+								? {
+										open: history.openedActivity === turn.id,
+										toggle: () => history.toggleActivity(turn.id),
+									}
+								: undefined
+						}
+					/>
+				))}
+			</div>
+			{history && (!following || !history.atLatest) && (
+				<div className="history-latest">
+					<button className="quiet" type="button" onClick={showLatest}>
+						Jump to latest
+					</button>
+				</div>
 			)}
-			{turns?.map((turn, index) => (
-				<TurnArticle
-					key={turn.id}
-					turn={turn}
-					sequence={String(index + 1).padStart(2, "0")}
-					workspace={workspace}
-					actions={actions}
-					next={queued}
-				/>
-			))}
-		</div>
+		</>
 	);
 }
 
@@ -1077,12 +1248,17 @@ function Conversation(props: ConversationProps) {
 	} = props;
 	const archiveReason = archivedThreadReason(chat, channel);
 	const [controlsOpen, setControlsOpen] = useState(false);
-	const { turns, invalidate } = useConversationHistory(
+	const windowed = server.supports("history_window_v1");
+	const newest = events[0]?.request;
+	const window = useHistoryWindow(windowed, chat.id, server, report, newest);
+	const legacy = useConversationHistory(
+		!windowed,
 		chat.id,
 		server,
 		report,
-		events[0]?.request,
+		newest,
 	);
+	const { turns, invalidate } = windowed ? window : legacy;
 	const follow = useRef(true);
 	return (
 		<section className="conversation" aria-labelledby="thread-heading">
@@ -1105,6 +1281,7 @@ function Conversation(props: ConversationProps) {
 			<TurnTimeline
 				turns={turns}
 				follow={follow}
+				history={windowed ? window : undefined}
 				workspace={{ ...props, obscured: props.obscured || controlsOpen }}
 				actions={threadActions(chat.id, server, report, invalidate)}
 			/>
@@ -1116,9 +1293,11 @@ function Conversation(props: ConversationProps) {
 				<ReplyComposer
 					{...props}
 					turns={turns}
+					verifiedHistory={windowed && window.verified}
 					sent={() => {
 						follow.current = true;
-						invalidate();
+						if (windowed) window.sent();
+						else invalidate();
 					}}
 				/>
 			)}
@@ -1788,6 +1967,12 @@ function NewThreadComposer({
 				});
 				if (!workspace.current?.isConnected) return;
 				recordThread(thread);
+				server.recordTurnReceipt(
+					thread.id,
+					draft,
+					firstFiles.entries.flatMap(({ item }) => (item ? [item] : [])),
+					thread.fresh,
+				);
 				if (drafts.get(key) !== draft) return;
 				drafts.delete(key);
 				firstFiles.clear();
