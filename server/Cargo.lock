@@ -988,6 +988,7 @@ dependencies = [
  "libc",
  "pulldown-cmark",
  "ring",
+ "rothcold-host-store",
  "rothcold-noise-protocol",
  "rusqlite",
  "rustix",
