@@ -1,4 +1,7 @@
-use crate::{DeviceScope, Error, Integration, Result, Store, delivery::active_claim};
+use crate::{
+    DeviceScope, Error, Integration, Result, Store,
+    delivery::{active_claim, wire_active_claim},
+};
 use postgres::{Row, Transaction};
 use rothcold_noise_protocol::Attachment;
 use uuid::Uuid;
@@ -37,6 +40,26 @@ impl Store {
         })
     }
 
+    /// Finish a consumer avatar upload only if its original grant and connection still hold.
+    pub fn stage_backend_avatar(
+        &mut self,
+        integration: &Integration,
+        upload: Upload<'_>,
+        publish: impl FnOnce() -> Result<()>,
+    ) -> Result<Attachment> {
+        self.with_integration(integration, false, |tx, i| {
+            let value = insert(
+                tx,
+                None,
+                Some((i.generation, i.epoch)),
+                "backend_avatar",
+                upload,
+            )?;
+            publish()?;
+            Ok(value)
+        })
+    }
+
     /// Call on each authenticated transfer step, not merely at stream establishment.
     pub fn with_device_attachment<T>(
         &mut self,
@@ -45,7 +68,7 @@ impl Store {
         step: impl FnOnce(Attachment) -> Result<T>,
     ) -> Result<T> {
         self.with_device(scope, |tx| {
-            let row = tx.query_opt("SELECT id,filename,mime,kind,size FROM host_attachments WHERE id=$1 AND (device=$2 OR turn IS NOT NULL)", &[&id,&scope.id])?.ok_or(Error::Missing)?;
+            let row = tx.query_opt("SELECT id,filename,mime,kind,size FROM host_attachments WHERE id=$1 AND (device=$2 OR turn IS NOT NULL OR EXISTS(SELECT 1 FROM host_identities i WHERE i.avatar=$1) OR EXISTS(SELECT 1 FROM host_backend_profiles b WHERE b.avatar=$1))", &[&id,&scope.id])?.ok_or(Error::Missing)?;
             step(attachment(&row))
         })
     }
@@ -65,12 +88,25 @@ impl Store {
             step(attachment(&row))
         })
     }
+    pub fn with_wire_attachment<T>(
+        &mut self,
+        integration: &Integration,
+        turn: Uuid,
+        id: Uuid,
+        step: impl FnOnce(Attachment) -> Result<T>,
+    ) -> Result<T> {
+        self.with_integration(integration,false,|tx,i| {
+            wire_active_claim(tx,i,turn,false)?;
+            let row = tx.query_opt("SELECT id,filename,mime,kind,size FROM host_attachments WHERE id=$1 AND turn=$2 AND purpose='turn'", &[&id,&turn])?.ok_or(Error::Missing)?;
+            step(attachment(&row))
+        })
+    }
 }
 
 pub(crate) fn insert(
     tx: &mut Transaction<'_>,
     device: Option<Uuid>,
-    generation: Option<i64>,
+    lease: Option<(i64, i64)>,
     purpose: &str,
     upload: Upload<'_>,
 ) -> Result<Attachment> {
@@ -111,7 +147,7 @@ pub(crate) fn insert(
     {
         return Err(Error::Invalid("Invalid attachment metadata"));
     }
-    let row = tx.query_opt("INSERT INTO host_attachments(id,device,generation,purpose,filename,mime,kind,size) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id,filename,mime,kind,size", &[&upload.id,&device,&generation,&purpose,&upload.filename,&upload.mime,&upload.kind,&(upload.size as i64)])?.ok_or(Error::Conflict("Attachment identifier already exists"))?;
+    let row = tx.query_opt("INSERT INTO host_attachments(id,device,generation,upload_epoch,purpose,filename,mime,kind,size) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id,filename,mime,kind,size", &[&upload.id,&device,&lease.map(|v| v.0),&lease.map(|v| v.1),&purpose,&upload.filename,&upload.mime,&upload.kind,&(upload.size as i64)])?.ok_or(Error::Conflict("Attachment identifier already exists"))?;
     Ok(attachment(&row))
 }
 
@@ -132,7 +168,7 @@ pub(crate) fn link(
 pub(crate) fn attachments(tx: &mut Transaction<'_>, turn: Uuid) -> Result<Vec<Attachment>> {
     Ok(tx.query("SELECT id,filename,mime,kind,size FROM host_attachments WHERE turn=$1 ORDER BY position", &[&turn])?.iter().map(attachment).collect())
 }
-fn attachment(row: &Row) -> Attachment {
+pub(crate) fn attachment(row: &Row) -> Attachment {
     Attachment {
         id: row.get::<_, Uuid>("id").to_string(),
         filename: row.get("filename"),

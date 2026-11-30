@@ -1,3 +1,4 @@
+use crate::integration::{grant, touch, verifier};
 use crate::{
     DeviceScope, DirectoryCommand, DirectoryResult, Error, Integration, Result, Store,
     auth::{constant_eq, now},
@@ -22,6 +23,8 @@ pub enum Enqueue<'a> {
 }
 pub struct Receipt {
     pub chat: Uuid,
+    pub title: String,
+    pub channel: String,
     pub id: Uuid,
     pub fresh: bool,
 }
@@ -32,6 +35,7 @@ pub struct Claim {
     pub title: String,
     pub text: String,
     pub attachments: Vec<Attachment>,
+    pub workspace_capability: String,
 }
 pub struct TitleJob {
     pub id: Uuid,
@@ -78,11 +82,11 @@ impl Store {
                 if !same_target || row.get::<_, &str>("text") != text || staged.len() != files.len() || !staged.iter().zip(files).all(|(a,b)| a.id == b.to_string()) {
                     return Err(Error::Conflict("Request already exists with different input"));
                 }
-                return Ok(Receipt { chat, id, fresh: false });
+                return receipt(tx, chat, id, false);
             }
             let (chat, origin, channel) = match target {
                 Enqueue::Start { channel } => {
-                    let chat = new_id()?;
+                    let chat = id;
                     let filename = if text.trim().is_empty() {
                         tx.query_opt("SELECT filename FROM host_attachments WHERE id=$1 AND device=$2 AND purpose='turn' AND turn IS NULL", &[&files[0],&scope.id])?.ok_or(Error::Conflict("Attachment is not staged for this device"))?.get::<_, String>(0)
                     } else { String::new() };
@@ -97,7 +101,7 @@ impl Store {
             };
             tx.execute("INSERT INTO host_turns(id,chat,text,state,origin,origin_channel) VALUES($1,$2,$3,'queued',$4,$5)", &[&id,&chat,&text,&origin,&channel])?;
             link(tx, scope.id, id, files)?;
-            Ok(Receipt { chat,id,fresh:true })
+            receipt(tx, chat, id, true)
         })
     }
 
@@ -114,9 +118,11 @@ impl Store {
         self.with_integration(integration,false,|tx,i| {
             let Some(row) = tx.query_opt("SELECT t.id,t.chat,t.text,c.title FROM host_turns t JOIN host_threads c ON c.id=t.chat WHERE t.state='queued' AND NOT EXISTS(SELECT 1 FROM host_turns p WHERE p.chat=t.chat AND ((p.seq<t.seq AND p.state='queued') OR p.state IN ('reserved','accepted','unknown'))) ORDER BY t.seq LIMIT 1", &[])? else { return Ok(None); };
             let id = row.get(0);
+            let chat = row.get(1);
             let claim_id = new_id()?;
-            tx.execute("UPDATE host_turns SET state='reserved',claim_id=$1,claim_generation=$2,claim_epoch=$3,revision=nextval('host_revision') WHERE id=$4", &[&claim_id,&i.generation,&i.epoch,&id])?;
-            Ok(Some(Claim { id, claim_id, chat: row.get(1), text: row.get(2), title: row.get(3), attachments: attachments(tx,id)? }))
+            tx.execute("UPDATE host_turns SET state='reserved',claim_id=$1,claim_generation=$2,claim_epoch=$3,claim_handle=$4,revision=nextval('host_revision') WHERE id=$5", &[&claim_id,&i.generation,&i.epoch,&&i.connection[..],&id])?;
+            let workspace_capability = URL_SAFE_NO_PAD.encode(owner_capability(i, chat, id, claim_id)?.as_ref());
+            Ok(Some(Claim { id, claim_id, chat, text: row.get(2), title: row.get(3), attachments: attachments(tx,id)?, workspace_capability }))
         })
     }
 
@@ -128,14 +134,28 @@ impl Store {
         claim: Uuid,
         accepted: bool,
     ) -> Result<()> {
-        self.with_integration(integration,false,|tx,i| {
-            if tx.execute("UPDATE host_turns SET state=$1,revision=nextval('host_revision') WHERE chat=$2 AND id=$3 AND claim_id=$4 AND claim_generation=$5 AND claim_epoch=$6 AND state='reserved'", &[&if accepted {"accepted"} else {"unknown"},&chat,&turn,&claim,&i.generation,&i.epoch])? != 1 {
-                return Err(Error::Conflict("Claim is no longer awaiting admission"));
+        self.with_integration(integration, false, |tx, i| {
+            if active_claim(tx, i, turn, claim, false)?.get::<_, Uuid>("chat") != chat {
+                return Err(Error::Unauthorized);
             }
-            Ok(())
+            admit_turn(tx, turn, accepted)
         })
     }
 
+    pub fn admit_wire(
+        &mut self,
+        integration: &Integration,
+        turn: Uuid,
+        accepted: bool,
+    ) -> Result<()> {
+        self.with_integration(integration, false, |tx, i| {
+            wire_active_claim(tx, i, turn, false)?;
+            admit_turn(tx, turn, accepted)
+        })
+    }
+
+    // Keep the connector correlation tuple explicit on every request.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_update(
         &mut self,
         integration: &Integration,
@@ -146,41 +166,32 @@ impl Store {
         kind: UpdateKind,
         text: &str,
     ) -> Result<()> {
-        valid_delivery(text)?;
-        if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
-            return Err(Error::Invalid("Invalid update identifier"));
-        }
-        let kind = match kind {
-            UpdateKind::Progress => "progress",
-            UpdateKind::Commentary => "commentary",
-        };
         self.with_integration(integration, false, |tx, i| {
-            let row = active_claim(tx, i, turn, claim, true)?;
-            if row.get::<_, Uuid>(0) != chat {
+            if active_claim(tx, i, turn, claim, false)?.get::<_, Uuid>("chat") != chat {
                 return Err(Error::Unauthorized);
             }
-            if let Some(row) = tx.query_opt(
-                "SELECT kind,text FROM host_updates WHERE turn=$1 AND id=$2",
-                &[&turn, &id],
-            )? {
-                if row.get::<_, &str>(0) == kind && row.get::<_, &str>(1) == text {
-                    return Ok(());
-                }
-                return Err(Error::Conflict("Update identifier has different input"));
-            }
-            tx.execute(
-                "INSERT INTO host_updates(turn,id,kind,text) VALUES($1,$2,$3,$4)",
-                &[&turn, &id, &kind, &text],
-            )?;
-            tx.execute(
-                "UPDATE host_turns SET revision=nextval('host_revision') WHERE id=$1",
-                &[&turn],
-            )?;
-            Ok(())
+            add_update(tx, turn, id, kind, text)
         })
     }
 
-    /// A new consumer of the same authorized grant can settle a precise old claim, never replay it.
+    pub fn update_wire(
+        &mut self,
+        integration: &Integration,
+        chat: Uuid,
+        turn: Uuid,
+        id: &str,
+        kind: UpdateKind,
+        text: &str,
+    ) -> Result<()> {
+        self.with_integration(integration, false, |tx, i| {
+            if wire_active_claim(tx, i, turn, false)?.get::<_, Uuid>("chat") != chat {
+                return Err(Error::Unauthorized);
+            }
+            add_update(tx, turn, id, kind, text)
+        })
+    }
+
+    /// Current-consumer final with an explicit internal claim correlation.
     pub fn final_reply(
         &mut self,
         integration: &Integration,
@@ -190,16 +201,37 @@ impl Store {
         text: &str,
     ) -> Result<bool> {
         valid_delivery(text)?;
-        self.with_integration(integration,false,|tx,i| {
-            let row = tx.query_opt("SELECT state,answer FROM host_turns WHERE chat=$1 AND id=$2 AND claim_id=$3 AND claim_generation=$4", &[&chat,&turn,&claim,&i.generation])?.ok_or(Error::Unauthorized)?;
-            match row.get::<_, &str>(0) {
-                "answered" if row.get::<_, Option<&str>>(1) == Some(text) => return Ok(false),
-                "accepted" | "unknown" | "released" => (),
-                _ => return Err(Error::Conflict("Claim cannot accept this final")),
-            }
-            tx.execute("UPDATE host_turns SET state='answered',answer=$1,revision=nextval('host_revision') WHERE id=$2", &[&text,&turn])?;
-            notify(tx,turn,text)?;
-            Ok(true)
+        self.with_integration(integration, false, |tx, i| {
+            commit_final(
+                tx,
+                chat,
+                turn,
+                Some(claim),
+                i.generation,
+                &i.connection,
+                text,
+            )
+        })
+    }
+
+    /// Only the handle that reserved this turn may settle it, even after a consumer reconnect.
+    /// The token must still be the same active grant. Superseded handles get no other authority.
+    pub fn final_claim(
+        &mut self,
+        token: &str,
+        original_connection: &str,
+        chat: Uuid,
+        turn: Uuid,
+        text: &str,
+    ) -> Result<bool> {
+        valid_delivery(text)?;
+        let token = verifier(b"integration-token", token)?;
+        let handle = verifier(b"integration-connection", original_connection)?;
+        self.transaction(|tx| {
+            let (generation, _, current) = grant(tx, &token)?;
+            let fresh = commit_final(tx, chat, turn, None, generation, &handle, text)?;
+            touch(tx, current.is_some_and(|v| constant_eq(&v, &handle)))?;
+            Ok(fresh)
         })
     }
 
@@ -267,28 +299,53 @@ impl Store {
         capability: &str,
         command: DirectoryCommand<'_>,
     ) -> Result<DirectoryResult> {
-        if capability.len() != 43
-            || matches!(
-                command,
-                DirectoryCommand::List {
-                    include_archived: true,
-                    ..
-                } | DirectoryCommand::MoveThread { .. }
-            )
-        {
-            return Err(Error::Unauthorized);
-        }
-        let raw = URL_SAFE_NO_PAD
-            .decode(capability)
-            .map_err(|_| Error::Unauthorized)?;
         self.with_integration(integration, false, |tx, i| {
             let row = active_claim(tx, i, turn, claim, true)?;
-            if row.get::<_, Uuid>(0) != chat
-                || !constant_eq(owner_capability(i, chat, turn, claim)?.as_ref(), &raw)
-            {
+            checked_directory(tx, i, chat, turn, &row, capability, command)
+        })
+    }
+
+    pub fn owner_directory_wire(
+        &mut self,
+        integration: &Integration,
+        chat: Uuid,
+        turn: Uuid,
+        capability: &str,
+        command: DirectoryCommand<'_>,
+    ) -> Result<DirectoryResult> {
+        self.with_integration(integration, false, |tx, i| {
+            let row = wire_active_claim(tx, i, turn, true)?;
+            checked_directory(tx, i, chat, turn, &row, capability, command)
+        })
+    }
+
+    /// The callback may update only the handler's transient approval mailbox; do not persist decisions.
+    pub fn with_device_live_claim<T>(
+        &mut self,
+        scope: &DeviceScope,
+        chat: Uuid,
+        turn: Uuid,
+        f: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        self.with_device(scope,|tx| {
+            if tx.query_opt("SELECT 1 FROM host_turns t JOIN host_integration i ON i.singleton AND i.connection=t.claim_handle AND i.generation=t.claim_generation AND i.epoch=t.claim_epoch WHERE t.id=$1 AND t.chat=$2 AND t.state='accepted'", &[&turn,&chat])?.is_none() { return Err(Error::Unauthorized); }
+            f()
+        })
+    }
+
+    /// Fence each advertised or delivered approval against its exact accepted live turn.
+    pub fn with_integration_live_claim<T>(
+        &mut self,
+        integration: &Integration,
+        chat: Uuid,
+        turn: Uuid,
+        f: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        self.with_integration(integration, false, |tx, i| {
+            if wire_active_claim(tx, i, turn, true)?.get::<_, Uuid>("chat") != chat {
                 return Err(Error::Unauthorized);
             }
-            directory(tx, command)
+            f()
         })
     }
 
@@ -329,7 +386,116 @@ pub(crate) fn active_claim(
     claim: Uuid,
     accepted_only: bool,
 ) -> Result<Row> {
-    tx.query_opt("SELECT chat FROM host_turns WHERE id=$1 AND claim_id=$2 AND claim_generation=$3 AND claim_epoch=$4 AND (state='accepted' OR (NOT $5 AND state='reserved'))", &[&turn,&claim,&integration.generation,&integration.epoch,&accepted_only])?.ok_or(Error::Unauthorized)
+    let row = wire_active_claim(tx, integration, turn, accepted_only)?;
+    if row.get::<_, Uuid>("claim_id") != claim {
+        return Err(Error::Unauthorized);
+    }
+    Ok(row)
+}
+pub(crate) fn wire_active_claim(
+    tx: &mut Transaction<'_>,
+    integration: &Integration,
+    turn: Uuid,
+    accepted_only: bool,
+) -> Result<Row> {
+    tx.query_opt("SELECT chat,claim_id FROM host_turns WHERE id=$1 AND claim_generation=$2 AND claim_epoch=$3 AND claim_handle=$4 AND (state='accepted' OR (NOT $5 AND state='reserved'))", &[&turn,&integration.generation,&integration.epoch,&&integration.connection[..],&accepted_only])?.ok_or(Error::Unauthorized)
+}
+fn checked_directory(
+    tx: &mut Transaction<'_>,
+    integration: &Integration,
+    chat: Uuid,
+    turn: Uuid,
+    row: &Row,
+    capability: &str,
+    command: DirectoryCommand<'_>,
+) -> Result<DirectoryResult> {
+    if capability.len() != 43
+        || matches!(
+            command,
+            DirectoryCommand::List {
+                include_archived: true,
+                ..
+            } | DirectoryCommand::MoveThread { .. }
+        )
+        || row.get::<_, Uuid>("chat") != chat
+    {
+        return Err(Error::Unauthorized);
+    }
+    let raw = URL_SAFE_NO_PAD
+        .decode(capability)
+        .map_err(|_| Error::Unauthorized)?;
+    if !constant_eq(
+        owner_capability(integration, chat, turn, row.get("claim_id"))?.as_ref(),
+        &raw,
+    ) {
+        return Err(Error::Unauthorized);
+    }
+    directory(tx, command)
+}
+fn admit_turn(tx: &mut Transaction<'_>, turn: Uuid, accepted: bool) -> Result<()> {
+    if tx.execute("UPDATE host_turns SET state=$1,revision=nextval('host_revision') WHERE id=$2 AND state='reserved'", &[&if accepted {"accepted"} else {"unknown"},&turn])? != 1 {
+        return Err(Error::Conflict("Claim is no longer awaiting admission"));
+    }
+    Ok(())
+}
+fn add_update(
+    tx: &mut Transaction<'_>,
+    turn: Uuid,
+    id: &str,
+    kind: UpdateKind,
+    text: &str,
+) -> Result<()> {
+    valid_delivery(text)?;
+    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+        return Err(Error::Invalid("Invalid update identifier"));
+    }
+    let kind = match kind {
+        UpdateKind::Progress => "progress",
+        UpdateKind::Commentary => "commentary",
+    };
+    if let Some(row) = tx.query_opt(
+        "SELECT kind,text FROM host_updates WHERE turn=$1 AND id=$2",
+        &[&turn, &id],
+    )? {
+        if row.get::<_, &str>(0) == kind && row.get::<_, &str>(1) == text {
+            return Ok(());
+        }
+        return Err(Error::Conflict("Update identifier has different input"));
+    }
+    tx.execute(
+        "INSERT INTO host_updates(turn,id,kind,text) VALUES($1,$2,$3,$4)",
+        &[&turn, &id, &kind, &text],
+    )?;
+    tx.execute(
+        "UPDATE host_turns SET revision=nextval('host_revision') WHERE id=$1",
+        &[&turn],
+    )?;
+    Ok(())
+}
+fn commit_final(
+    tx: &mut Transaction<'_>,
+    chat: Uuid,
+    turn: Uuid,
+    claim: Option<Uuid>,
+    generation: i64,
+    handle: &[u8],
+    text: &str,
+) -> Result<bool> {
+    let row = tx.query_opt("SELECT state,answer,claim_handle FROM host_turns WHERE chat=$1 AND id=$2 AND claim_generation=$3 AND ($4::uuid IS NULL OR claim_id=$4)", &[&chat,&turn,&generation,&claim])?.ok_or(Error::Unauthorized)?;
+    if !row
+        .get::<_, Option<Vec<u8>>>(2)
+        .is_some_and(|v| constant_eq(handle, &v))
+    {
+        return Err(Error::Unauthorized);
+    }
+    match row.get::<_, &str>(0) {
+        "answered" if row.get::<_, Option<&str>>(1) == Some(text) => return Ok(false),
+        "reserved" | "accepted" | "unknown" | "released" => (),
+        _ => return Err(Error::Conflict("Claim cannot accept this final")),
+    }
+    tx.execute("UPDATE host_turns SET state='answered',answer=$1,revision=nextval('host_revision') WHERE id=$2", &[&text,&turn])?;
+    notify(tx, turn, text)?;
+    Ok(true)
 }
 fn temporary_title(text: &str) -> String {
     let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -362,8 +528,23 @@ fn owner_capability(
     context.update(b"rothcold-agent/host-store/owner-capability/v1\0");
     context.update(&integration.generation.to_be_bytes());
     context.update(&integration.epoch.to_be_bytes());
+    context.update(&integration.connection);
     context.update(chat.as_bytes());
     context.update(turn.as_bytes());
     context.update(claim.as_bytes());
     Ok(context.sign())
+}
+
+fn receipt(tx: &mut Transaction<'_>, chat: Uuid, id: Uuid, fresh: bool) -> Result<Receipt> {
+    let row = tx.query_one(
+        "SELECT title,channel FROM host_threads WHERE id=$1",
+        &[&chat],
+    )?;
+    Ok(Receipt {
+        chat,
+        id,
+        fresh,
+        title: row.get(0),
+        channel: row.get(1),
+    })
 }
