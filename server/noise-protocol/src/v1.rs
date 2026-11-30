@@ -452,7 +452,7 @@ pub enum Outcome {
         page: LatestHistoryPage,
     },
     HistoryChanges {
-        items: Vec<Turn>,
+        items: Vec<WindowTurn>,
         since: HistoryCursor,
         more: bool,
     },
@@ -478,7 +478,7 @@ pub struct Page<T> {
 
 #[derive(Serialize, Deserialize)]
 pub struct LatestHistoryPage {
-    pub items: Vec<Turn>,
+    pub items: Vec<WindowTurn>,
     pub older: Option<HistoryCursor>,
     /// Change watermark. Clients seed it from the initial page, never from older pages.
     pub since: HistoryCursor,
@@ -559,6 +559,57 @@ pub struct Turn {
     pub answer: Option<String>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WindowTurn {
+    #[serde(flatten)]
+    pub turn: Turn,
+    pub order_seq: OrderSeq,
+    /// Hint for lazy TurnUpdates reads, not a live approval decision or authority.
+    pub has_updates: bool,
+}
+
+/// Immutable positive insertion position, encoded as a decimal string to preserve i64 in JS.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct OrderSeq(i64);
+
+impl OrderSeq {
+    pub fn sequence(self) -> i64 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for OrderSeq {
+    type Error = &'static str;
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        if value > 0 {
+            Ok(Self(value))
+        } else {
+            Err("Invalid history insertion position")
+        }
+    }
+}
+
+impl TryFrom<String> for OrderSeq {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.starts_with('0') || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("Invalid history insertion position");
+        }
+        Self::try_from(
+            value
+                .parse::<i64>()
+                .map_err(|_| "Invalid history insertion position")?,
+        )
+    }
+}
+
+impl From<OrderSeq> for String {
+    fn from(value: OrderSeq) -> Self {
+        value.0.to_string()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
