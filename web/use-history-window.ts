@@ -140,7 +140,12 @@ function historyEffect(
 				schedule(0);
 			},
 			showLatest() {
-				if (window?.includesLatest && !beforePrepend) return;
+				if (
+					running === "latest" ||
+					showLatest ||
+					(window?.includesLatest && !beforePrepend)
+				)
+					return;
 				showLatest = true;
 				beforePrepend = undefined;
 				emit();
@@ -324,6 +329,7 @@ export function useHistoryWindow(
 			),
 		[],
 	);
+	const showLatest = useCallback(() => reader.current?.showLatest(), []);
 	return {
 		turns,
 		verified: view.verified,
@@ -331,7 +337,7 @@ export function useHistoryWindow(
 		atLatest: view.window?.includesLatest ?? true,
 		loadingOlder: view.loadingOlder,
 		loadOlder: (before: () => void) => reader.current?.loadOlder(before),
-		showLatest: () => reader.current?.showLatest(),
+		showLatest,
 		sent: () => reader.current?.receipt(),
 		invalidate: () => {
 			invalidateActivity((value) => value + 1);
