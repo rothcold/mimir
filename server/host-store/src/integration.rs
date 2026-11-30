@@ -14,7 +14,7 @@ pub struct Integration {
     pub(crate) generation: i64,
     pub(crate) epoch: i64,
     token: Key,
-    connection: Key,
+    pub(crate) connection: Key,
     push_only: bool,
 }
 
@@ -79,7 +79,7 @@ impl Store {
                 )?;
                 crate::interrupt(tx)?;
             }
-            touch(tx)?;
+            touch(tx, !push_only)?;
             Ok(())
         })?;
         Ok(URL_SAFE_NO_PAD.encode(raw))
@@ -109,8 +109,20 @@ impl Store {
         })
     }
 
+    /// A preflight check is not a successful request and does not change last_seen.
     pub fn check_integration(&mut self, integration: &Integration) -> Result<()> {
-        self.with_integration(integration, false, |_, _| Ok(()))
+        self.inspect_integration(integration, |_, _| Ok(()))
+    }
+
+    pub(crate) fn inspect_integration<T>(
+        &mut self,
+        integration: &Integration,
+        f: impl FnOnce(&mut Transaction<'_>, &Integration) -> Result<T>,
+    ) -> Result<T> {
+        self.transaction(|tx| {
+            authorize(tx, integration, false)?;
+            f(tx, integration)
+        })
     }
 
     pub(crate) fn with_integration<T>(
@@ -120,22 +132,9 @@ impl Store {
         f: impl FnOnce(&mut Transaction<'_>, &Integration) -> Result<T>,
     ) -> Result<T> {
         self.transaction(|tx| {
-            let (generation, epoch, expected) = grant(tx, &integration.token)?;
-            if generation != integration.generation {
-                return Err(Error::Unauthorized);
-            }
-            if integration.push_only {
-                if !allow_push {
-                    return Err(Error::Unauthorized);
-                }
-                check_push_handle(tx, &integration.connection)?;
-            } else if epoch != integration.epoch
-                || !expected.is_some_and(|k| constant_eq(&integration.connection, &k))
-            {
-                return Err(Error::Unauthorized);
-            }
+            authorize(tx, integration, allow_push)?;
             let result = f(tx, integration)?;
-            touch(tx)?;
+            touch(tx, !integration.push_only)?;
             Ok(result)
         })
     }
@@ -144,7 +143,7 @@ impl Store {
     pub fn recover_after_restart(&mut self) -> Result<()> {
         self.transaction(|tx| {
             tx.execute(
-                "UPDATE host_integration SET connection=NULL,epoch=epoch+1 WHERE singleton",
+                "UPDATE host_integration SET connection=NULL,epoch=epoch+1,consumer_seen=NULL WHERE singleton",
                 &[],
             )?;
             tx.execute("DELETE FROM host_push_handles", &[])?;
@@ -153,7 +152,7 @@ impl Store {
     }
 }
 
-fn verifier(domain: &[u8], raw: &str) -> Result<Key> {
+pub(crate) fn verifier(domain: &[u8], raw: &str) -> Result<Key> {
     if raw.len() != 43 {
         return Err(Error::Unauthorized);
     }
@@ -165,7 +164,7 @@ fn verifier(domain: &[u8], raw: &str) -> Result<Key> {
     }
     Ok(hash(domain, &[&decoded]))
 }
-fn grant(tx: &mut Transaction<'_>, token: &Key) -> Result<(i64, i64, Option<Vec<u8>>)> {
+pub(crate) fn grant(tx: &mut Transaction<'_>, token: &Key) -> Result<(i64, i64, Option<Vec<u8>>)> {
     let row = tx.query_one(
         "SELECT generation,epoch,verifier,connection FROM host_integration WHERE singleton",
         &[],
@@ -178,11 +177,25 @@ fn grant(tx: &mut Transaction<'_>, token: &Key) -> Result<(i64, i64, Option<Vec<
     }
     Ok((row.get(0), row.get(1), row.get(3)))
 }
-fn touch(tx: &mut Transaction<'_>) -> Result<()> {
-    tx.execute(
-        "UPDATE host_integration SET last_seen=$1 WHERE singleton",
-        &[&now()],
-    )?;
+fn authorize(tx: &mut Transaction<'_>, integration: &Integration, allow_push: bool) -> Result<()> {
+    let (generation, epoch, expected) = grant(tx, &integration.token)?;
+    if generation != integration.generation {
+        return Err(Error::Unauthorized);
+    }
+    if integration.push_only {
+        if !allow_push {
+            return Err(Error::Unauthorized);
+        }
+        check_push_handle(tx, &integration.connection)?;
+    } else if epoch != integration.epoch
+        || !expected.is_some_and(|k| constant_eq(&integration.connection, &k))
+    {
+        return Err(Error::Unauthorized);
+    }
+    Ok(())
+}
+pub(crate) fn touch(tx: &mut Transaction<'_>, consumer: bool) -> Result<()> {
+    tx.execute("UPDATE host_integration SET last_seen=$1,consumer_seen=CASE WHEN $2 THEN $1 ELSE consumer_seen END WHERE singleton", &[&now(),&consumer])?;
     Ok(())
 }
 fn check_push_handle(tx: &mut Transaction<'_>, connection: &Key) -> Result<()> {
@@ -198,7 +211,7 @@ fn check_push_handle(tx: &mut Transaction<'_>, connection: &Key) -> Result<()> {
     Ok(())
 }
 fn change_grant(tx: &mut Transaction<'_>, token: Option<&Key>) -> Result<()> {
-    tx.execute("UPDATE host_integration SET generation=generation+1,epoch=epoch+1,verifier=$1,connection=NULL,last_seen=NULL WHERE singleton", &[&token.map(<[u8; 32]>::as_slice)])?;
+    tx.execute("UPDATE host_integration SET generation=generation+1,epoch=epoch+1,verifier=$1,connection=NULL,last_seen=NULL,consumer_seen=NULL WHERE singleton", &[&token.map(<[u8; 32]>::as_slice)])?;
     tx.execute("DELETE FROM host_push_handles", &[])?;
     crate::interrupt(tx)
 }

@@ -245,8 +245,29 @@ fn postgres_delivery_reservations_files_final_and_inbox_share_fences() -> TestRe
         store.issue_owner_capability(&consumer, chat, first, claim.claim_id),
         Err(Error::Unauthorized)
     ));
-    store.admit(&consumer, chat, first, claim.claim_id, true)?;
+    assert!(matches!(
+        store.owner_directory_wire(
+            &consumer,
+            chat,
+            first,
+            &claim.workspace_capability,
+            D::List {
+                include_archived: false,
+                after: 0,
+                limit: 20
+            }
+        ),
+        Err(Error::Unauthorized)
+    ));
+    assert_eq!(
+        store.with_device_live_claim(&owner, chat, first, || Ok(())),
+        Err(Error::Unauthorized)
+    );
+    store.admit_wire(&consumer, first, true)?;
+    store.with_integration_live_claim(&consumer, chat, first, || Ok(()))?;
+    store.with_device_live_claim(&owner, chat, first, || Ok(()))?;
     let capability = store.issue_owner_capability(&consumer, chat, first, claim.claim_id)?;
+    assert_eq!(capability, claim.workspace_capability);
     let management = || D::CreateThread {
         channel: "general",
         title: "Managed empty",
@@ -306,10 +327,64 @@ fn postgres_delivery_reservations_files_final_and_inbox_share_fences() -> TestRe
         .ok_or("expected the next queued turn")?;
     assert_eq!(next.id, second);
     let answer = "Read [this](https://fixture.invalid)";
-    assert!(store.final_reply(&active, chat, first, claim.claim_id, answer)?);
-    assert!(!store.final_reply(&active, chat, first, claim.claim_id, answer)?);
+    assert_eq!(
+        store.admit_wire(&active, first, true),
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        store.update_wire(
+            &active,
+            chat,
+            first,
+            "stale",
+            UpdateKind::Progress,
+            "ignored"
+        ),
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        store.with_wire_attachment(&consumer, first, file, |_| Ok(())),
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        store.with_wire_attachment(&active, first, file, |_| Ok(())),
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        store.with_device_live_claim(&owner, chat, first, || Ok(())),
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        store.final_claim(&token, &reconnect, chat, first, answer),
+        Err(Error::Unauthorized)
+    );
+    assert!(store.inbox(&owner, 0, 20)?.is_empty());
+    let barrier = std::sync::Barrier::new(2);
+    let first_worker = Store::new(config.connect(NoTls)?);
+    let second_worker = Store::new(config.connect(NoTls)?);
+    let (old_final, new_final) = std::thread::scope(|s| -> TestResult<_> {
+        let race = |mut worker: Store, handle: &str| {
+            barrier.wait();
+            worker.final_claim(&token, handle, chat, first, answer)
+        };
+        let original = &connection;
+        let replacement = &reconnect;
+        let first_worker = s.spawn(move || race(first_worker, original));
+        let second_worker = s.spawn(move || race(second_worker, replacement));
+        Ok((
+            first_worker
+                .join()
+                .map_err(|_| "old final worker panicked")?,
+            second_worker
+                .join()
+                .map_err(|_| "new final worker panicked")?,
+        ))
+    })?;
+    assert_eq!(old_final, Ok(true));
+    assert_eq!(new_final, Err(Error::Unauthorized));
+    assert!(!store.final_claim(&token, &connection, chat, first, answer)?);
     assert!(matches!(
-        store.final_reply(&active, chat, first, claim.claim_id, "changed"),
+        store.final_claim(&token, &connection, chat, first, "changed"),
         Err(Error::Conflict(_))
     ));
     let notes = store.inbox(&owner, 0, 20)?;
@@ -320,6 +395,10 @@ fn postgres_delivery_reservations_files_final_and_inbox_share_fences() -> TestRe
     assert!(!store.inbox(&owner, 0, 20)?[0].1.unread);
     let handle = store.connect_integration(&token, true)?;
     let push = store.authenticate_integration(&token, &handle)?;
+    assert_eq!(
+        store.final_claim(&token, &handle, chat, first, answer),
+        Err(Error::Unauthorized)
+    );
     let push_id = Uuid::new_v4();
     assert!(store.push(&push, chat, push_id, "Unsolicited reply")?);
     assert!(!store.push(&push, chat, push_id, "Unsolicited reply")?);
@@ -330,6 +409,10 @@ fn postgres_delivery_reservations_files_final_and_inbox_share_fences() -> TestRe
         Err(Error::Unauthorized)
     ));
     assert!(matches!(store.claim(&active), Err(Error::Unauthorized)));
+    assert_eq!(
+        store.final_claim(&token, &connection, chat, first, answer),
+        Err(Error::Unauthorized)
+    );
     assert_eq!(store.integration_status(&owner)?.last_seen, None);
     let fresh = store.connect_integration(&replacement, false)?;
     let fresh = store.authenticate_integration(&replacement, &fresh)?;
@@ -443,10 +526,10 @@ fn history_windows_are_scoped_byte_bounded_and_catch_up_on_old_finals() -> TestR
         HistoryChanges::HistoryReset
     ));
     store.recover_after_restart()?;
-    let connection = store.connect_integration(&token, false)?;
-    let connector = store.authenticate_integration(&token, &connection)?;
+    let reconnected = store.connect_integration(&token, false)?;
+    let connector = store.authenticate_integration(&token, &reconnected)?;
     store.release_turn(&scope, chat, opener)?;
-    store.final_reply(&connector, chat, opener, old.claim_id, "Late final")?;
+    store.final_claim(&token, &connection, chat, opener, "Late final")?;
     let mut added = HashSet::new();
     for _ in 0..23 {
         let id = Uuid::new_v4();
@@ -566,5 +649,337 @@ fn history_windows_are_scoped_byte_bounded_and_catch_up_on_old_finals() -> TestR
             .iter()
             .all(|(_, notice)| notice.unread)
     );
+    Ok(())
+}
+
+#[test]
+fn profile_avatar_refs_and_correlated_refresh_preserve_manual_edits() -> TestResult {
+    use rothcold_host_store::{ProfileSyncStart, Upload};
+    use rothcold_noise_protocol::v1::{AvatarPatch, IdentityPatch, Refresh};
+    let (config, mut store) = database()?;
+    store.create_account(USER, PASSWORD)?;
+    let owner = store.login_native(&PIN, USER, PASSWORD, "owner")?.scope;
+    let other = store.login_native(&PIN, USER, PASSWORD, "other")?.scope;
+    let token = store.issue_integration(&owner)?;
+    let connection = store.connect_integration(&token, false)?;
+    let connector = store.authenticate_integration(&token, &connection)?;
+    let id = Uuid::new_v4();
+    let avatar = || Upload {
+        id,
+        filename: "fixture.png",
+        mime: "image/png",
+        kind: "image",
+        size: 128,
+    };
+    store.stage_backend_avatar(&connector, avatar(), || Ok(()))?;
+    assert_eq!(
+        store.with_device_attachment(&other, id, |_| Ok(())),
+        Err(Error::Missing)
+    );
+    store.report_profile(
+        &connector,
+        "hermes",
+        "hermes",
+        "Initial agent",
+        Some(id),
+        None,
+    )?;
+    store.with_device_attachment(&other, id, |file| {
+        assert_eq!(file.mime, "image/png");
+        Ok(())
+    })?;
+    assert_eq!(
+        store.profile(&owner)?.agent.avatar.as_deref(),
+        Some(id.to_string().as_str())
+    );
+    assert_eq!(store.profile_backends(&other, 0, 10)?.len(), 1);
+    let ProfileSyncStart::Waiting { id: refresh, .. } = store.request_profile_sync(&owner, None)?
+    else {
+        return Err("connected profile request did not start".into());
+    };
+    assert!(matches!(
+        store.finish_profile_sync(&other, refresh),
+        Err(Error::Missing)
+    ));
+    assert!(store.finish_profile_sync(&owner, refresh)?.is_none());
+    let sync = store
+        .claim_profile_sync(&connector)?
+        .ok_or("expected correlated profile job")?;
+    assert_eq!(sync.id, refresh);
+    assert_eq!(sync.backend, "hermes");
+    assert!(matches!(
+        store.report_profile(
+            &connector,
+            "hermes",
+            "hermes",
+            "Wrong refresh",
+            None,
+            Some(Uuid::new_v4())
+        ),
+        Err(Error::Conflict(_))
+    ));
+    store.report_profile(
+        &connector,
+        "hermes",
+        "hermes",
+        "Fresh agent",
+        Some(id),
+        Some(refresh),
+    )?;
+    let fresh = store
+        .finish_profile_sync(&owner, refresh)?
+        .ok_or("missing profile result")?;
+    assert_eq!(fresh.agent.name, "Fresh agent");
+    assert!(matches!(fresh.sync, Some(sync) if matches!(sync.refresh, Refresh::Refreshed)));
+    let ProfileSyncStart::Waiting { id: racing, .. } = store.request_profile_sync(&owner, None)?
+    else {
+        return Err("profile race did not start".into());
+    };
+    store
+        .claim_profile_sync(&connector)?
+        .ok_or("missing profile race request")?;
+    store.update_profile(
+        &other,
+        None,
+        Some(IdentityPatch {
+            name: Some("Manual name".into()),
+            avatar: Some(AvatarPatch::Clear),
+        }),
+    )?;
+    store.report_profile(
+        &connector,
+        "hermes",
+        "hermes",
+        "Racing update",
+        None,
+        Some(racing),
+    )?;
+    assert!(matches!(
+        store.finish_profile_sync(&owner, racing),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(store.profile(&other)?.agent.name, "Manual name");
+    let mut observer = Store::new(config.connect(NoTls)?);
+    let replacement = store.issue_integration(&owner)?;
+    let rejected = std::cell::Cell::new(false);
+    assert!(matches!(
+        observer.stage_backend_avatar(&connector, avatar(), || {
+            rejected.set(true);
+            Ok(())
+        }),
+        Err(Error::Unauthorized)
+    ));
+    assert!(!rejected.get());
+    assert_eq!(store.integration_status(&owner)?.last_seen, None);
+    let connection = store.connect_integration(&replacement, false)?;
+    let replacement = store.authenticate_integration(&replacement, &connection)?;
+    assert!(matches!(
+        observer.report_profile(
+            &replacement,
+            "hermes",
+            "hermes",
+            "Wrong generation",
+            Some(id),
+            None
+        ),
+        Err(Error::Missing)
+    ));
+    assert_eq!(observer.profile(&owner)?.agent.name, "Manual name");
+    Ok(())
+}
+
+#[test]
+fn grant_rotation_and_old_final_commit_in_one_serial_order() -> TestResult {
+    use rothcold_host_store::{Enqueue, IntegrationStatus};
+    let (config, mut store) = database()?;
+    store.create_account(USER, PASSWORD)?;
+    let owner = store.login_native(&PIN, USER, PASSWORD, "owner")?.scope;
+    assert_eq!(
+        store.integration_status(&owner)?,
+        IntegrationStatus {
+            bound: false,
+            last_seen: None
+        }
+    );
+    let id = Uuid::new_v4();
+    let chat = store
+        .enqueue(
+            &owner,
+            Enqueue::Start { channel: "general" },
+            id,
+            "Race opener",
+            &[],
+        )?
+        .chat;
+    let token = store.issue_integration(&owner)?;
+    assert_eq!(
+        store.integration_status(&owner)?,
+        IntegrationStatus {
+            bound: true,
+            last_seen: None
+        }
+    );
+    let handle = store.connect_integration(&token, false)?;
+    let consumer = store.authenticate_integration(&token, &handle)?;
+    assert!(store.integration_status(&owner)?.last_seen.is_some());
+    assert_eq!(
+        store.claim(&consumer)?.ok_or("expected raced claim")?.id,
+        id
+    );
+    store.admit_wire(&consumer, id, true)?;
+    let barrier = std::sync::Barrier::new(2);
+    let mut other = Store::new(config.connect(NoTls)?);
+    let (rotated, old_final) = std::thread::scope(|s| -> TestResult<_> {
+        let notifies = s.spawn(|| {
+            barrier.wait();
+            other.final_claim(&token, &handle, chat, id, "Raced final")
+        });
+        barrier.wait();
+        let next = store.issue_integration(&owner)?;
+        Ok((
+            next,
+            notifies
+                .join()
+                .map_err(|_| "late-final race worker panicked")?,
+        ))
+    })?;
+    let notes = store.inbox(&owner, 0, 10)?;
+    match old_final {
+        Ok(true) => assert_eq!(notes.len(), 1),
+        Err(Error::Unauthorized) => assert!(notes.is_empty()),
+        other => return Err(format!("unexpected outcome of grant race: {other:?}").into()),
+    }
+    assert_eq!(
+        store.final_claim(&token, &handle, chat, id, "Raced final"),
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        store.integration_status(&owner)?,
+        IntegrationStatus {
+            bound: true,
+            last_seen: None
+        }
+    );
+    let connected = store.connect_integration(&rotated, false)?;
+    assert_ne!(handle, connected);
+    assert!(store.integration_status(&owner)?.last_seen.is_some());
+    store.revoke_integration(&owner)?;
+    assert_eq!(
+        store.integration_status(&owner)?,
+        IntegrationStatus {
+            bound: false,
+            last_seen: None
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn directory_keeps_ids_and_archive_flags_independent_of_queue_and_history() -> TestResult {
+    use rothcold_host_store::{DirectoryCommand as D, DirectoryResult as Out, Enqueue};
+    let (_config, mut store) = database()?;
+    store.create_account(USER, PASSWORD)?;
+    let scope = store.login_native(&PIN, USER, PASSWORD, "device")?.scope;
+    let Out::Category(category) = store.directory(
+        &scope,
+        D::CreateCategory {
+            name: "Fixture category",
+        },
+    )?
+    else {
+        return Err("expected new category".into());
+    };
+    let id = Uuid::new_v4();
+    let target = || Enqueue::Start {
+        channel: &category.id,
+    };
+    let chat = store
+        .enqueue(&scope, target(), id, "Seed thread", &[])?
+        .chat;
+    assert_eq!(chat, id);
+    assert!(matches!(
+        store.directory(
+            &scope,
+            D::ArchiveCategory {
+                id: "general",
+                archived: true
+            }
+        ),
+        Err(Error::Conflict(_))
+    ));
+    store.directory(
+        &scope,
+        D::RenameCategory {
+            id: "general",
+            name: "Fixture General",
+        },
+    )?;
+    assert_eq!(store.categories(&scope, false, 0, 10)?[0].1.id, "general");
+    store.directory(
+        &scope,
+        D::ArchiveCategory {
+            id: &category.id,
+            archived: true,
+        },
+    )?;
+    assert!(store.threads(&scope, false, 0, 10)?.is_empty());
+    assert!(!store.threads(&scope, true, 0, 10)?[0].1.archived);
+    assert!(matches!(
+        store.enqueue(
+            &scope,
+            Enqueue::Send { chat },
+            Uuid::new_v4(),
+            "New message blocked",
+            &[]
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert!(
+        !store
+            .enqueue(&scope, target(), id, "Seed thread", &[])?
+            .fresh
+    );
+    let token = store.issue_integration(&scope)?;
+    let handle = store.connect_integration(&token, false)?;
+    let connector = store.authenticate_integration(&token, &handle)?;
+    assert_eq!(
+        store
+            .claim(&connector)?
+            .ok_or("archive dropped the queue")?
+            .id,
+        id
+    );
+    store.directory(
+        &scope,
+        D::ArchiveThread {
+            id: chat,
+            archived: true,
+        },
+    )?;
+    store.directory(
+        &scope,
+        D::MoveThread {
+            id: chat,
+            channel: "general",
+        },
+    )?;
+    assert!(store.threads(&scope, false, 0, 10)?.is_empty());
+    store.directory(
+        &scope,
+        D::ArchiveThread {
+            id: chat,
+            archived: false,
+        },
+    )?;
+    let threads = store.threads(&scope, false, 0, 10)?;
+    assert_eq!(threads[0].1.id, chat.to_string());
+    assert_eq!(threads[0].1.channel, "general");
+    assert!(
+        !store
+            .enqueue(&scope, target(), id, "Seed thread", &[])?
+            .fresh
+    );
+    assert_eq!(store.history(&scope, chat, 0)?[0].1.id, id.to_string());
+    assert!(store.inbox(&scope, 0, 10)?.is_empty());
     Ok(())
 }

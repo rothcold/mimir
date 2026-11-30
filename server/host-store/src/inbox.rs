@@ -1,4 +1,4 @@
-use crate::{DeviceScope, Error, Result, Store, directory::check_thread, limit};
+use crate::{DeviceScope, Result, Store, directory::check_thread, limit};
 use postgres::Transaction;
 use pulldown_cmark::{Event, Options, Parser, TagEnd};
 use rothcold_noise_protocol::v1::Notification;
@@ -18,7 +18,7 @@ impl Store {
     }
     pub fn read_reply(&mut self, scope: &DeviceScope, chat: Uuid, turn: Uuid) -> Result<()> {
         self.with_device(scope, |tx| {
-            if tx.execute("UPDATE host_inbox n SET unread=false FROM host_turns t WHERE n.request=t.id AND t.chat=$1 AND t.id=$2", &[&chat,&turn])? == 0 { return Err(Error::Missing); }
+            tx.execute("UPDATE host_inbox n SET unread=false FROM host_turns t WHERE n.request=t.id AND t.chat=$1 AND t.id=$2 AND n.unread", &[&chat,&turn])?;
             Ok(())
         })
     }
