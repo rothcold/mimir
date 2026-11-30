@@ -20,4 +20,7 @@
 - 客户端只在已验证 pin 的 Noise `Status` 中读取可选 `capabilities`；缺失表示旧 v1。标识为 `hosted_account_v1`、`hermes_integration_v1`、`history_window_v1`，仅在对应路径可用时声明。官方配置缺少所需能力时停止，不改用 owner token。
 - Hermes 使用官方集成 HTTPS origin 和独立令牌。`POST /integration/v1/connect` 返回 `connection`，后续请求携带集成 bearer 和 `X-Rothcold-Connection`；领取的附件还需 `X-Rothcold-Turn`，进度更新显式绑定 turn。授权换代与消费者重连是两件事；撤销后旧授权失效，不能自动重跑不确定任务。独立发送可申请有时限的 `push_only` 连接，只能投递幂等主动消息，不挤掉主消费者。
 
+- Web 的「重绑」只发一次 `issue_integration`。服务端在同一事务替换授权，使旧令牌及其普通、`push_only` 连接失效，同时清空最近联系时间；提交前失败则保留旧授权。新令牌仅在签发响应中展示一次。丢失回执时不自动重试，也不能从状态页取回令牌，用户可明确选择再次轮换。
+- `integration_status` 的 `bound` 表示有未撤销的授权，不表示在线。无授权或已撤销为 `false/null`；已签发但尚未联系为 `true/null`；成功联系为 `true/last_seen`。`last_seen` 使用服务端 UTC Unix 秒，仅由当前授权下成功的集成请求更新；设备查询状态或旧连接被拒绝均不更新时间。Hosted 启动路径使用同一 Rust 服务端的 `noise::Config::load_hosted()`，不改变自托管默认值。
+
 各项记录实际提交、测试命令及结果；只完成子模块不等于通过端到端验收。允许本地回环作为测试默认值，不将地址范围当作授权。人工复测通过前不启动 Android、推送或发布工作。
