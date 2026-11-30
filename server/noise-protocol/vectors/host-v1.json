@@ -10,6 +10,9 @@
     {"type":"latest_history","chat":"00000000-0000-4000-a000-000000000011","older":"opaque-older"},
     {"type":"history_changes","chat":"00000000-0000-4000-a000-000000000011","since":"opaque-since"}
   ],
+  "accepted_requests": [
+    {"type":"latest_history","chat":"00000000-0000-4000-a000-000000000011","older":null}
+  ],
   "outcomes": [
     {"type":"status","service":"rothcold-agent","version":1},
     {"type":"status","service":"rothcold-agent","version":1,"capabilities":["hosted_account_v1","hermes_integration_v1","history_window_v1"]},
@@ -19,12 +22,14 @@
     {"type":"integration_status","bound":true,"last_seen":101},
     {"type":"integration_issued","token":"vector-placeholder"},
     {"type":"ok"},
-    {"type":"latest_history","page":{"items":[{"id":"00000000-0000-4000-a000-000000000014","text":"First","state":"unknown","answer":null,"attachments":[{"id":"00000000-0000-4000-a000-000000000015","filename":"sample.txt","mime":"text/plain","kind":"file","size":5}]},{"id":"00000000-0000-4000-a000-000000000016","text":"Second","state":"queued","answer":null,"attachments":[]}],"older":"opaque-older","since":"opaque-since"}},
-    {"type":"latest_history","page":{"items":[{"id":"00000000-0000-4000-a000-000000000017","text":"Earlier","state":"answered","answer":"Earlier reply","attachments":[]}],"older":null,"since":"opaque-since-from-older-read"}},
+    {"type":"latest_history","page":{"items":[{"id":"00000000-0000-4000-a000-000000000014","order_seq":"9007199254740993","has_updates":true,"text":"First","state":"unknown","answer":null,"attachments":[{"id":"00000000-0000-4000-a000-000000000015","filename":"sample.txt","mime":"text/plain","kind":"file","size":5}]},{"id":"00000000-0000-4000-a000-000000000016","order_seq":"9007199254740994","has_updates":false,"text":"Second","state":"queued","answer":null,"attachments":[]}],"older":"opaque-older","since":"opaque-since"}},
+    {"type":"latest_history","page":{"items":[{"id":"00000000-0000-4000-a000-000000000017","order_seq":"9007199254740992","has_updates":false,"text":"Earlier","state":"answered","answer":"Earlier reply","attachments":[]}],"older":null,"since":"opaque-since-from-older-read"}},
     {"type":"latest_history","page":{"items":[],"older":null,"since":"opaque-empty"}},
-    {"type":"history_changes","items":[{"id":"00000000-0000-4000-a000-000000000014","text":"First","state":"answered","answer":"Late reply","attachments":[{"id":"00000000-0000-4000-a000-000000000015","filename":"sample.txt","mime":"text/plain","kind":"file","size":5}]}],"since":"opaque-since-new","more":true},
+    {"type":"history_changes","items":[{"id":"00000000-0000-4000-a000-000000000014","order_seq":"9007199254740993","has_updates":true,"text":"First","state":"answered","answer":"Late reply","attachments":[{"id":"00000000-0000-4000-a000-000000000015","filename":"sample.txt","mime":"text/plain","kind":"file","size":5}]}],"since":"opaque-since-new","more":true},
+    {"type":"history_changes","items":[{"id":"00000000-0000-4000-a000-000000000018","text":"Third","state":"queued","answer":null,"attachments":[],"order_seq":"9007199254740995","has_updates":false}],"since":"opaque-since-current","more":false},
     {"type":"history_changes","items":[],"since":"opaque-since-current","more":false},
-    {"type":"history_reset"}
+    {"type":"history_reset"},
+    {"type":"history","page":{"items":[{"id":"00000000-0000-4000-a000-000000000014","text":"First","state":"answered","answer":"Late reply","attachments":[]}],"next":null}}
   ],
   "replies": [
     {"type":"error","code":"unauthorized","message":"Not authorized"},
