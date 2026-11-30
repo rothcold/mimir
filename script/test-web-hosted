@@ -1,0 +1,36 @@
+#!/bin/sh
+# Normal hosted Web/Noise binary with a disposable PostgreSQL Unix socket and HTTPS fixture.
+set -eu
+cd "$(dirname "$0")/.."
+[ "$(uname -s)" = Linux ] || { echo 'Run the hosted Web fixture in an isolated Linux namespace.' >&2; exit 1; }
+: "${ROTHCOLD_HOST_BINARY:?Set ROTHCOLD_HOST_BINARY to the verified normal hosted server binary}"
+: "${PLAYWRIGHT_DIR:?Set PLAYWRIGHT_DIR to the local Playwright package path}"
+: "${CHROMIUM:?Set CHROMIUM to the local Chromium executable}"
+[ -x "$ROTHCOLD_HOST_BINARY" ] || { echo 'Hosted binary is not executable.' >&2; exit 1; }
+script/pnpm install --frozen-lockfile --ignore-scripts
+script/pnpm build
+if [ "${SCREENSHOTS:-0}" = 1 ]; then
+    export SHOTS="$(pwd)/.screenshots/web-hosted"
+fi
+scratch=$(mktemp -d /tmp/rothcold-web-hosted.XXXXXXXX)
+name=rothcold-web-hosted-${scratch##*.}
+container=''
+cleanup() {
+    if [ -n "$container" ]; then docker stop -t 5 "$container" >/dev/null || :; docker rm -f -v "$container" >/dev/null; fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+mkdir -m 777 "$scratch/socket"
+container=$(docker run -d --pull=never --network none --name "$name" \
+    --mount "type=bind,source=$scratch/socket,target=/var/run/postgresql" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses=)
+for attempt in $(seq 1 60); do
+    if [ -S "$scratch/socket/.s.PGSQL.5432" ] && \
+        docker exec "$container" pg_isready -q -U postgres && \
+        docker exec "$container" sh -c 'test "$(cat /proc/1/comm)" = postgres'; then break; fi
+    if [ "$attempt" -eq 60 ]; then echo 'Disposable PostgreSQL did not start' >&2; exit 1; fi
+    sleep 1
+done
+HOSTED_WEB_SCRATCH="$scratch" bwrap --die-with-parent --unshare-net --bind / / --dev /dev --proc /proc -- \
+    node tests/browser-hosted-fixture.cjs

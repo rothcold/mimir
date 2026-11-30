@@ -73,6 +73,12 @@ Each authorized connection caches at most six recent latest pages (2 MiB) keyed 
 
 On Mac, preserve these Web behaviors when running the joint fixture; compare Web and iPhone against the frozen [host-v1 vectors](../server/noise-protocol/vectors/host-v1.json), not against the Web implementation. Verify a cold 48/128-turn thread renders the latest page first, a warm switch revalidates, earlier pages do not shift the visual anchor or mark off-screen replies read, a late final updates its original UUID, and a revoked device shows no cached thread. Treat any local timing as environment-specific. This Web implementation does not validate SwiftUI, Keychain or a physical device.
 
+## Hosted Chromium checkpoint (Linux)
+
+On an integrated checkout with the matching hosted protocol and a verified normal server binary, run `SCREENSHOTS=1 script/test-web-hosted` with `ROTHCOLD_HOST_BINARY` (absolute binary path), `PLAYWRIGHT_DIR` and `CHROMIUM` set. The script starts only a uniquely named disposable PostgreSQL container with no network and an isolated Unix socket, then creates an account and Noise identity in a disposable loopback-only test namespace. Screenshots omit token/password values. The browser test itself can also use an independently provisioned disposable fixture via `HOSTED_WEB_ORIGIN` (loopback HTTPS), `HOSTED_WEB_CERT` and `HOSTED_WEB_USERNAME`/`HOSTED_WEB_PASSWORD` using `node tests/browser-hosted.cjs`; never point it at a personal or deployed workspace.
+
+Use `HOSTED_WEB_CHECKPOINT=account-history` only against a checkpoint that deliberately does not advertise `hermes_integration_v1`; it asserts the integration UI stays absent. The default `full` requires it. The suite covers positive login/proof restore, device revocation, 48/128-turn cold/warm reads, earlier-page anchor, and a second device's append. Full mode checks token issue/hide/rotation/revocation via genuine Noise; it is not a real Hermes task or a physical-device acceptance test. The cold record count includes incidental workspace requests and is not a network latency target.
+
 ## Disposable browser checks
 
 ```sh
