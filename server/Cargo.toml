@@ -19,6 +19,10 @@ path = "../tests/noise_fixture.rs"
 name = "noise-v1"
 path = "../tests/noise_v1.rs"
 
+[[test]]
+name = "hosted-bridge"
+path = "../tests/hosted_bridge.rs"
+
 [dependencies]
 rothcold-host-store = { path = "host-store" }
 rothcold-noise-protocol = { path = "noise-protocol" }
@@ -42,3 +46,4 @@ unicode-segmentation = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tempfile = "3"
 tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
