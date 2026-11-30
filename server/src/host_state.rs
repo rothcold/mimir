@@ -20,6 +20,7 @@ pub struct HostedState {
 pub struct HostedStore {
     store: Store,
     data_dir: PathBuf,
+    attachment_dir: PathBuf,
 }
 
 impl HostedState {
@@ -31,9 +32,15 @@ impl HostedState {
             .spawn(move || {
                 let initialized: Result<HostedStore, HostedError> = (|| {
                     prepare_directory(&data_dir)?;
+                    let attachment_dir = data_dir.join("attachments");
+                    prepare_directory(&attachment_dir)?;
                     let mut store = open_database(&dsn)?;
                     store.recover_after_restart()?;
-                    Ok(HostedStore { store, data_dir })
+                    Ok(HostedStore {
+                        store,
+                        data_dir,
+                        attachment_dir,
+                    })
                 })();
                 let mut host = match initialized {
                     Ok(host) => host,
@@ -83,6 +90,14 @@ impl HostedStore {
     pub fn store_and_data_dir(&mut self) -> (&mut Store, &Path) {
         (&mut self.store, &self.data_dir)
     }
+
+    pub fn attachment_dir(&self) -> &Path {
+        &self.attachment_dir
+    }
+
+    pub fn store_and_attachment_dir(&mut self) -> (&mut Store, &Path) {
+        (&mut self.store, &self.attachment_dir)
+    }
 }
 
 /// For local account administration only; call outside a Tokio reactor.
@@ -102,8 +117,13 @@ fn prepare_directory(path: &Path) -> Result<(), HostedError> {
         Err(_) => return Err(HostedError::Storage),
     }
     let dir = fs::symlink_metadata(path).map_err(|_| HostedError::Storage)?;
-    if !dir.is_dir() || dir.uid() != rustix::process::geteuid().as_raw() || dir.permissions().mode() & 0o077 != 0 {
-        return Err(HostedError::Invalid("Hosted data directory must be private"));
+    if !dir.is_dir()
+        || dir.uid() != rustix::process::geteuid().as_raw()
+        || dir.permissions().mode() & 0o077 != 0
+    {
+        return Err(HostedError::Invalid(
+            "Hosted data directory must be private",
+        ));
     }
     Ok(())
 }
