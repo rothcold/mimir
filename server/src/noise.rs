@@ -4,6 +4,10 @@ pub mod identity;
 mod transfer;
 mod workspace;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../tests/host_m0.rs"]
+mod host_m0;
+
 use crate::{App, Error, S, lock, only};
 use axum::{
     Router,
@@ -65,7 +69,7 @@ fn parse_addr(value: &str) -> io::Result<SocketAddr> {
         .map_err(|_| io::Error::other("Noise bind must be an explicit IP:port address"))
 }
 
-fn safe_native_address(ip: IpAddr) -> bool {
+fn selfhost_native_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             ip.is_loopback()
@@ -76,19 +80,36 @@ fn safe_native_address(ip: IpAddr) -> bool {
     }
 }
 
+fn hosted_native_address(ip: IpAddr) -> bool {
+    !ip.is_unspecified() && !ip.is_multicast() && !matches!(ip, IpAddr::V4(ip) if ip.is_broadcast())
+}
+
 fn exact_authority(s: &str) -> bool {
     !s.contains(['@', '/', '?', '#']) && s.parse::<Authority>().is_ok_and(|a| !a.host().is_empty())
 }
 
 impl Config {
     pub fn load() -> io::Result<Self> {
+        Self::load_with_native_policy(
+            selfhost_native_address,
+            "Native Noise bind must be loopback or an explicit private LAN/VPN address",
+        )
+    }
+
+    /// Use only with an official Host workspace. Advertised endpoints belong to client config.
+    pub fn load_hosted() -> io::Result<Self> {
+        Self::load_with_native_policy(
+            hosted_native_address,
+            "Official Host Native Noise bind must be an explicit unicast IP:port address",
+        )
+    }
+
+    fn load_with_native_policy(valid_native: fn(IpAddr) -> bool, error: &str) -> io::Result<Self> {
         let native = parse_addr(
             &env_option("ROTHCOLD_NOISE_NATIVE_BIND")?.unwrap_or_else(|| "127.0.0.1:8768".into()),
         )?;
-        if !safe_native_address(native.ip()) {
-            return Err(io::Error::other(
-                "Native Noise bind must be loopback or an explicit private LAN/VPN address",
-            ));
+        if !valid_native(native.ip()) {
+            return Err(io::Error::other(error));
         }
         let browser = match (
             env_option("ROTHCOLD_NOISE_WS_BIND")?,
@@ -227,6 +248,7 @@ impl Service {
                 (_, Request::Status) => Ok(v1::Outcome::Status {
                     service: "rothcold-agent".into(),
                     version: v1::VERSION,
+                    capabilities: vec![],
                 }),
                 (false, Request::LoginNative { owner_token, name }) if authorized.is_none() => {
                     establish(

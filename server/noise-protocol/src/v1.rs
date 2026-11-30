@@ -9,6 +9,7 @@ pub use crate::{Attachment, CHUNK_BYTES, HANDSHAKE_PACKET, InvalidRecord, Record
 pub const PROLOGUE: &[u8] = b"rothcold-agent/noise/1";
 pub const MAX_PACKET: usize = 65535;
 pub const MAX_RESULT: usize = 512 * 1024;
+pub const MAX_HISTORY_ITEMS: usize = 20;
 pub const VERSION: u16 = 1;
 const PROOF_DOMAIN: &[u8] = b"rothcold-agent/noise/1/browser-proof\0";
 
@@ -66,7 +67,9 @@ impl VerifiedClient {
     pub fn request(&mut self, request: &Request) -> Result<Vec<u8>, InvalidRecord> {
         match request {
             Request::ResumeNative { pin, .. }
+            | Request::LoginNativePassword { pin, .. }
             | Request::RegisterBrowser { pin, .. }
+            | Request::RegisterBrowserPassword { pin, .. }
             | Request::ResumeBrowser { pin, .. }
                 if *pin != self.pin =>
             {
@@ -138,6 +141,12 @@ pub enum Request {
         owner_token: String,
         name: String,
     },
+    LoginNativePassword {
+        pin: Key,
+        username: String,
+        password: String,
+        name: String,
+    },
     ResumeNative {
         pin: Key,
         credential: Key,
@@ -145,6 +154,14 @@ pub enum Request {
     RegisterBrowser {
         pin: Key,
         owner_token: String,
+        name: String,
+        public_key: Vec<u8>,
+        signature: Vec<u8>,
+    },
+    RegisterBrowserPassword {
+        pin: Key,
+        username: String,
+        password: String,
         name: String,
         public_key: Vec<u8>,
         signature: Vec<u8>,
@@ -164,6 +181,9 @@ pub enum Request {
     RevokeDevice {
         id: String,
     },
+    IntegrationStatus,
+    IssueIntegration,
+    RevokeIntegration,
     Profile,
     ProfileBackends {
         #[serde(default)]
@@ -221,6 +241,15 @@ pub enum Request {
         chat: String,
         #[serde(default)]
         after: Option<Cursor>,
+    },
+    LatestHistory {
+        chat: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older: Option<HistoryCursor>,
+    },
+    HistoryChanges {
+        chat: String,
+        since: HistoryCursor,
     },
     TurnUpdates {
         chat: String,
@@ -337,6 +366,16 @@ pub enum ErrorCode {
     Storage,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    HostedAccountV1,
+    HermesIntegrationV1,
+    HistoryWindowV1,
+    #[serde(other)]
+    Unknown,
+}
+
 /// Typed JSON of a bounded `ResultStart`/chunks/`ResultComplete` sequence.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -344,6 +383,8 @@ pub enum Outcome {
     Status {
         service: String,
         version: u16,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<Capability>,
     },
     NativeLogin {
         pin: Key,
@@ -359,6 +400,13 @@ pub enum Outcome {
     },
     Revoked {
         current: bool,
+    },
+    IntegrationStatus {
+        bound: bool,
+        last_seen: Option<i64>,
+    },
+    IntegrationIssued {
+        token: String,
     },
     Profile {
         profile: Profile,
@@ -400,6 +448,15 @@ pub enum Outcome {
     History {
         page: Page<Turn>,
     },
+    LatestHistory {
+        page: LatestHistoryPage,
+    },
+    HistoryChanges {
+        items: Vec<Turn>,
+        since: HistoryCursor,
+        more: bool,
+    },
+    HistoryReset,
     TurnUpdates {
         page: Page<TurnUpdate>,
     },
@@ -417,6 +474,31 @@ pub enum Outcome {
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next: Option<Cursor>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LatestHistoryPage {
+    pub items: Vec<Turn>,
+    pub older: Option<HistoryCursor>,
+    /// Change watermark. Clients seed it from the initial page, never from older pages.
+    pub since: HistoryCursor,
+}
+
+/// A server-issued token scoped to the workspace, chat and history query.
+#[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(transparent)]
+pub struct HistoryCursor(String);
+
+impl From<String> for HistoryCursor {
+    fn from(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl AsRef<str> for HistoryCursor {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
 }
 
 /// An opaque SQLite order position encoded as decimal text to preserve 64-bit values in JS.
