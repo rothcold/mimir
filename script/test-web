@@ -11,6 +11,7 @@ script/pnpm typecheck
 script/pnpm test
 script/pnpm test:noise-codec
 script/pnpm build
+node --test tests/web-remote.mjs
 cargo fmt --check --manifest-path web/noise-codec/Cargo.toml
 RUSTFLAGS='--cfg getrandom_backend="custom"' cargo clippy --locked --manifest-path web/noise-codec/Cargo.toml \
   --target wasm32-unknown-unknown --target-dir "$root/.tools/web-codec" -- -D warnings

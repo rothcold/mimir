@@ -21,7 +21,7 @@ The Rust browser listener enables `TCP_NODELAY` on its accepted loopback sockets
 2. Configure the normal Rust process with `ROTHCOLD_NOISE_WS_BIND=127.0.0.1:8767`, `ROTHCOLD_NOISE_WS_HOST=127.0.0.1:8767` and `ROTHCOLD_NOISE_WS_ORIGIN=https://workspace.private.example`. The exact Origin must match the Web site's configuration. Keep `/adapter/*` independently authenticated and loopback-only on `127.0.0.1:8766`.
 3. Start the Web process with `ROTHCOLD_WEB_ORIGIN=https://workspace.private.example`, optional `ROTHCOLD_WEB_PORT` (default 8765), and optional `ROTHCOLD_WEB_CONFIG=/path/to/web.json`. `script/pnpm start` binds only `127.0.0.1`. `ROTHCOLD_WEB_ORIGIN` is the **public HTTPS** origin, even though the ingress forwards to Node over private loopback HTTP. The Web edge does not terminate TLS. Set ingress time, header and connection bounds and permit only the intended private clients.
 
-Operator configuration contains public labels and fixed loopback destinations, not pins or secrets:
+Self-hosted operator configuration contains public labels and fixed loopback destinations, not pins or secrets:
 
 ```json
 {
@@ -35,6 +35,26 @@ Operator configuration contains public labels and fixed loopback destinations, n
 
 Each public `/noise/<configured-id>` is upgrade-only; it maps to the operator's fixed loopback port and configured Host, with literal upstream `GET /noise`. Changing a mapping invalidates that selection's browser key scope even if the display label is unchanged. The edge does not accept a destination URL, a query, an authentication header, cookie, subprotocol or app bytes in the upgrade, and does not negotiate extensions. The Rust connector validates canonical framing, Origin and Host and limits lifetime and packet sizes. Public GETs outside the explicit static asset inventory return 404; `/backends.json` is public deployment configuration only (no server status, identity discovery, pins or authorization).
 
+### Official workspace
+
+For hosted account mode, add an `official` configuration to the same Web stage. For example (replace the example public pin with the verified deployment pin):
+
+```json
+{
+  "defaultBackend": "official",
+  "backends": {
+    "official": { "label": "Rothcold Host", "upstream": "https://host.example.net:9443/noise" }
+  },
+  "official": { "version": 1, "backend": "official", "pin": "<64 lowercase hexadecimal characters>" }
+}
+```
+
+`/backends.json` is trusted public deployment configuration delivered from the established HTTPS site, not discovery from a peer or the Hermes connector. The browser opens the same-origin `/noise/official` socket and verifies the configured pin and `hosted_account_v1` capability before offering username/password sign-in. It never tries owner-token enrollment on that route. Additional manual backends, if configured, retain the independent pin and owner-token flow. Official and manual browser device keys have separate scopes.
+
+The Web stage allows an exact `https://host[:port]/noise` upstream only on the official backend; configure a valid certificate for that name (or IP SAN for an IP literal), and keep the browser's exact `Origin` allowed at Host ingress. Remote mode uses normal TLS verification and does not follow redirects. For a local official Host use `port` and optional `host` instead of `upstream`. The published configuration exposes the same-origin path, not the private upstream. Moving the configured upstream or rotating the pin changes the browser device scope and requires signing in again. Deploy the new pin through the trusted site, never through the socket being verified. Never place passwords, adapter tokens, or integration credentials in the Web stage config or static directory.
+
+On a hosted account with `hermes_integration_v1`, open **Settings → Integration → Connect Hermes** to issue a token once. Copy it directly into the intended Hermes configuration, then hide it or leave Settings. This screen is not connector discovery: obtain the operator's separate HTTPS integration endpoint independently. **Reconnect Hermes** rotates the grant in one operation, so the previous Hermes immediately loses access; **Revoke** removes the grant without affecting Web/iPhone device sessions. The contact time records successful contact, not whether Hermes is currently online. If the issue receipt is lost, reconnect and inspect status before explicitly rotating; the previous token cannot be recovered or replayed.
+
 ## Connect, lose a link, and restore
 
 Run `rothcold-agent noise-pin` only in the intended server's trusted local environment and convey that exact public pin independently of the connector. At **Connect to a server**, choose the administrator-configured backend and enter the independently verified pin. Noise verification precedes service status, any device proof, and owner token input. A changed pin is not adopted automatically. The owner token is discarded after enrollment; it is never a cookie, persisted preference, URL, or bearer. The origin's IndexedDB stores only a structured-cloned non-extractable device signing key, public key and device ID under the backend mapping and verified pin. Incognito or clearing storage can lose the key without revoking the device; revoke old entries from another enrolled device.
@@ -44,6 +64,14 @@ After a live connection is lost, polling stops and that connection's pending req
 All workspace calls and all file bytes (including avatars) use typed Noise. File transfers are serialized on the authorized link; an upload is invisible to messages until its complete receipt. Cancelling between transfer steps sends the typed cancel or closes a lost link. The UI exposes a download only after verifying its exact size, ordered chunks and terminal receipt. Active previews are leased local Blob URLs, never HTTP/Range. `kind=file` is downloaded as opaque data; HTML and SVG do not render inline.
 
 Settings → Profile changes the display names and portraits used in conversations. A visible thread refreshes both identities over Noise, including changes from another device. The owner uses a rounded rectangle; the agent uses a hexagon, including on commentary updates. The Meridian header mark identifies the app and does not change with either profile.
+
+## Windowed thread history
+
+When the verified `Status` advertises `history_window_v1`, opening a thread asks for `latest_history` once and displays the newest page of up to 20 turns immediately. A previous page is read only when scrolling to the top or choosing **Load earlier messages**, and the first visible turn keeps its viewport offset. **Jump to latest** resumes following the newest reply. History polling merges `history_changes` using immutable decimal insertion positions; an unloaded old final does not appear as a new message at the bottom. A reset discards the stale window and obtains a new latest page. Only actual foreground-visible replies qualify for automatic read receipts.
+
+Each authorized connection caches at most six recent latest pages (2 MiB) keyed by thread; a displayed window keeps at most 160 rows and 4 MiB of encoded projections. Extremely long or large histories slide toward the requested older rows, with an explicit jump back to the latest page. Activity is read only on demand or for the current visible live turn when advertised by a projection, never taken from cache for an approval. It is not needed to show a page. Device expiry, logout, disconnection and switching clear the authorized cache. A successful send draws the owner's row by receipt UUID without rereading the window first. Following a lost receipt, a matching UUID discovered in an authorized page clears the pending draft; there is no offline replay or exhaustive backscan. Reopening an older chat or loading earlier pages can be necessary to verify an old receipt. Backends omitting the capability still use the original v1 ascending History and TurnUpdates.
+
+On Mac, preserve these Web behaviors when running the joint fixture; compare Web and iPhone against the frozen [host-v1 vectors](../server/noise-protocol/vectors/host-v1.json), not against the Web implementation. Verify a cold 48/128-turn thread renders the latest page first, a warm switch revalidates, earlier pages do not shift the visual anchor or mark off-screen replies read, a late final updates its original UUID, and a revoked device shows no cached thread. Treat any local timing as environment-specific. This Web implementation does not validate SwiftUI, Keychain or a physical device.
 
 ## Disposable browser checks
 

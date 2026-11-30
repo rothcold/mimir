@@ -231,11 +231,11 @@ export class NoiseLink {
 		);
 		return exchange(bytes, (n) => codec.proof(this.#id, n));
 	}
-	async outcome(message: { type: string }, expected: string) {
+	async outcome(message: { type: string }, ...expected: string[]) {
 		let record = await this.request(message);
 		while (record.kind === "part") record = this.#record(await this.#read());
 		checkError(record);
-		if (record.kind !== "result" || record.value.type !== expected)
+		if (record.kind !== "result" || !expected.includes(record.value.type))
 			throw new Error("Unexpected Noise result.");
 		return record.value;
 	}

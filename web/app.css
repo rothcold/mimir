@@ -722,6 +722,15 @@ summary {
 	overflow: auto;
 	padding-block: 12px;
 }
+.history-older {
+	margin-bottom: var(--s-2);
+}
+.history-latest {
+	display: flex;
+	justify-content: flex-end;
+	padding: var(--s-2) var(--content-pad);
+	border-top: 1px solid var(--line);
+}
 .turn + .turn {
 	border-top: 1px solid var(--line);
 	margin-top: 12px;
@@ -1160,14 +1169,22 @@ summary {
 	font-size: var(--small);
 }
 .settings-connection,
+.settings-integration,
 .settings-appearance {
 	padding-block: 0 16px;
 	margin-bottom: 16px;
 	border-bottom: 1px solid var(--line);
 }
+.settings-integration,
 .settings-appearance {
 	display: grid;
 	gap: var(--s-2);
+}
+.integration-reveal {
+	display: grid;
+	gap: var(--s-2);
+	justify-items: start;
+	overflow-wrap: anywhere;
 }
 .settings-actions {
 	margin-top: 12px;
@@ -2378,6 +2395,7 @@ header {
 	display: none;
 }
 .settings-connection,
+.settings-integration,
 .settings-appearance,
 .profile-identity,
 .profile-backend {

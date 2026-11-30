@@ -10,6 +10,12 @@ import type {
 	WorkspaceDirectory,
 } from "./chat.ts";
 import {
+	HistoryCache,
+	type HistoryDelta,
+	type HistoryPage,
+	retainLiveActivity,
+} from "./history-window.ts";
+import {
 	type BrowserDevice,
 	loadDevice,
 	removeDevice,
@@ -31,10 +37,11 @@ export type Backend = {
 	path: string;
 	scope: string;
 };
-export type Selection = { backend: Backend; pin: string };
+export type Selection = { backend: Backend; pin: string; official?: true };
 export async function configuredBackends(): Promise<{
 	defaultBackend: string;
 	backends: Backend[];
+	official?: { version: 1; backend: string; pin: string };
 }> {
 	if (location.protocol !== "https:" || !isSecureContext)
 		throw new Error("Open the trusted HTTPS workspace to connect.");
@@ -46,6 +53,7 @@ export async function configuredBackends(): Promise<{
 	return res.json();
 }
 
+export type IntegrationStatus = { bound: boolean; last_seen: number | null };
 export type Device = {
 	id: string;
 	name: string;
@@ -159,6 +167,9 @@ type Commands = {
 	read_thread: [{ chat: string }, "ok", object];
 	read_reply: [{ chat: string; id: string }, "ok", object];
 	revoke_device: [{ id: string }, "revoked", { current: boolean }];
+	integration_status: [object, "integration_status", IntegrationStatus];
+	issue_integration: [object, "integration_issued", { token: string }];
+	revoke_integration: [object, "ok", object];
 	logout: [object, "ok", object];
 };
 const outcomes: { [K in keyof Commands]: Commands[K][1] } = {
@@ -186,6 +197,9 @@ const outcomes: { [K in keyof Commands]: Commands[K][1] } = {
 	read_thread: "ok",
 	read_reply: "ok",
 	revoke_device: "revoked",
+	integration_status: "integration_status",
+	issue_integration: "integration_issued",
+	revoke_integration: "ok",
 	logout: "ok",
 };
 const reads = new Set<keyof Commands>([
@@ -198,6 +212,7 @@ const reads = new Set<keyof Commands>([
 	"profile_backends",
 	"slash_catalog",
 	"devices",
+	"integration_status",
 ]);
 export type ConnectionLoss = { uncertain: boolean };
 class LocalFileError extends Error {}
@@ -205,8 +220,8 @@ const lost = () =>
 	new Error("The secure connection closed. Reconnect before continuing.");
 
 const flag = (value: boolean) => (value ? (1 as const) : (0 as const));
-export const selectionKey = ({ backend, pin }: Selection) =>
-	`${location.origin}/${backend.scope}/${pin}`;
+export const selectionKey = ({ backend, pin, official }: Selection) =>
+	`${location.origin}/${official ? "official/" : ""}${backend.scope}/${pin}`;
 
 async function pages<T>(
 	load: (after: string | null) => Promise<Page<T>>,
@@ -261,6 +276,7 @@ const mimeByKind = {
 
 export class WorkspaceClient {
 	readonly key: string;
+	readonly historyCache = new HistoryCache();
 	readonly #pin: number[];
 	readonly #lifetime = new AbortController();
 	#link?: NoiseLink;
@@ -270,6 +286,7 @@ export class WorkspaceClient {
 	#onExpired?: (error: SessionExpired) => void;
 	#onLost?: (loss: ConnectionLoss) => void;
 	#mutating = false;
+	#capabilities = new Set<string>();
 	constructor(readonly selection: Selection) {
 		if (!/^[0-9a-f]{64}$/.test(selection.pin))
 			throw new Error(
@@ -283,6 +300,9 @@ export class WorkspaceClient {
 	get signal() {
 		return this.#lifetime.signal;
 	}
+	supports(capability: string) {
+		return this.#capabilities.has(capability);
+	}
 	get authorized() {
 		return !!this.#device;
 	}
@@ -295,6 +315,8 @@ export class WorkspaceClient {
 	close() {
 		this.#lifetime.abort(lost());
 		this.#device = undefined;
+		this.#capabilities.clear();
+		this.historyCache.clear();
 		this.#link?.close();
 	}
 	#lost() {
@@ -319,16 +341,39 @@ export class WorkspaceClient {
 		link.onClosed = () => this.#lost();
 		return link;
 	}
-	async check() {
+	async #verifyService() {
+		const link = await this.#open();
 		try {
-			const link = await this.#open();
 			const status = (await link.outcome({ type: "status" }, "status")) as {
-				type: string;
+				type: "status";
 				service: string;
 				version: number;
+				capabilities?: string[];
 			};
 			if (status.service !== "rothcold-agent" || status.version !== 1)
 				throw new Error("Unsupported Noise service or version.");
+			if (
+				status.capabilities !== undefined &&
+				(!Array.isArray(status.capabilities) ||
+					!status.capabilities.every(
+						(capability) => typeof capability === "string",
+					))
+			)
+				throw new Error("Invalid Noise capabilities.");
+			this.#capabilities = new Set(status.capabilities);
+			if (this.selection.official && !this.supports("hosted_account_v1"))
+				throw new Error(
+					"The verified server does not support official account sign-in.",
+				);
+			return link;
+		} catch (error) {
+			link.close();
+			throw error;
+		}
+	}
+	async check() {
+		try {
+			const link = await this.#verifyService();
 			const device = await loadDevice(this.key);
 			if (device) {
 				try {
@@ -338,6 +383,7 @@ export class WorkspaceClient {
 						throw error;
 					link.close();
 					await removeDevice(this.key, device.id);
+					if (this.selection.official) await this.#verifyService();
 					return new SessionExpired();
 				}
 				if (!link.open) throw lost();
@@ -362,8 +408,18 @@ export class WorkspaceClient {
 		if (result.device.id !== device.id)
 			throw new Error("Invalid restored device receipt.");
 	}
-	async enroll(ownerToken: string, name: string) {
-		const link = this.#link?.open ? this.#link : await this.#open();
+	async enroll(
+		credentials:
+			| { owner_token: string }
+			| { username: string; password: string },
+		name: string,
+	) {
+		const passwordLogin = "password" in credentials;
+		if (passwordLogin !== !!this.selection.official)
+			throw new Error(
+				"The selected server does not accept this sign-in method.",
+			);
+		const link = this.#link?.open ? this.#link : await this.#verifyService();
 		try {
 			const keys = await crypto.subtle.generateKey(
 				{ name: "ECDSA", namedCurve: "P-256" },
@@ -382,17 +438,20 @@ export class WorkspaceClient {
 				privateKey: keys.privateKey,
 			};
 			const message = {
-				type: "register_browser",
+				type: passwordLogin ? "register_browser_password" : "register_browser",
 				pin: this.#pin,
-				owner_token: ownerToken,
 				name,
 				...(await browserProof(link, device)),
 			};
 			let result: { type: string; device: Device };
 			try {
-				result = (await link.outcome(message, "device")) as typeof result;
+				result = (await link.outcome(
+					{ ...message, ...credentials },
+					"device",
+				)) as typeof result;
 			} finally {
-				message.owner_token = "";
+				if ("password" in credentials) credentials.password = "";
+				else credentials.owner_token = "";
 			}
 			try {
 				await saveDevice(this.key, { ...device, id: result.device.id });
@@ -517,6 +576,58 @@ export class WorkspaceClient {
 			chats: chats.map((item) => ({ ...item, archived: flag(item.archived) })),
 		};
 	}
+	async latestHistory(chat: string, signal: AbortSignal, older?: string) {
+		return this.#run(async (link) => {
+			const request = { type: "latest_history", chat, older };
+			const result = (await link.outcome(request, "latest_history")) as {
+				type: "latest_history";
+				page: HistoryPage;
+			};
+			return result.page;
+		}, signal);
+	}
+	async historyChanges(chat: string, since: string, signal: AbortSignal) {
+		return this.#run(async (link) => {
+			const request = { type: "history_changes", chat, since };
+			return (await link.outcome(
+				request,
+				"history_changes",
+				"history_reset",
+			)) as HistoryDelta | { type: "history_reset" };
+		}, signal);
+	}
+	async historyActivity(chat: string, turn: string, signal: AbortSignal) {
+		let updates: TurnUpdate[] = [];
+		let after: string | null = null;
+		do {
+			const { page }: { page: Page<TurnUpdate> } = await this.call(
+				"turn_updates",
+				{ chat, turn, after },
+				signal,
+			);
+			if (page.next !== null && page.next === after)
+				throw new Error("Noise activity did not advance its cursor.");
+			updates = retainLiveActivity([...updates, ...page.items]);
+			after = page.next;
+		} while (after !== null);
+		return updates;
+	}
+	recordTurnReceipt(
+		chat: string,
+		draft: Draft,
+		attachments: Attachment[],
+		fresh: boolean,
+	) {
+		if (!this.supports("history_window_v1") || !this.authorized) return;
+		this.historyCache.recordReceipt(chat, {
+			id: draft.id,
+			text: draft.text,
+			attachments,
+			state: "queued",
+			answer: null,
+			fresh,
+		});
+	}
 	async history(chat: string, signal?: AbortSignal): Promise<Turn[]> {
 		const turns = await pages(
 			async (after) =>
@@ -583,7 +694,7 @@ export class WorkspaceClient {
 			(await this.call("update_profile", { [role]: patch })).profile,
 		);
 	}
-	async send(chat: string, draft: Draft) {
+	async send(chat: string, draft: Draft, attachments: Attachment[]) {
 		const words = draft.text.trim().toLowerCase().split(/\s+/);
 		if (isApprovalDraft(words[0])) {
 			const choice = approvalChoice(words.join(" "));
@@ -593,7 +704,12 @@ export class WorkspaceClient {
 				);
 			return this.call("decide_approval", { chat, id: draft.approval, choice });
 		}
-		return this.call("send_turn", { chat, message: message(draft) });
+		const receipt = await this.call("send_turn", {
+			chat,
+			message: message(draft),
+		});
+		if (receipt.id !== draft.id) throw new Error("Invalid Noise send receipt.");
+		this.recordTurnReceipt(chat, draft, attachments, receipt.fresh);
 	}
 	upload(file: File, purpose: "turn" | "avatar", signal?: AbortSignal) {
 		if (file.size > (purpose === "avatar" ? 5 : 25) * MiB)

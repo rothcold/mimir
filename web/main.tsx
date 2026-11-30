@@ -1,65 +1,67 @@
-import {
-	configuredBackends,
-	isApprovalDraft,
-	message,
-	selectionKey,
-	WorkspaceClient,
-	type Backend,
-	type Choice,
-	type Selection,
-} from "./noise-workspace.ts";
 import type { JSONContent } from "@tiptap/core";
 import {
+	type FormEvent,
+	type FormEventHandler,
+	type ReactNode,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
-	type FormEvent,
-	type FormEventHandler,
-	type RefObject,
-	type ReactNode,
 } from "react";
-import { ReplyBody, foreground, useBrowserAlerts } from "./reply-attention.tsx";
-import { isPlainLinkClick, WorkspaceNav } from "./workspace-nav.tsx";
-import { WorkspaceIcon } from "./workspace-icon.tsx";
-import { MeridianMark, OrbitalPlate } from "./orbital.tsx";
-import { WorkspaceSearch } from "./workspace-search.tsx";
-import {
-	activeDirectory,
-	ArchivePane,
-	archivedThreadReason,
-} from "./workspace-archive.tsx";
-import { fallbackName, IdentityAvatar, ProfileSettings } from "./profile.tsx";
-import {
-	AttachFiles,
-	PendingAttachments,
-	SentAttachments,
-	attachmentDraft,
-	type AttachmentDrafts,
-	type SetAttachmentDrafts,
-} from "./turn-media.tsx";
 import { createRoot } from "react-dom/client";
 import {
+	type Archived,
+	type Channel,
+	type Chat,
+	type Draft,
+	type InboxEvent,
+	type Profile,
 	pending,
 	replyDraft,
 	requestFor,
-	type Archived,
-	type Chat,
-	type Channel,
-	type InboxEvent,
-	type WorkspaceDirectory,
-	type Profile,
-	type Draft,
 	type Turn,
 	type TurnUpdate,
+	type WorkspaceDirectory,
 } from "./chat.ts";
-import { Markdown } from "./markdown.tsx";
 import {
 	ComposerEditor,
-	composerLimit,
 	type ComposerEditorHandle,
+	composerLimit,
 } from "./composer-editor.tsx";
+import { Markdown } from "./markdown.tsx";
+import {
+	type Backend,
+	type Choice,
+	configuredBackends,
+	type IntegrationStatus,
+	isApprovalDraft,
+	message,
+	type Selection,
+	selectionKey,
+	WorkspaceClient,
+} from "./noise-workspace.ts";
+import { MeridianMark, OrbitalPlate } from "./orbital.tsx";
+import { fallbackName, IdentityAvatar, ProfileSettings } from "./profile.tsx";
+import { foreground, ReplyBody, useBrowserAlerts } from "./reply-attention.tsx";
+import {
+	AttachFiles,
+	type AttachmentDrafts,
+	attachmentDraft,
+	PendingAttachments,
+	SentAttachments,
+	type SetAttachmentDrafts,
+} from "./turn-media.tsx";
+import { useHistoryWindow, type WindowTurn } from "./use-history-window.ts";
+import {
+	ArchivePane,
+	activeDirectory,
+	archivedThreadReason,
+} from "./workspace-archive.tsx";
+import { WorkspaceIcon } from "./workspace-icon.tsx";
+import { isPlainLinkClick, WorkspaceNav } from "./workspace-nav.tsx";
+import { WorkspaceSearch } from "./workspace-search.tsx";
 import "./app.css";
 
 // Literal clipboard content stays local; requests contain only the serialized Markdown.
@@ -576,6 +578,7 @@ type ConversationProps = {
 type ThreadAlerts = ReturnType<typeof useBrowserAlerts>;
 
 function useConversationHistory(
+	enabled: boolean,
 	chat: string,
 	server: WorkspaceClient,
 	report: Report,
@@ -585,6 +588,7 @@ function useConversationHistory(
 	const [revision, reload] = useState(0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each successful POST invalidates the current history revision
 	useEffect(() => {
+		if (!enabled) return;
 		const controller = new AbortController();
 		let timer: number | undefined;
 		let reading = false;
@@ -621,7 +625,7 @@ function useConversationHistory(
 			clearTimeout(timer);
 			document.removeEventListener("visibilitychange", onVisibility);
 		};
-	}, [chat, server, report, revision, newest]);
+	}, [enabled, chat, server, report, revision, newest]);
 	return { turns, invalidate: () => reload((n) => n + 1) };
 }
 
@@ -688,6 +692,7 @@ function ReplyComposer({
 	server,
 	drafts,
 	turns,
+	verifiedHistory,
 	attachmentDrafts,
 	setAttachmentDrafts,
 	report,
@@ -701,7 +706,8 @@ function ReplyComposer({
 	| "setAttachmentDrafts"
 	| "report"
 > & {
-	turns: Turn[] | null;
+	turns: WindowTurn[] | null;
+	verifiedHistory: boolean;
 	sent: () => void;
 }) {
 	const editor = useRef<ComposerEditorHandle>(null);
@@ -713,6 +719,20 @@ function ReplyComposer({
 		server,
 		report,
 	);
+	const localDraft = drafts.get(chat.id);
+	const foundPrevious =
+		verifiedHistory &&
+		!!localDraft &&
+		turns?.some(
+			(turn) => turn.receipt === undefined && turn.id === localDraft.id,
+		);
+	useEffect(() => {
+		if (!foundPrevious || drafts.get(chat.id) !== localDraft) return;
+		drafts.delete(chat.id);
+		setAttachmentDrafts((all) => ({ ...all, [chat.id]: [] }));
+		editor.current?.clear();
+		report("Your previous send was saved. It was not sent again.");
+	}, [chat.id, drafts, foundPrevious, localDraft, report, setAttachmentDrafts]);
 	const blocked = !turns || busy;
 	return (
 		<form
@@ -728,7 +748,11 @@ function ReplyComposer({
 					draft,
 					literalDraft(drafts.get(chat.id)),
 				);
-				await server.send(chat.id, draft);
+				await server.send(
+					chat.id,
+					draft,
+					files.entries.flatMap(({ item }) => (item ? [item] : [])),
+				);
 				// A reopened composer may still hold this draft. Leave the entire request
 				// intact so its explicit retry keeps the same ID and attachments.
 				if (!form.isConnected || drafts.get(chat.id) !== draft) return;
@@ -796,8 +820,10 @@ function PendingTurn({
 	stopWaiting,
 	report,
 	next,
+	verified,
 }: Pick<TurnActions, "stopWaiting"> & {
-	turn: Turn;
+	turn: WindowTurn;
+	verified: boolean;
 	report: Report;
 	next?: string;
 }) {
@@ -806,10 +832,14 @@ function PendingTurn({
 		<>
 			<p className="status-line" data-state={turn.state}>
 				<small className="turn-status">
-					{working ? "Accepted by Hermes. Working…" : statuses[turn.state]}
+					{turn.receipt === false
+						? "Saved. Checking current status…"
+						: working
+							? "Accepted by Hermes. Working…"
+							: statuses[turn.state]}
 				</small>
 			</p>
-			{turn.state === "unknown" && (
+			{turn.state === "unknown" && verified && (
 				<Recovery
 					next={next}
 					report={report}
@@ -825,13 +855,15 @@ function TurnActivity({
 	profile,
 	mediaClient,
 	decide,
+	browse,
 }: {
 	turn: Turn;
 	profile: Profile | undefined;
 	mediaClient: WorkspaceClient;
 	decide: TurnActions["decide"];
+	browse?: { open: boolean; toggle: () => void };
 }) {
-	if (!turn.updates.length) return null;
+	if (!turn.updates.length && !browse) return null;
 	const agentName = profile?.agent.name || fallbackName.agent;
 	const activity = (
 		<ActivityList
@@ -842,6 +874,25 @@ function TurnActivity({
 			decide={turn.answer === null ? decide : undefined}
 		/>
 	);
+	if (browse)
+		return (
+			<div className="activity-details">
+				<button
+					type="button"
+					className="quiet"
+					aria-expanded={browse.open}
+					onClick={browse.toggle}
+				>
+					Activity
+				</button>
+				{browse.open &&
+					(turn.updates.length ? (
+						activity
+					) : (
+						<p className="hint">Checking turn activity…</p>
+					))}
+			</div>
+		);
 	if (turn.answer === null) return activity;
 	const label = turn.updates.length === 1 ? "update" : "updates";
 	return (
@@ -862,7 +913,7 @@ function OwnerTurn({
 	report,
 }: {
 	turn: Turn;
-	sequence: string;
+	sequence?: string;
 	profile?: Profile;
 	mediaClient: WorkspaceClient;
 	report: Report;
@@ -879,7 +930,9 @@ function OwnerTurn({
 				<span className="speaker-name">
 					{profile?.owner.name || fallbackName.owner}
 				</span>
-				<span className="turn-index">Message / {sequence}</span>
+				<span className="turn-index">
+					Message{sequence && ` / ${sequence}`}
+				</span>
 			</p>
 			{turn.text && <p className="message">{turn.text}</p>}
 			{turn.attachments && (
@@ -911,12 +964,16 @@ function TurnArticle({
 	workspace,
 	actions,
 	next,
+	verified,
+	browse,
 }: {
-	turn: Turn;
-	sequence: string;
+	turn: WindowTurn;
+	sequence?: string;
 	workspace: TurnTimelineProps;
 	actions: TurnActions;
 	next?: string;
+	verified: boolean;
+	browse?: { open: boolean; toggle: () => void };
 }) {
 	const {
 		chat,
@@ -931,7 +988,7 @@ function TurnArticle({
 	const answered = turn.answer !== null;
 	const delivered = answered && !turn.text && !turn.attachments?.length;
 	return (
-		<article className="turn">
+		<article className="turn" data-turn={turn.id}>
 			<OwnerTurn
 				turn={turn}
 				sequence={sequence}
@@ -950,7 +1007,8 @@ function TurnArticle({
 						{profile?.agent.name || fallbackName.agent}
 					</span>
 					<span className="turn-index">
-						{delivered ? "Delivery" : "Reply"} / {sequence}
+						{delivered ? "Delivery" : "Reply"}
+						{sequence && ` / ${sequence}`}
 					</span>
 					{answered && turn.state === "released" && (
 						<span className="push-tag">
@@ -964,6 +1022,7 @@ function TurnArticle({
 					profile={profile}
 					mediaClient={mediaClient}
 					decide={actions.decide}
+					browse={browse}
 				/>
 				{turn.answer === null ? (
 					<PendingTurn
@@ -971,6 +1030,7 @@ function TurnArticle({
 						stopWaiting={actions.stopWaiting}
 						report={report}
 						next={next}
+						verified={verified}
 					/>
 				) : (
 					<ReplyBody
@@ -991,48 +1051,160 @@ function TurnArticle({
 	);
 }
 
+type WindowHistory = ReturnType<typeof useHistoryWindow>;
+type TurnAnchor = { id: string; offset: number };
+function anchorTurn(timeline: HTMLDivElement): TurnAnchor | undefined {
+	const top = timeline.getBoundingClientRect().top;
+	for (const row of timeline.querySelectorAll<HTMLElement>("[data-turn]")) {
+		const bounds = row.getBoundingClientRect();
+		if (bounds.bottom > top && row.dataset.turn)
+			return { id: row.dataset.turn, offset: bounds.top - top };
+	}
+}
+
 function TurnTimeline({
 	turns,
 	follow,
 	workspace,
 	actions,
+	history,
 }: {
-	turns: Turn[] | null;
+	turns: WindowTurn[] | null;
 	follow: RefObject<boolean>;
 	workspace: TurnTimelineProps;
 	actions: TurnActions;
+	history?: WindowHistory;
 }) {
 	const timeline = useRef<HTMLDivElement>(null);
+	const before = useRef<TurnAnchor>(undefined);
+	const previousTop = useRef(0);
+	const [following, setFollowing] = useState(true);
+	const setVisible = history?.setVisible;
+	const turnIds = history && turns?.map(({ id }) => id).join(" ");
+	// Reobserve newly mounted rows, not versions of the same turn.
+	useEffect(() => {
+		const root = timeline.current;
+		if (!root || !setVisible) return;
+		const visible = new Set<string>();
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					const id = (entry.target as HTMLElement).dataset.turn;
+					if (id && entry.isIntersecting) visible.add(id);
+					else if (id) visible.delete(id);
+				}
+				setVisible([...visible].sort());
+			},
+			{ root },
+		);
+		for (const row of root.querySelectorAll("[data-turn]"))
+			observer.observe(row);
+		if (!turnIds) setVisible([]);
+		return () => observer.disconnect();
+	}, [turnIds, setVisible]);
 	useLayoutEffect(() => {
 		const el = timeline.current;
-		if (el && turns && follow.current) el.scrollTop = el.scrollHeight;
-	}, [turns, follow]);
+		if (!el) return;
+		if (!turns) {
+			follow.current = true;
+			setFollowing(true);
+		}
+		const anchor = before.current;
+		before.current = undefined;
+		if (anchor) {
+			const row = Array.from(
+				el.querySelectorAll<HTMLElement>("[data-turn]"),
+			).find((node) => node.dataset.turn === anchor.id);
+			if (row)
+				el.scrollTop +=
+					row.getBoundingClientRect().top -
+					el.getBoundingClientRect().top -
+					anchor.offset;
+		} else if (turns && follow.current) {
+			if (!following) setFollowing(true);
+			el.scrollTop = el.scrollHeight;
+		}
+		previousTop.current = el.scrollTop;
+	}, [turns, following, follow]);
+	function loadOlder() {
+		history?.loadOlder(() => {
+			if (timeline.current) before.current = anchorTurn(timeline.current);
+			follow.current = false;
+			setFollowing(false);
+		});
+	}
+	function showLatest() {
+		follow.current = true;
+		setFollowing(true);
+		if (timeline.current && history?.atLatest)
+			timeline.current.scrollTop = timeline.current.scrollHeight;
+		history?.showLatest();
+	}
 	const queued = turns?.find((row) => row.state === "queued")?.text;
 	return (
-		<div
-			id="turns"
-			ref={timeline}
-			onScroll={(event) => {
-				const el = event.currentTarget;
-				follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-			}}
-		>
-			{turns?.length === 0 && (
-				<p className="empty">
-					This thread is ready. Send a message when you want Hermes to begin.
-				</p>
+		<>
+			<div
+				id="turns"
+				ref={timeline}
+				onScroll={(event) => {
+					const el = event.currentTarget;
+					follow.current =
+						el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+					if (history) setFollowing(follow.current);
+					const nearTop =
+						el.scrollTop <= 24 && el.scrollTop < previousTop.current;
+					previousTop.current = el.scrollTop;
+					if (nearTop && history?.hasOlder) loadOlder();
+				}}
+			>
+				{history?.hasOlder && (
+					<button
+						className="quiet history-older"
+						type="button"
+						onClick={loadOlder}
+						disabled={history.loadingOlder}
+					>
+						{history.loadingOlder
+							? "Loading earlier messages…"
+							: "Load earlier messages"}
+					</button>
+				)}
+				{turns?.length === 0 && (
+					<p className="empty">
+						This thread is ready. Send a message when you want Hermes to begin.
+					</p>
+				)}
+				{turns?.map((turn, index) => (
+					<TurnArticle
+						key={turn.id}
+						turn={turn}
+						sequence={history ? undefined : String(index + 1).padStart(2, "0")}
+						workspace={workspace}
+						actions={actions}
+						next={queued}
+						verified={history?.verified ?? true}
+						browse={
+							history &&
+							turn.has_updates &&
+							(turn.answer !== null ||
+								(turn.state !== "accepted" && turn.state !== "reserved"))
+								? {
+										open: history.openedActivity === turn.id,
+										toggle: () => history.toggleActivity(turn.id),
+									}
+								: undefined
+						}
+					/>
+				))}
+			</div>
+			{history && (!following || !history.atLatest) && (
+				<div className="history-latest">
+					<button className="quiet" type="button" onClick={showLatest}>
+						Jump to latest
+					</button>
+				</div>
 			)}
-			{turns?.map((turn, index) => (
-				<TurnArticle
-					key={turn.id}
-					turn={turn}
-					sequence={String(index + 1).padStart(2, "0")}
-					workspace={workspace}
-					actions={actions}
-					next={queued}
-				/>
-			))}
-		</div>
+		</>
 	);
 }
 
@@ -1076,12 +1248,17 @@ function Conversation(props: ConversationProps) {
 	} = props;
 	const archiveReason = archivedThreadReason(chat, channel);
 	const [controlsOpen, setControlsOpen] = useState(false);
-	const { turns, invalidate } = useConversationHistory(
+	const windowed = server.supports("history_window_v1");
+	const newest = events[0]?.request;
+	const window = useHistoryWindow(windowed, chat.id, server, report, newest);
+	const legacy = useConversationHistory(
+		!windowed,
 		chat.id,
 		server,
 		report,
-		events[0]?.request,
+		newest,
 	);
+	const { turns, invalidate } = windowed ? window : legacy;
 	const follow = useRef(true);
 	return (
 		<section className="conversation" aria-labelledby="thread-heading">
@@ -1104,6 +1281,7 @@ function Conversation(props: ConversationProps) {
 			<TurnTimeline
 				turns={turns}
 				follow={follow}
+				history={windowed ? window : undefined}
 				workspace={{ ...props, obscured: props.obscured || controlsOpen }}
 				actions={threadActions(chat.id, server, report, invalidate)}
 			/>
@@ -1115,9 +1293,11 @@ function Conversation(props: ConversationProps) {
 				<ReplyComposer
 					{...props}
 					turns={turns}
+					verifiedHistory={windowed && window.verified}
 					sent={() => {
 						follow.current = true;
-						invalidate();
+						if (windowed) window.sent();
+						else invalidate();
 					}}
 				/>
 			)}
@@ -1133,7 +1313,7 @@ type WorkspaceProps = {
 	setAttachmentDrafts: SetAttachmentDrafts;
 	report: Report;
 	expire: Report;
-	changeServer: () => void;
+	changeServer?: () => void;
 	drafts: Map<string, Draft>;
 };
 
@@ -1787,6 +1967,12 @@ function NewThreadComposer({
 				});
 				if (!workspace.current?.isConnected) return;
 				recordThread(thread);
+				server.recordTurnReceipt(
+					thread.id,
+					draft,
+					firstFiles.entries.flatMap(({ item }) => (item ? [item] : [])),
+					thread.fresh,
+				);
 				if (drafts.get(key) !== draft) return;
 				drafts.delete(key);
 				firstFiles.clear();
@@ -2331,6 +2517,145 @@ function AppearanceSettings() {
 	);
 }
 
+function integrationStatusText(status: IntegrationStatus | undefined) {
+	if (!status) return "Checking authorization…";
+	if (!status.bound) return "Not authorized.";
+	if (status.last_seen === null)
+		return "Authorized. Hermes has not contacted Host yet.";
+	return `Authorized. Last contact ${new Date(status.last_seen * 1000).toLocaleString()}.`;
+}
+
+function IntegrationSettings({
+	server,
+	report,
+}: {
+	server: WorkspaceClient;
+	report: Report;
+}) {
+	const [status, setStatus] = useState<IntegrationStatus>();
+	const [token, reveal] = useState<string>();
+	const [confirm, setConfirm] = useState<"rotate" | "revoke">();
+	const { busy, submit } = useSubmit(report);
+	useEffect(() => {
+		if (busy) return;
+		const interest = new AbortController();
+		let timer: ReturnType<typeof setTimeout>;
+		const refresh = async () => {
+			try {
+				const status = await server.call(
+					"integration_status",
+					{},
+					interest.signal,
+				);
+				if (interest.signal.aborted) return;
+				setStatus(status);
+				if (!status.bound) reveal(undefined);
+			} catch (error) {
+				if (!interest.signal.aborted && !server.signal.aborted)
+					report(failure(error));
+			} finally {
+				if (!interest.signal.aborted && !server.signal.aborted)
+					timer = setTimeout(refresh, 5000);
+			}
+		};
+		void refresh();
+		return () => {
+			interest.abort();
+			clearTimeout(timer);
+		};
+	}, [busy, report, server]);
+	async function issue() {
+		reveal(undefined);
+		const result = await server.call("issue_integration", {});
+		setConfirm(undefined);
+		setStatus({ bound: true, last_seen: null });
+		reveal(result.token);
+	}
+	async function revoke() {
+		reveal(undefined);
+		await server.call("revoke_integration", {});
+		setConfirm(undefined);
+		setStatus({ bound: false, last_seen: null });
+	}
+	return (
+		<section
+			className="settings-integration"
+			aria-labelledby="integration-heading"
+		>
+			<h2 id="integration-heading">Hermes integration</h2>
+			<p aria-live="polite">{integrationStatusText(status)}</p>
+			{token && (
+				<div className="integration-reveal">
+					<p>
+						Copy this token to your Hermes configuration. It will not be shown
+						again.
+					</p>
+					<code id="hermes-integration-token">{token}</code>
+					<button type="button" onClick={() => reveal(undefined)}>
+						Hide token
+					</button>
+				</div>
+			)}
+			{confirm ? (
+				<form
+					method="post"
+					onSubmit={submit(confirm === "rotate" ? issue : revoke)}
+				>
+					<p>
+						The old authorization stops working. An uncertain turn is not
+						automatically sent again.
+					</p>
+					<div className="settings-actions">
+						<button type="submit" className="danger-action" disabled={busy}>
+							{confirm === "rotate"
+								? "Rotate integration token"
+								: "Revoke Hermes access"}
+						</button>
+						<button
+							type="button"
+							className="quiet"
+							onClick={() => setConfirm(undefined)}
+							disabled={busy}
+						>
+							Cancel
+						</button>
+					</div>
+				</form>
+			) : status?.bound ? (
+				<div className="settings-actions">
+					<button
+						type="button"
+						disabled={busy}
+						onClick={() => setConfirm("rotate")}
+					>
+						Reconnect Hermes
+					</button>
+					<button
+						type="button"
+						className="danger-action"
+						disabled={busy}
+						onClick={() => setConfirm("revoke")}
+					>
+						Revoke
+					</button>
+				</div>
+			) : (
+				status && (
+					<form
+						method="post"
+						className="settings-actions"
+						onSubmit={submit(issue)}
+					>
+						<button type="submit" className="primary-action" disabled={busy}>
+							Connect Hermes
+						</button>
+					</form>
+				)
+			)}
+		</section>
+	);
+}
+
 function DeviceSettings({
 	server,
 	report,
@@ -2341,11 +2666,13 @@ function DeviceSettings({
 	server: WorkspaceClient;
 	report: Report;
 	logout: () => void;
-	changeServer: () => void;
+	changeServer?: () => void;
 	children: ReactNode;
 }) {
 	const [devices, setDevices] = useState<Devices>();
 	const { busy, submit } = useSubmit(report);
+	const integration =
+		server.selection.official && server.supports("hermes_integration_v1");
 	useEffect(() => {
 		let active = true;
 		void server.devices().then(
@@ -2373,6 +2700,7 @@ function DeviceSettings({
 						["connection", "Connection"],
 						["appearance", "Appearance"],
 						["profile-heading", "Profile"],
+						...(integration ? [["integration-heading", "Integration"]] : []),
 						["device-list", "Device sessions"],
 					].map(([id, name], i) => (
 						<button
@@ -2393,14 +2721,16 @@ function DeviceSettings({
 						Connected to <strong>{server.selection.backend.label}</strong>
 					</p>
 					<div className="settings-actions">
-						<button
-							type="button"
-							className="quiet"
-							onClick={changeServer}
-							disabled={busy}
-						>
-							Change server
-						</button>
+						{changeServer && (
+							<button
+								type="button"
+								className="quiet"
+								onClick={changeServer}
+								disabled={busy}
+							>
+								Change server
+							</button>
+						)}
 						<form
 							method="post"
 							onSubmit={submit(async () => {
@@ -2417,6 +2747,7 @@ function DeviceSettings({
 				</div>
 				<AppearanceSettings />
 				{children}
+				{integration && <IntegrationSettings server={server} report={report} />}
 				<h2 id="device-list">Device sessions</h2>
 				{devices && (
 					<ul className="items">
@@ -2509,6 +2840,7 @@ function ConnectScreen({
 	busy,
 	submit,
 	cancel,
+	openOfficial,
 }: {
 	backends: Backend[];
 	selected: string;
@@ -2518,6 +2850,7 @@ function ConnectScreen({
 	busy: boolean;
 	submit: FormEventHandler<HTMLFormElement>;
 	cancel?: () => void;
+	openOfficial?: FormEventHandler<HTMLFormElement>;
 }) {
 	return (
 		<section id="gate">
@@ -2577,20 +2910,29 @@ function ConnectScreen({
 					)}
 				</div>
 			</form>
+			{openOfficial && (
+				<form method="post" onSubmit={openOfficial}>
+					<button type="submit" className="quiet" disabled={busy}>
+						Open official workspace
+					</button>
+				</form>
+			)}
 		</section>
 	);
 }
 
 function LoginScreen({
 	backend,
+	official,
 	busy,
 	submit,
 	changeServer,
 }: {
 	backend: Backend;
+	official: boolean;
 	busy: boolean;
 	submit: FormEventHandler<HTMLFormElement>;
-	changeServer: () => void;
+	changeServer?: () => void;
 }) {
 	return (
 		<section id="gate">
@@ -2600,17 +2942,43 @@ function LoginScreen({
 				Connected to <strong>{backend.label}</strong> with a verified Noise pin.
 			</p>
 			<form method="post" onSubmit={submit}>
-				<div className="gate-field">
-					<label htmlFor="token">Owner token</label>
-					<input
-						id="token"
-						name="token"
-						type="password"
-						required
-						maxLength={512}
-						autoComplete="off"
-					/>
-				</div>
+				{official ? (
+					<>
+						<div className="gate-field">
+							<label htmlFor="username">Username</label>
+							<input
+								id="username"
+								name="username"
+								required
+								maxLength={128}
+								autoComplete="username"
+							/>
+						</div>
+						<div className="gate-field">
+							<label htmlFor="password">Password</label>
+							<input
+								id="password"
+								name="password"
+								type="password"
+								required
+								maxLength={512}
+								autoComplete="off"
+							/>
+						</div>
+					</>
+				) : (
+					<div className="gate-field">
+						<label htmlFor="token">Owner token</label>
+						<input
+							id="token"
+							name="token"
+							type="password"
+							required
+							maxLength={512}
+							autoComplete="off"
+						/>
+					</div>
+				)}
 				<div className="gate-field">
 					<label htmlFor="device-name">Device name (optional)</label>
 					<input
@@ -2624,14 +2992,16 @@ function LoginScreen({
 					<button className="primary-action" type="submit" disabled={busy}>
 						Open workspace
 					</button>
-					<button
-						type="button"
-						className="quiet"
-						disabled={busy}
-						onClick={changeServer}
-					>
-						Change server
-					</button>
+					{changeServer && (
+						<button
+							type="button"
+							className="quiet"
+							disabled={busy}
+							onClick={changeServer}
+						>
+							{official ? "Use self-hosted server" : "Change server"}
+						</button>
+					)}
 				</div>
 			</form>
 		</section>
@@ -2647,7 +3017,7 @@ function ReconnectScreen({
 	backend: Backend;
 	busy: boolean;
 	submit: FormEventHandler<HTMLFormElement>;
-	changeServer: () => void;
+	changeServer?: () => void;
 }) {
 	return (
 		<section id="gate">
@@ -2662,14 +3032,16 @@ function ReconnectScreen({
 					<button type="submit" className="primary-action" disabled={busy}>
 						Reconnect
 					</button>
-					<button
-						type="button"
-						className="quiet"
-						disabled={busy}
-						onClick={changeServer}
-					>
-						Change server
-					</button>
+					{changeServer && (
+						<button
+							type="button"
+							className="quiet"
+							disabled={busy}
+							onClick={changeServer}
+						>
+							Change server
+						</button>
+					)}
 				</div>
 			</form>
 		</section>
@@ -2679,6 +3051,7 @@ function ReconnectScreen({
 function App() {
 	const [gate, setGate] = useState<Gate>({ page: "loading" });
 	const [backends, setBackends] = useState<Backend[]>([]);
+	const [official, setOfficial] = useState<Selection>();
 	const [serverId, setServerId] = useState("");
 	const [pin, setPin] = useState("");
 	const [previous, setPrevious] = useState<{
@@ -2706,7 +3079,25 @@ function App() {
 			report(detail);
 			const next = new WorkspaceClient(client.selection);
 			clientRef.current = next;
-			setGate({ page: "login", client: next });
+			if (!next.selection.official) {
+				setGate({ page: "login", client: next });
+				return;
+			}
+			setGate({ page: "loading" });
+			void next.check().then(
+				() => {
+					if (clientRef.current === next && !next.signal.aborted)
+						setGate({
+							page: next.authorized ? "workspace" : "login",
+							client: next,
+						});
+				},
+				(error) => {
+					if (clientRef.current !== next) return;
+					report(failure(error));
+					setGate({ page: "reconnect", client: next });
+				},
+			);
 		},
 		[clearDrafts],
 	);
@@ -2763,21 +3154,57 @@ function App() {
 			try {
 				const config = await configuredBackends();
 				if (!active) return;
-				setBackends(config.backends);
+				const configuredOfficial = config.official;
+				let officialSelection: Selection | undefined;
+				const manual = config.backends.filter(
+					(item) => item.id !== configuredOfficial?.backend,
+				);
+				if (configuredOfficial !== undefined) {
+					const backend = config.backends.find(
+						(item) => item.id === configuredOfficial?.backend,
+					);
+					if (
+						configuredOfficial?.version !== 1 ||
+						!backend ||
+						!/^[0-9a-f]{64}$/.test(configuredOfficial.pin)
+					)
+						throw new Error(
+							"Invalid trusted official workspace configuration.",
+						);
+					officialSelection = {
+						backend,
+						pin: configuredOfficial.pin,
+						official: true,
+					};
+					setOfficial(officialSelection);
+				}
+				setBackends(manual);
 				const remembered = rememberedSelection();
-				const backend = config.backends.find(
+				const backend = manual.find(
 					(item) =>
 						item.id === remembered?.id && item.scope === remembered.scope,
 				);
-				setServerId(backend?.id ?? config.defaultBackend);
+				setServerId(
+					backend?.id ??
+						manual.find((item) => item.id === config.defaultBackend)?.id ??
+						manual[0]?.id ??
+						"",
+				);
 				if (backend && remembered) {
 					setPin(remembered.pin);
 					await openSelection({ backend, pin: remembered.pin });
+				} else if (officialSelection) {
+					await openSelection(officialSelection);
 				} else setGate({ page: "connect" });
 			} catch (error) {
 				if (active) {
 					report(failure(error));
-					setGate({ page: "connect" });
+					const client = clientRef.current;
+					setGate(
+						client?.selection.official
+							? { page: "reconnect", client }
+							: { page: "connect" },
+					);
 				}
 			}
 		})();
@@ -2794,8 +3221,12 @@ function App() {
 			selection: client.selection,
 			wasDisconnected: gate.page === "reconnect",
 		});
-		setServerId(client.selection.backend.id);
-		setPin(client.selection.pin);
+		setServerId(
+			client.selection.official
+				? (backends[0]?.id ?? "")
+				: client.selection.backend.id,
+		);
+		setPin(client.selection.official ? "" : client.selection.pin);
 		client.close();
 		clearIncompleteUploads();
 		clientRef.current = undefined;
@@ -2840,24 +3271,32 @@ function App() {
 	async function signIn(form: HTMLFormElement) {
 		if (gate.page !== "login") return;
 		const { client } = gate;
-		const token = form.elements.namedItem("token");
-		const name = form.elements.namedItem("name");
-		if (
-			!(token instanceof HTMLInputElement) ||
-			!(name instanceof HTMLInputElement)
-		)
-			return;
+		const credentials = new FormData(form);
+		const name = String(credentials.get("name") ?? "").trim() || "Web browser";
 		watchConnection(client);
 		const enrollment = client.enroll(
-			token.value,
-			name.value.trim() || "Web browser",
+			client.selection.official
+				? {
+						username: String(credentials.get("username") ?? "").trim(),
+						password: String(credentials.get("password") ?? ""),
+					}
+				: { owner_token: String(credentials.get("token") ?? "") },
+			name,
 		);
+		credentials.delete("password");
+		credentials.delete("token");
 		form.reset();
 		await enrollment;
 		if (clientRef.current !== client || client.signal.aborted) return;
 		setGate({ page: "workspace", client });
 	}
+	const selectedClient = "client" in gate ? gate.client : undefined;
+	const allowServerChange =
+		!selectedClient?.selection.official || backends.length > 0;
 	const currentServer = gate.page === "workspace" ? gate.client : undefined;
+	useEffect(() => {
+		if (currentServer) watchConnection(currentServer);
+	}, [currentServer, watchConnection]);
 	const reportWorkspace = useCallback(
 		(detail: string) => {
 			if (clientRef.current === currentServer && !currentServer?.signal.aborted)
@@ -2892,7 +3331,7 @@ function App() {
 						report={reportWorkspace}
 						expire={expire}
 						drafts={drafts.current}
-						changeServer={changeServer}
+						changeServer={allowServerChange ? changeServer : undefined}
 					/>
 				)}
 				{gate.page === "loading" && (
@@ -2917,13 +3356,33 @@ function App() {
 						busy={busy || restoringPrevious}
 						submit={submit(connect)}
 						cancel={previous ? () => void cancelServerChange() : undefined}
+						openOfficial={
+							official &&
+							submit(async () => {
+								await openSelection(official, () => {
+									if (
+										previous &&
+										selectionKey(previous.selection) !== selectionKey(official)
+									) {
+										history.replaceState(null, "", location.pathname);
+										clearDrafts();
+									}
+								});
+								try {
+									localStorage.removeItem(connectionPreference);
+								} catch {
+									/* Current connection still works. */
+								}
+								setPrevious(undefined);
+							})
+						}
 					/>
 				)}
 				{gate.page === "reconnect" && (
 					<ReconnectScreen
 						backend={gate.client.selection.backend}
 						busy={busy}
-						changeServer={changeServer}
+						changeServer={allowServerChange ? changeServer : undefined}
 						submit={submit(async () => {
 							await openSelection(gate.client.selection);
 						})}
@@ -2932,9 +3391,10 @@ function App() {
 				{gate.page === "login" && (
 					<LoginScreen
 						backend={gate.client.selection.backend}
+						official={!!gate.client.selection.official}
 						busy={busy}
 						submit={submit(signIn)}
-						changeServer={changeServer}
+						changeServer={allowServerChange ? changeServer : undefined}
 					/>
 				)}
 				<p id="notice" role="status">
