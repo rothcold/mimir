@@ -5,8 +5,13 @@ use std::time::Duration;
 
 pub use rothcold_host_store::Error as HostedError;
 use rothcold_host_store::{DeviceScope, Integration, Store, postgres};
-use rothcold_noise_protocol::v1::SlashCatalog;
-use std::time::Instant;
+use rothcold_noise_protocol::v1::{ApprovalChoice, SlashCatalog, TurnUpdate};
+use std::{sync::Arc, time::Instant};
+use uuid::Uuid;
+
+mod approvals;
+pub(crate) use approvals::ApprovalCard;
+use approvals::{ApprovalDecision, Approvals};
 use tokio::sync::{mpsc, oneshot};
 
 const WORKSPACE_QUEUE: usize = 16;
@@ -24,6 +29,7 @@ pub struct HostedStore {
     data_dir: PathBuf,
     attachment_dir: PathBuf,
     catalog: Option<(Instant, Integration, SlashCatalog)>,
+    approvals: Approvals,
 }
 
 impl HostedState {
@@ -44,6 +50,7 @@ impl HostedState {
                         data_dir,
                         attachment_dir,
                         catalog: None,
+                        approvals: Approvals::default(),
                     })
                 })();
                 let mut host = match initialized {
@@ -105,13 +112,13 @@ impl HostedStore {
 
     pub fn issue_integration(&mut self, scope: &DeviceScope) -> Result<String, HostedError> {
         let token = self.store.issue_integration(scope)?;
-        self.clear_catalog();
+        self.reset_consumer();
         Ok(token)
     }
 
     pub fn revoke_integration(&mut self, scope: &DeviceScope) -> Result<(), HostedError> {
         self.store.revoke_integration(scope)?;
-        self.clear_catalog();
+        self.reset_consumer();
         Ok(())
     }
 
@@ -140,7 +147,40 @@ impl HostedStore {
         }
     }
 
-    pub(crate) fn clear_catalog(&mut self) {
+    pub fn decide_approval(
+        &mut self,
+        owner: Arc<DeviceScope>,
+        chat: Uuid,
+        id: &str,
+        choice: ApprovalChoice,
+    ) -> Result<(), HostedError> {
+        self.approvals
+            .decide(&mut self.store, owner, chat, id, choice)
+    }
+
+    pub fn live_approvals(
+        &mut self,
+        owner: &DeviceScope,
+        chat: Uuid,
+        turn: Uuid,
+    ) -> Result<Vec<TurnUpdate>, HostedError> {
+        self.approvals.current(&mut self.store, owner, chat, turn)
+    }
+
+    pub(crate) fn poll_approvals(
+        &mut self,
+        integration: &Integration,
+        cards: Vec<ApprovalCard>,
+    ) -> Result<Option<ApprovalDecision>, HostedError> {
+        self.approvals.poll(&mut self.store, integration, cards)
+    }
+
+    pub(crate) fn reset_consumer(&mut self) {
+        self.clear_catalog();
+        self.approvals = Approvals::default();
+    }
+
+    fn clear_catalog(&mut self) {
         self.catalog = None;
     }
 

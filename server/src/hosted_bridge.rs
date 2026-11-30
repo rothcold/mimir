@@ -1,7 +1,7 @@
 //! Dedicated HTTP ingress for the outbound Hermes connector. Client business traffic uses Noise.
 mod files;
 
-use crate::host_state::{HostedError, HostedState, HostedStore};
+use crate::host_state::{ApprovalCard, HostedError, HostedState, HostedStore};
 use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
@@ -184,7 +184,7 @@ async fn command(State(state): State<Bridge>, req: Request) -> Result<Json<Value
             .run(move |host| {
                 let connection = host.store().connect_integration(&token, input.push_only)?;
                 if !input.push_only {
-                    host.clear_catalog();
+                    host.reset_consumer();
                 }
                 Ok(json!({"connection": connection}))
             })
@@ -216,7 +216,7 @@ struct Connect {
 struct ClaimPoll {
     backend: Hermes,
     #[serde(default)]
-    approvals: Vec<Value>,
+    approvals: Vec<ApprovalCard>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -372,8 +372,10 @@ impl Command {
                 backend: Hermes::Hermes,
                 approvals,
             }) => {
-                if !approvals.is_empty() {
-                    return Err(HostedError::Conflict("Approval polling not available"));
+                if let Some(decision) = host.poll_approvals(&integration, approvals)? {
+                    return Ok(
+                        json!({"approval": decision.id, "chat": decision.chat, "choice": decision.choice}),
+                    );
                 }
                 if let Some(sync) = host.store().claim_profile_sync(&integration)? {
                     return Ok(json!({"sync_profile": true, "sync_id": sync.id}));

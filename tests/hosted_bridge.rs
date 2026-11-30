@@ -707,3 +707,203 @@ async fn hosted_avatar_profile_sync_and_slash_use_only_the_current_consumer() {
         .await
         .expect("catalog not replayed after replacement");
 }
+
+#[tokio::test]
+async fn approvals_require_the_exact_live_update_device_and_advertised_choice() {
+    use rothcold_host_store::Error;
+    use rothcold_noise_protocol::v1::ApprovalChoice;
+    use std::sync::Arc;
+
+    let (_temp, state, app) = hosted().await;
+    let (owner, other, other_id, token, chat, turn) = state
+        .run(|host| {
+            host.store().create_account(USER, PASSWORD)?;
+            let owner = host
+                .store()
+                .login_native(&PIN, USER, PASSWORD, "owner fixture")?;
+            let other = host
+                .store()
+                .login_native(&PIN, USER, PASSWORD, "other owner device")?;
+            let token = host.issue_integration(&owner.scope)?;
+            let turn = host.store().enqueue(
+                &owner.scope,
+                Enqueue::Start { channel: "general" },
+                Uuid::new_v4(),
+                "synthetic approval",
+                &[],
+            )?;
+            Ok((
+                Arc::new(owner.scope),
+                Arc::new(other.scope),
+                other.device.id,
+                token,
+                turn.chat,
+                turn.id,
+            ))
+        })
+        .await
+        .expect("seed owner and second owner device");
+    let connection = connect(&app, &token).await;
+    assert_eq!(claim(&app, &token, &connection).await["id"], json!(turn));
+    command(
+        &app,
+        &token,
+        &connection,
+        "admission",
+        json!({"id":turn,"accepted":true}),
+        StatusCode::OK,
+    )
+    .await;
+    let id = Uuid::new_v4().to_string();
+    let non_prompt = Uuid::new_v4().to_string();
+    for (id, kind, text) in [
+        (&id, "progress", "Synthetic live prompt"),
+        (&non_prompt, "commentary", "not an approval"),
+    ] {
+        command(
+            &app,
+            &token,
+            &connection,
+            "update",
+            json!({"chat":chat,"turn":turn,"id":id,"kind":kind,"text":text}),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    let card =
+        |id: &str, chat: Uuid, choices: Value| json!({"chat":chat,"id":id,"choices":choices});
+    let poll = |approvals| json!({"backend":"hermes","approvals":approvals});
+    let fake = poll(json!([
+        card(&id, Uuid::new_v4(), json!(["once"])),
+        card(&Uuid::new_v4().to_string(), chat, json!(["once"])),
+        card(&non_prompt, chat, json!(["once"])),
+    ]));
+    command(&app, &token, &connection, "claim", fake, StatusCode::OK).await;
+    let scope = owner.clone();
+    state
+        .run(move |host| {
+            assert!(host.live_approvals(&scope, chat, turn)?.is_empty());
+            Ok(())
+        })
+        .await
+        .expect("forged or non-progress card not exposed");
+    let valid = poll(json!([card(&id, chat, json!(["once", "deny"]))]));
+    command(
+        &app,
+        &token,
+        &connection,
+        "claim",
+        valid.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    let scope = other.clone();
+    let decide_id = id.clone();
+    state
+        .run(move |host| {
+            let updates = host.live_approvals(&scope, chat, turn)?;
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0].id, decide_id);
+            assert_eq!(updates[0].text, "Synthetic live prompt");
+            assert_eq!(
+                serde_json::to_value(&updates[0].choices).expect("choices"),
+                json!(["once", "deny"])
+            );
+            assert!(matches!(
+                host.decide_approval(scope.clone(), chat, &decide_id, ApprovalChoice::Session),
+                Err(Error::Conflict(_))
+            ));
+            host.decide_approval(scope, chat, &decide_id, ApprovalChoice::Once)
+        })
+        .await
+        .expect("valid decision scoped to exact offered choice");
+    let scope = owner.clone();
+    state
+        .run(move |host| {
+            host.store()
+                .revoke_device(&scope, other_id.parse().expect("device UUID"))?;
+            Ok(())
+        })
+        .await
+        .expect("revoke deciding device, not integration");
+    let empty = command(
+        &app,
+        &token,
+        &connection,
+        "claim",
+        valid.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(empty, Value::Null);
+    let scope = owner.clone();
+    let decide_id = id.clone();
+    state
+        .run(move |host| host.decide_approval(scope, chat, &decide_id, ApprovalChoice::Once))
+        .await
+        .expect("still verified owner may decide");
+    let changed = poll(json!([card(&id, chat, json!(["deny"]))]));
+    let empty = command(
+        &app,
+        &token,
+        &connection,
+        "claim",
+        changed.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(empty, Value::Null);
+    let scope = owner.clone();
+    let decide_id = id.clone();
+    state
+        .run(move |host| host.decide_approval(scope, chat, &decide_id, ApprovalChoice::Deny))
+        .await
+        .expect("current choice");
+    let delivered = command(
+        &app,
+        &token,
+        &connection,
+        "claim",
+        changed.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        delivered,
+        json!({"approval":id,"chat":chat,"choice":"deny"})
+    );
+    assert_eq!(
+        command(&app, &token, &connection, "claim", changed, StatusCode::OK).await,
+        Value::Null
+    );
+    let scope = owner.clone();
+    let decide_id = id.clone();
+    state
+        .run(move |host| {
+            assert!(host.live_approvals(&scope, chat, turn)?.is_empty());
+            assert!(matches!(
+                host.decide_approval(scope, chat, &decide_id, ApprovalChoice::Deny),
+                Err(Error::Conflict(_))
+            ));
+            Ok(())
+        })
+        .await
+        .expect("decision consumed and never re-sent");
+
+    let replacement = connect(&app, &token).await;
+    assert_eq!(
+        command(&app, &token, &replacement, "claim", valid, StatusCode::OK).await,
+        Value::Null
+    );
+    state
+        .run(move |host| {
+            assert!(host.live_approvals(&owner, chat, turn)?.is_empty());
+            assert!(matches!(
+                host.decide_approval(owner, chat, &id, ApprovalChoice::Deny),
+                Err(Error::Conflict(_))
+            ));
+            Ok(())
+        })
+        .await
+        .expect("replacement consumer cannot inherit dormant card");
+}
