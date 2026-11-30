@@ -9,7 +9,7 @@ use rothcold_noise_protocol::{
     Key,
     v1::{
         self, Capability, Cursor, LatestHistoryPage, Message, Outcome, Page, Record, Request,
-        WindowTurn,
+        TurnUpdate, WindowTurn,
     },
 };
 use std::{sync::Arc, time::Duration};
@@ -269,6 +269,25 @@ fn enqueue(
     store.enqueue(scope, target, id, &message.text, &attachments)
 }
 
+fn turn_updates(
+    host: &mut HostedStore,
+    scope: &DeviceScope,
+    chat: Uuid,
+    turn: Uuid,
+    after: i64,
+) -> rothcold_host_store::Result<Page<TurnUpdate>> {
+    let mut result = page(host.store().turn_updates(scope, chat, turn, after, 2)?, 1);
+    if !result.items.is_empty() {
+        let live = host.live_approvals(scope, chat, turn)?;
+        for update in &mut result.items {
+            if let Some(card) = live.iter().find(|card| card.id == update.id) {
+                update.choices.clone_from(&card.choices);
+            }
+        }
+    }
+    Ok(result)
+}
+
 fn execute(
     host: &mut HostedStore,
     session: &DeviceSession,
@@ -467,11 +486,12 @@ fn execute(
             }
         }
         Request::TurnUpdates { chat, turn, after } => Outcome::TurnUpdates {
-            page: page(
-                store.turn_updates(scope, uuid(&chat)?, uuid(&turn)?, cursor(after), 2)?,
-                1,
-            ),
+            page: turn_updates(host, scope, uuid(&chat)?, uuid(&turn)?, cursor(after))?,
         },
+        Request::DecideApproval { chat, id, choice } => {
+            host.decide_approval(session.scope.clone(), uuid(&chat)?, &id, choice)?;
+            Outcome::Ok
+        }
         Request::SendTurn { chat, message } => {
             let receipt = enqueue(store, scope, Enqueue::Send { chat: uuid(&chat)? }, message)?;
             Outcome::TurnSent {

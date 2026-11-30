@@ -1,5 +1,11 @@
 //! Black-box verification of the hosted executable, not a store-only test.
-use super::{BINARY, Client, Server, parse_pin};
+use super::{
+    BINARY, BrowserSocket, Client, HOST, ORIGIN, Server, parse_pin, web, web_request, web_verify,
+};
+use ring::{
+    rand::SystemRandom,
+    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
+};
 use rothcold_noise_protocol::{
     Key,
     v1::{self, Capability, ErrorCode, Outcome, Record, Reply, Request},
@@ -33,6 +39,9 @@ impl Workspace {
             .env("ROTHCOLD_HOST_DATA_DIR", &self.dir)
             .env("ROTHCOLD_HOST_DATABASE_URL", &self.dsn)
             .env("ROTHCOLD_NOISE_NATIVE_BIND", "127.0.0.1:0")
+            .env("ROTHCOLD_NOISE_WS_BIND", "127.0.0.1:0")
+            .env("ROTHCOLD_NOISE_WS_HOST", HOST)
+            .env("ROTHCOLD_NOISE_WS_ORIGIN", ORIGIN)
             .env("ROTHCOLD_HOST_INTEGRATION_BIND", "127.0.0.1:0")
             .env("ROTHCOLD_HOST_INTEGRATION_HOST", INTEGRATION_HOST);
         cmd
@@ -53,7 +62,7 @@ impl Workspace {
         );
         Ok(())
     }
-    fn serve(&self) -> io::Result<(Server, SocketAddr, SocketAddr)> {
+    fn serve(&self) -> io::Result<(Server, SocketAddr, SocketAddr, SocketAddr)> {
         let mut child = Server(self.command().stdout(Stdio::piped()).spawn()?);
         let mut stdout = BufReader::new(child.0.stdout.take().expect("piped stdout"));
         let mut native = String::new();
@@ -73,7 +82,16 @@ impl Workspace {
             .expect("normal hosted runtime ready")
             .parse()
             .map_err(io::Error::other)?;
-        Ok((child, addr, integration))
+        let mut browser = String::new();
+        stdout.read_line(&mut browser)?;
+        let browser = browser
+            .trim_end()
+            .strip_prefix("Rothcold Agent hosted browser Noise listening on ")
+            .expect("hosted browser ready")
+            .parse::<SocketAddr>()
+            .map_err(io::Error::other)?;
+        assert!(browser.ip().is_loopback());
+        Ok((child, addr, integration, browser))
     }
 }
 
@@ -115,6 +133,116 @@ fn login(addr: SocketAddr, pin: Key, password: &str) -> io::Result<(Client, Key,
     };
     assert_eq!(pin, received);
     Ok((client, credential, device.id))
+}
+
+struct Browser {
+    id: String,
+    key: EcdsaKeyPair,
+    ws: BrowserSocket,
+    channel: v1::VerifiedClient,
+}
+
+fn sign(key: &EcdsaKeyPair, channel: &v1::VerifiedClient, registering: bool, id: &str) -> Vec<u8> {
+    key.sign(
+        &SystemRandom::new(),
+        &channel.browser_proof(registering, id, key.public_key().as_ref()),
+    )
+    .expect("sign verified browser proof")
+    .as_ref()
+    .to_vec()
+}
+
+async fn browser_login(addr: SocketAddr, pin: Key, native: Key) -> Browser {
+    assert!(
+        matches!(web(addr, Some("https://not-the-workspace.invalid"), HOST).await, Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 403)
+    );
+    let mut ws = web(addr, Some(ORIGIN), HOST)
+        .await
+        .expect("exact origin and host");
+    let mut channel = web_verify(&mut ws, pin).await;
+    assert!(matches!(
+        web_request(
+            &mut ws,
+            &mut channel,
+            &Request::ResumeNative {
+                pin,
+                credential: native
+            }
+        )
+        .await,
+        Err(ErrorCode::Unauthorized)
+    ));
+    assert!(matches!(
+        web_request(&mut ws, &mut channel, &password_login(pin, PASSWORD)).await,
+        Err(ErrorCode::Unauthorized)
+    ));
+    let rand = SystemRandom::new();
+    let pkcs8 =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rand).expect("fixture key");
+    let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rand)
+        .expect("fixture key pair");
+    let register = Request::RegisterBrowserPassword {
+        pin,
+        username: USERNAME.into(),
+        password: PASSWORD.into(),
+        name: "Fixture Browser".into(),
+        public_key: key.public_key().as_ref().to_vec(),
+        signature: sign(&key, &channel, true, ""),
+    };
+    let Outcome::Device { device } = web_request(&mut ws, &mut channel, &register)
+        .await
+        .expect("browser password + proof")
+    else {
+        panic!("browser enrollment must not return a native credential")
+    };
+    let stale = sign(&key, &channel, false, &device.id);
+    drop(ws);
+    let mut ws = web(addr, Some(ORIGIN), HOST)
+        .await
+        .expect("browser reconnect");
+    let mut channel = web_verify(&mut ws, pin).await;
+    let resume = |signature| Request::ResumeBrowser {
+        pin,
+        id: device.id.clone(),
+        public_key: key.public_key().as_ref().to_vec(),
+        signature,
+    };
+    assert!(matches!(
+        web_request(&mut ws, &mut channel, &resume(stale)).await,
+        Err(ErrorCode::Unauthorized)
+    ));
+    let fresh = sign(&key, &channel, false, &device.id);
+    assert!(matches!(
+        web_request(&mut ws, &mut channel, &resume(fresh)).await,
+        Ok(Outcome::Device { .. })
+    ));
+    Browser {
+        id: device.id,
+        key,
+        ws,
+        channel,
+    }
+}
+
+async fn browser_reset(mut browser: Browser, addr: SocketAddr, pin: Key) {
+    assert!(matches!(
+        web_request(&mut browser.ws, &mut browser.channel, &Request::Me).await,
+        Err(ErrorCode::Unauthorized)
+    ));
+    let mut ws = web(addr, Some(ORIGIN), HOST)
+        .await
+        .expect("browser reconnect after reset");
+    let mut channel = web_verify(&mut ws, pin).await;
+    let resume = Request::ResumeBrowser {
+        pin,
+        id: browser.id.clone(),
+        public_key: browser.key.public_key().as_ref().to_vec(),
+        signature: sign(&browser.key, &channel, false, &browser.id),
+    };
+    assert!(matches!(
+        web_request(&mut ws, &mut channel, &resume).await,
+        Err(ErrorCode::Unauthorized)
+    ));
 }
 
 fn message(text: String, attachments: Vec<String>) -> v1::Message {
@@ -309,7 +437,45 @@ fn delivered_final(
         200
     );
     let update = Uuid::new_v4().to_string();
-    assert_eq!(call("update", json!({"chat":chat,"turn":turn,"id":update,"kind":"commentary","text":"synthetic update"}))?.0, 200);
+    assert_eq!(call("update", json!({"chat":chat,"turn":turn,"id":update,"kind":"progress","text":"synthetic approval"}))?.0, 200);
+    let poll = json!({"backend":"hermes","approvals":[{"id":update,"chat":chat,"choices":["once","deny"]}]});
+    assert_eq!(call("claim", poll.clone())?, (200, Value::Null));
+    let updates = || Request::TurnUpdates {
+        chat: chat.into(),
+        turn: turn.into(),
+        after: None,
+    };
+    let Outcome::TurnUpdates { page: open } = request(client, updates())? else {
+        panic!("approval on the current update")
+    };
+    assert_eq!(open.items[0].id, update);
+    assert_eq!(
+        serde_json::to_value(&open.items[0].choices)?,
+        json!(["once", "deny"])
+    );
+    let decide = |choice| Request::DecideApproval {
+        chat: chat.into(),
+        id: update.clone(),
+        choice,
+    };
+    denied(
+        client,
+        decide(v1::ApprovalChoice::Session),
+        ErrorCode::Conflict,
+    )?;
+    assert!(matches!(
+        request(client, decide(v1::ApprovalChoice::Once))?,
+        Outcome::Ok
+    ));
+    assert_eq!(
+        call("claim", poll.clone())?,
+        (200, json!({"approval":update,"choice":"once","chat":chat}))
+    );
+    assert_eq!(
+        call("claim", poll)?,
+        (200, Value::Null),
+        "approval must not be replayed"
+    );
     assert_eq!(
         call(
             "final",
@@ -335,18 +501,16 @@ fn delivered_final(
     assert_eq!(items[0].turn.id, turn);
     assert!(matches!(items[0].turn.state, v1::TurnState::Answered));
     assert_eq!(items[0].turn.answer.as_deref(), Some("synthetic final"));
-    let Outcome::TurnUpdates { page } = request(
-        client,
-        Request::TurnUpdates {
-            chat: chat.into(),
-            turn: turn.into(),
-            after: None,
-        },
-    )?
-    else {
+    let Outcome::TurnUpdates { page } = request(client, updates())? else {
         panic!("lazy update history")
     };
     assert_eq!(page.items[0].id, update);
+    assert!(page.items[0].choices.is_empty());
+    denied(
+        client,
+        decide(v1::ApprovalChoice::Once),
+        ErrorCode::Conflict,
+    )?;
     let Outcome::Inbox { page } = request(client, Request::Inbox { after: None })? else {
         panic!("final inbox entry")
     };
@@ -402,7 +566,7 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     // Reserving the legacy port proves the hosted process never needs it. This is inside the
     // namespace, never the host adapter's port.
     let _unavailable_adapter = TcpListener::bind("127.0.0.1:8766")?;
-    let (server, addr, ingress) = workspace.serve()?;
+    let (server, addr, ingress, browser_addr) = workspace.serve()?;
     let mut wrong = pin;
     wrong[0] ^= 1;
     assert!(
@@ -437,6 +601,17 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
 
     let (mut first, credential, _) = login(addr, pin, PASSWORD)?;
     let (mut second, second_credential, second_id) = login(addr, pin, PASSWORD)?;
+    let events = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut browser = events.block_on(browser_login(browser_addr, pin, credential));
+    let native_clone = Request::ResumeBrowser {
+        pin,
+        id: browser.id.clone(),
+        public_key: browser.key.public_key().as_ref().to_vec(),
+        signature: vec![0; 64],
+    };
+    denied(&mut anonymous, native_clone, ErrorCode::Unauthorized)?;
     let Outcome::IntegrationIssued { token } = request(&mut first, Request::IssueIntegration)?
     else {
         panic!("device can authorize integration")
@@ -449,6 +624,26 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     else {
         panic!("integration shared across devices")
     };
+    first.send(&Request::Upload {
+        purpose: v1::UploadPurpose::Turn,
+        filename: "cancel-me.txt".into(),
+        size: 20,
+        mime: None,
+    })?;
+    assert!(matches!(
+        first.receive()?,
+        Record::Control(Reply::UploadReady)
+    ));
+    first.send(&Request::UploadCancel)?;
+    assert!(matches!(
+        first.receive()?,
+        Record::Control(Reply::UploadCancelled)
+    ));
+    assert!(
+        fs::read_dir(workspace.dir.join("attachments"))?
+            .next()
+            .is_none()
+    );
     let content = vec![0x7d; v1::CHUNK_BYTES + 37];
     let Reply::UploadComplete { attachment } =
         first.upload(v1::UploadPurpose::Turn, "../fixture.svg".into(), &content)?
@@ -473,6 +668,9 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     );
     let (chat, opening) = persistent_history(&mut first, &attachment.id)?;
     let connection = delivered_final(&mut first, ingress, &token, &chat, &opening)?;
+    assert!(
+        matches!(events.block_on(web_request(&mut browser.ws, &mut browser.channel, &Request::LatestHistory { chat: chat.clone(), older: None })), Ok(Outcome::LatestHistory { page }) if page.items.len() == 20)
+    );
     assert_eq!(super::download(&mut second, attachment.id.clone()), content);
     assert!(matches!(
         request(&mut second, Request::Profile)?,
@@ -507,6 +705,7 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     )?;
 
     workspace.administer(&["reset-password"], REPLACEMENT)?;
+    events.block_on(browser_reset(browser, browser_addr, pin));
     denied(&mut first, Request::Me, ErrorCode::Unauthorized)?;
     denied(
         &mut Client::connect(addr, pin)?,
@@ -559,6 +758,15 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     drop(anonymous);
     drop(server);
     assert_private_tree(&workspace.dir)?;
+    let root = workspace.dir.join("attachments");
+    assert_eq!(
+        fs::read_dir(&root)?.count(),
+        1,
+        "only the committed blob remains"
+    );
+    // Leave a synthetic, uncommitted in-flight temporary as a process crash would.
+    let pending = root.join(format!(".device-upload-{}", Uuid::new_v4()));
+    fs::write(&pending, b"abandoned partial bytes")?;
 
     // Same PostgreSQL workspace with deliberately separate pins verifies responder scoping.
     let separate = Workspace {
@@ -567,7 +775,7 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     };
     let separate_pin = separate.pin()?;
     assert_ne!(pin, separate_pin);
-    let (separate_server, separate_addr, _) = separate.serve()?;
+    let (separate_server, separate_addr, _, _) = separate.serve()?;
     denied(
         &mut Client::connect(separate_addr, separate_pin)?,
         Request::ResumeNative {
@@ -577,7 +785,11 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
         ErrorCode::Unauthorized,
     )?;
     drop(separate_server);
-    let (_restarted, restarted_addr, _) = workspace.serve()?;
+    let (_restarted, restarted_addr, _, _) = workspace.serve()?;
+    assert!(
+        !pending.exists(),
+        "startup must clean an abandoned private temporary file"
+    );
     let mut resumed = Client::connect(restarted_addr, pin)?;
     assert!(matches!(
         request(
