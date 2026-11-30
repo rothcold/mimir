@@ -621,13 +621,6 @@ class RothcoldAgent(BasePlatformAdapter):
             return self._unconfirmed_send('delivery')
         return SendResult(success=True, message_id=f'push:{pid}')
 
-    def _unanchored_push_allowed(self, chat_id, meta):
-        # A home-channel send may be unanchored. Never turn failed or unbound
-        # live progress into an unsolicited message in hosted mode.
-        return (self._hosted is None
-                or (_hosted_delivery.get() is None and not meta.get('reply_to_message_id')
-                    and not any(c.chat == chat_id for c in self._hosted_claims.values())))
-
     async def send(self, chat_id, content, reply_to=None, metadata=None):
         meta = metadata or {}
         if not (self.client and not meta.get('thread_id') and not meta.get('non_conversational')
@@ -650,6 +643,10 @@ class RothcoldAgent(BasePlatformAdapter):
             result = await self._post_update(chat_id, None, str(uuid4()), 'progress', content)
             if result is not None:
                 return result
-            if self._unanchored_push_allowed(chat_id, meta):
+            if self._hosted is None:
                 return await self._post_push(chat_id, content)
+            # The pinned Gateway recovers deferred finals as unmarked sends,
+            # indistinguishable from a bare home-channel message. Never relabel these as pushes.
+            return SendResult(success=False, error='Hosted delivery requires an active turn or explicit push',
+                              error_kind='forbidden')
         return SendResult(success=False, error='Unsupported or conflicting text delivery')

@@ -52,6 +52,7 @@ class IntegrationFixture:
         self.break_poll = self.drop_final_receipt = self.revoked = self.redirect = self.oversized_json = False
         self.title = {'claim': uuid_string(), 'text': fixture_model.TITLE_CASES['opener'][0]}
         self.avatar = uuid_string()
+        self.profile_sync: str | None = None
 
     def add(self, chat, text, *, attachments=(), workspace=False):
         turn = {'chat': chat, 'id': uuid_string(), 'title': 'Fixture thread', 'text': text,
@@ -116,6 +117,9 @@ class IntegrationFixture:
                 self.break_poll = False
                 return 0, None  # Simulate a transport break; the old claim stays on its old connection.
             assert body['backend'] == 'hermes'
+            if self.profile_sync is not None:
+                sync_id, self.profile_sync = self.profile_sync, None
+                return 200, {'sync_profile': True, 'sync_id': sync_id}
             blocked = {t['turn']['chat'] for t in self.turns if t['state'] in ('reserved', 'accepted', 'unknown')}
             for t in self.turns:
                 if t['state'] == 'queued' and t['turn']['chat'] not in blocked:
@@ -297,7 +301,12 @@ def run_cases(env):
     assert host.matching('admission', lambda r: r['body']['accepted'] and r['status'] == 200)
     title = wait_for(lambda: host.matching('title-result'))
     assert title[0]['body']['title'] == fixture_model.TITLE_CASES['opener'][1]
-    profiles = host.matching('profile')
+    # Exercise the explicit correlated sync once the Gateway has warmed up. Its
+    # optional, bounded passive startup report can time out on a loaded host.
+    sync_id = uuid_string()
+    with host.lock:
+        host.profile_sync = sync_id
+    profiles = wait_for(lambda: host.matching('profile', lambda row: row['body'].get('sync_id') == sync_id))
     assert profiles[0]['body']['avatar'] == host.avatar and profiles[0]['body']['backend'] == 'hermes'
     assert wait_for(lambda: host.matching('slash-catalog'))[0]['body']['catalog'] is not None
     assert check_attachment(port, connection=host.consumer, turn=second['turn']['id'], file_id=attachment['id']) == 401
