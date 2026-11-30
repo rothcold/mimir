@@ -146,7 +146,21 @@ export class HistoryCache {
 	}
 	put(chat: string, page: HistoryPage) {
 		const window = latestWindow(page);
+		this.#store(chat, window, bytes(window));
+		return window;
+	}
+	advance(chat: string, since: string, delta: HistoryDelta) {
+		const entry = this.#pages.get(chat);
+		if (!entry || entry.window.since !== since) return;
+		const window = applyHistoryChanges(entry.window, delta);
 		const size = bytes(window);
+		// The old cursor is valid only while its whole initial range is retained.
+		// Ask for a new latest page instead of trimming away that boundary.
+		if (window.rows.length > pageSize || size > 512 * KiB)
+			this.invalidate(chat);
+		else this.#store(chat, window, size);
+	}
+	#store(chat: string, window: HistoryWindow, size: number) {
 		this.invalidate(chat);
 		this.#pages.set(chat, { window, size });
 		this.#pageBytes += size;
@@ -155,7 +169,6 @@ export class HistoryCache {
 			if (oldest === undefined) break;
 			this.invalidate(oldest);
 		}
-		return window;
 	}
 	invalidate(chat: string) {
 		const previous = this.#pages.get(chat);

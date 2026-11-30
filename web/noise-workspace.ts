@@ -694,7 +694,11 @@ export class WorkspaceClient {
 			(await this.call("update_profile", { [role]: patch })).profile,
 		);
 	}
-	async send(chat: string, draft: Draft, attachments: Attachment[]) {
+	async send(
+		chat: string,
+		draft: Draft,
+		attachments: Attachment[],
+	): Promise<"turn" | "approval"> {
 		const words = draft.text.trim().toLowerCase().split(/\s+/);
 		if (isApprovalDraft(words[0])) {
 			const choice = approvalChoice(words.join(" "));
@@ -702,7 +706,8 @@ export class WorkspaceClient {
 				throw new Error(
 					"Choose an allowed action on a live approval. Nothing was approved.",
 				);
-			return this.call("decide_approval", { chat, id: draft.approval, choice });
+			await this.call("decide_approval", { chat, id: draft.approval, choice });
+			return "approval";
 		}
 		const receipt = await this.call("send_turn", {
 			chat,
@@ -710,6 +715,7 @@ export class WorkspaceClient {
 		});
 		if (receipt.id !== draft.id) throw new Error("Invalid Noise send receipt.");
 		this.recordTurnReceipt(chat, draft, attachments, receipt.fresh);
+		return "turn";
 	}
 	upload(file: File, purpose: "turn" | "avatar", signal?: AbortSignal) {
 		if (file.size > (purpose === "avatar" ? 5 : 25) * MiB)
