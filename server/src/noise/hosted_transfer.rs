@@ -165,7 +165,7 @@ async fn receive_upload(
     link.reply(Reply::UploadReady).await?;
     let mut remaining = size;
     let mut expected = 0;
-    let mut media = ("application/octet-stream", "file");
+    let mut media = ("file", "application/octet-stream");
     loop {
         let record = link.receive().await?;
         device(host, &scope).await.map_err(Error::from)?;
@@ -199,7 +199,7 @@ async fn receive_upload(
     }
     let cancel = CancelCommit::new(deadline);
     let boundary = cancel.0.clone();
-    let (mime, kind) = media;
+    let (kind, mime) = media;
     let commit = async move {
         file.flush().await.map_err(|_| STORAGE)?;
         file.sync_all().await.map_err(|_| STORAGE)?;

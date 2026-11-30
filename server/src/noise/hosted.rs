@@ -1,6 +1,6 @@
 use super::{Failure, Link, LinkResult, hosted_transfer::Transfers};
 use crate::{Error, S, UNAUTHORIZED};
-use rothcold_agent::host_state::{HostedError, HostedState};
+use rothcold_agent::host_state::{HostedError, HostedState, HostedStore};
 use rothcold_host_store::{
     BrowserProof, DeviceScope, DirectoryCommand, DirectoryResult, Enqueue, HistoryChanges,
     ProfileSyncStart, WindowTurn as StoredTurn,
@@ -52,7 +52,11 @@ pub(super) async fn serve(
             Request::Status => Ok(Outcome::Status {
                 service: "rothcold-agent".into(),
                 version: v1::VERSION,
-                capabilities: vec![Capability::HostedAccountV1, Capability::HistoryWindowV1],
+                capabilities: vec![
+                    Capability::HostedAccountV1,
+                    Capability::HermesIntegrationV1,
+                    Capability::HistoryWindowV1,
+                ],
             }),
             Request::LoginNativePassword { .. }
             | Request::ResumeNative { .. }
@@ -89,10 +93,7 @@ pub(super) async fn serve(
                         link.transfer_result(result).await?;
                         continue;
                     }
-                    request => {
-                        host.run(move |host| execute(host.store(), &session, request))
-                            .await
-                    }
+                    request => host.run(move |host| execute(host, &session, request)).await,
                 };
                 if is_logout && outcome.is_ok()
                     || matches!(&outcome, Ok(Outcome::Revoked { current: true }))
@@ -269,7 +270,7 @@ fn enqueue(
 }
 
 fn execute(
-    store: &mut rothcold_host_store::Store,
+    host: &mut HostedStore,
     session: &DeviceSession,
     request: Request,
 ) -> rothcold_host_store::Result<Outcome> {
@@ -277,6 +278,7 @@ fn execute(
     use DirectoryResult::{Category, Thread};
 
     let scope = &session.scope;
+    let store = host.store();
     let outcome = match request {
         Request::Me => Outcome::Device {
             device: store.check_device(scope)?,
@@ -306,12 +308,15 @@ fn execute(
             }
         }
         Request::IssueIntegration => Outcome::IntegrationIssued {
-            token: store.issue_integration(scope)?,
+            token: host.issue_integration(scope)?,
         },
         Request::RevokeIntegration => {
-            store.revoke_integration(scope)?;
+            host.revoke_integration(scope)?;
             Outcome::Ok
         }
+        Request::SlashCatalog => Outcome::SlashCatalog {
+            catalog: host.slash_catalog(scope)?,
+        },
         Request::Profile => Outcome::Profile {
             profile: store.profile(scope)?,
         },

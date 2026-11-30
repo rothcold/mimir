@@ -1,4 +1,6 @@
 //! Black-box smoke against the normal executable and disposable synthetic workspaces.
+#[cfg(target_os = "linux")]
+mod hosted_runtime;
 mod noise_fixture_client;
 
 use futures_util::{SinkExt, StreamExt};
