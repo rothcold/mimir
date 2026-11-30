@@ -1009,11 +1009,13 @@ dependencies = [
  "argon2",
  "base64",
  "postgres",
+ "pulldown-cmark",
  "ring",
  "rothcold-noise-protocol",
  "serde",
  "serde_json",
  "subtle",
+ "unicode-segmentation",
  "uuid",
 ]
 

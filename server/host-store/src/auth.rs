@@ -14,7 +14,7 @@ const LOGIN_LIMIT: i32 = 8;
 const LOGIN_WINDOW: i64 = 60;
 
 pub struct DeviceScope {
-    id: Uuid,
+    pub(crate) id: Uuid,
     pin: Key,
     connector: &'static str,
     verifier: Key,

@@ -4,8 +4,15 @@ use ring::rand::{SecureRandom, SystemRandom};
 use uuid::Uuid;
 
 mod auth;
+mod delivery;
+mod directory;
+mod files;
+mod inbox;
 mod integration;
 pub use auth::{BrowserProof, DeviceScope, NativeLogin};
+pub use delivery::{Claim, Enqueue, Receipt, TitleJob};
+pub use directory::{DirectoryCommand, DirectoryResult};
+pub use files::Upload;
 pub use integration::{Integration, IntegrationStatus};
 pub use postgres;
 
@@ -55,7 +62,10 @@ impl Store {
         let current: i32 = tx
             .query_one("SELECT COALESCE(max(version),0) FROM host_schema", &[])?
             .get(0);
-        let migrations = &[include_str!("../migrations/001_identity.sql")];
+        let migrations = &[
+            include_str!("../migrations/001_identity.sql"),
+            include_str!("../migrations/002_workspace.sql"),
+        ];
         if current < 0 || current as usize > migrations.len() {
             return Err(Error::Conflict("Unsupported hosted database schema"));
         }
@@ -90,14 +100,14 @@ pub(crate) fn new_id() -> Result<Uuid> {
 }
 
 fn interrupt(tx: &mut Transaction<'_>) -> Result<()> {
-    if tx
-        .query_one("SELECT to_regclass('host_turns') IS NOT NULL", &[])?
-        .get(0)
-    {
-        tx.execute(
-            "UPDATE host_turns SET state='unknown' WHERE state IN ('reserved','accepted')",
-            &[],
-        )?;
-    }
+    tx.execute("UPDATE host_turns SET state='unknown',revision=nextval('host_revision') WHERE state IN ('reserved','accepted')", &[])?;
+    tx.execute(
+        "UPDATE host_title_jobs SET state='done' WHERE state='claimed'",
+        &[],
+    )?;
     Ok(())
+}
+
+fn limit(value: u16) -> i64 {
+    i64::from(value.clamp(1, 128))
 }
