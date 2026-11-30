@@ -108,7 +108,7 @@ pub(super) async fn attachment(
         .clone()
         .try_acquire_owned()
         .map_err(|_| HostedError::Limit)?;
-    let (transfer, initial, mime) = state
+    let (transfer, mime) = state
         .host
         .run(move |host| {
             let mut transfer = Download {
@@ -118,28 +118,36 @@ pub(super) async fn attachment(
                 offset: 0,
                 size: 0,
             };
-            let (item, initial) = transfer.read(host)?;
-            Ok((transfer, initial, item.mime))
+            let item = transfer.with_file(host, |item, _| Ok(item))?;
+            transfer.size = item.size;
+            Ok((transfer, item.mime))
         })
         .await?;
     let size = transfer.size;
     let stream = futures_util::stream::try_unfold(
-        (transfer, Some(initial), state.host, permit),
-        |(mut transfer, initial, host, permit)| async move {
-            if let Some(chunk) = initial {
-                return Ok(Some((chunk, (transfer, None, host, permit))));
-            }
+        (transfer, state.host, permit),
+        |(mut transfer, host, permit)| async move {
             if transfer.offset == transfer.size {
                 return Ok(None);
             }
             let (next, chunk) = host
                 .run(move |worker| {
-                    let (_, chunk) = transfer.read(worker)?;
+                    let chunk = transfer.with_file(worker, |item, file| {
+                        if transfer.size != item.size {
+                            return Err(HostedError::Storage);
+                        }
+                        let mut bytes =
+                            vec![0; (transfer.size - transfer.offset).min(CHUNK) as usize];
+                        file.read_exact_at(&mut bytes, transfer.offset)
+                            .map_err(|_| HostedError::Storage)?;
+                        Ok(Bytes::from(bytes))
+                    })?;
+                    transfer.offset += chunk.len() as u64;
                     Ok((transfer, chunk))
                 })
                 .await
                 .map_err(|_| std::io::Error::other("Attachment transfer ended"))?;
-            Ok::<_, std::io::Error>(Some((chunk, (next, None, host, permit))))
+            Ok::<_, std::io::Error>(Some((chunk, (next, host, permit))))
         },
     );
     // A fenced stream that loses its authorization ends short of Content-Length. The caller
@@ -163,43 +171,34 @@ struct Download {
     size: u64,
 }
 impl Download {
-    fn read(
-        &mut self,
+    fn with_file<T>(
+        &self,
         host: &mut crate::host_state::HostedStore,
-    ) -> Result<(Attachment, Bytes), HostedError> {
+        read: impl FnOnce(Attachment, File) -> Result<T, HostedError>,
+    ) -> Result<T, HostedError> {
         let integration = self.credentials.authenticate(host)?;
         let (store, dir) = host.store_and_attachment_dir();
-        let result = store.with_wire_attachment(&integration, self.turn, self.id, |item| {
-            if item.size == 0
-                || item.size > FILE_LIMIT
-                || (self.size != 0 && self.size != item.size)
-            {
+        store.with_wire_attachment(&integration, self.turn, self.id, |item| {
+            if item.size == 0 || item.size > FILE_LIMIT {
                 return Err(HostedError::Storage);
             }
-            let size = item.size;
-            let bytes = read_chunk(dir, self.id, self.offset, size)?;
-            Ok((item, bytes))
-        })?;
-        self.offset += result.1.len() as u64;
-        self.size = result.0.size;
-        Ok(result)
+            let file = open_blob(dir, self.id, item.size)?;
+            read(item, file)
+        })
     }
 }
 
-fn read_chunk(dir: &FsPath, id: Uuid, offset: u64, size: u64) -> Result<Bytes, HostedError> {
+fn open_blob(dir: &FsPath, id: Uuid, size: u64) -> Result<File, HostedError> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(id.to_string()))
         .map_err(|_| HostedError::Storage)?;
     let info = file.metadata().map_err(|_| HostedError::Storage)?;
-    if !info.is_file() || info.len() != size || offset >= size {
+    if !info.is_file() || info.len() != size {
         return Err(HostedError::Storage);
     }
-    let mut bytes = vec![0; (size - offset).min(CHUNK) as usize];
-    file.read_exact_at(&mut bytes, offset)
-        .map_err(|_| HostedError::Storage)?;
-    Ok(bytes.into())
+    Ok(file)
 }
 
 fn avatar_mime(bytes: &[u8]) -> Option<&'static str> {

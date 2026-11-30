@@ -465,8 +465,15 @@ async fn claim_files_workspace_fifo_and_late_final_use_the_originating_handle() 
         .expect("initial chunk succeeds");
     assert_eq!(chunk.as_ref(), vec![b'X'; 64 * 1024]);
 
+    let unpolled = file_request(&route, &token, &original, Some(first))
+        .body(Body::empty())
+        .expect("second authorized GET");
+    let unpolled = app.clone().oneshot(unpolled).await.expect("headers only");
+    assert_eq!(unpolled.status(), StatusCode::OK);
+    let mut unpolled = unpolled.into_body().into_data_stream();
     let replacement = connect(&app, &token).await;
     assert!(stream.next().await.expect("interrupted transfer").is_err());
+    assert!(unpolled.next().await.expect("initial step fenced").is_err());
     command(
         &app,
         &token,
