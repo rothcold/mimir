@@ -336,6 +336,10 @@ fn secret(name: &str) -> std::io::Result<String> {
 async fn main() -> std::io::Result<()> {
     // Restrict new DB, journal and directory modes, even outside systemd.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+    run_selfhost().await
+}
+
+async fn run_selfhost() -> std::io::Result<()> {
     let dir = env::var_os("ROTHCOLD_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -346,12 +350,7 @@ async fn main() -> std::io::Result<()> {
     match (args.next(), args.next()) {
         (Some(command), None) if command == "noise-pin" => {
             noise::identity::check_dir(&dir)?;
-            let identity = noise::identity::load_or_create(&dir)?;
-            for byte in identity.pin {
-                print!("{byte:02x}");
-            }
-            println!();
-            return Ok(());
+            return noise::identity::print_pin(&dir);
         }
         (None, None) => (),
         _ => return Err(std::io::Error::other("Usage: rothcold-agent [noise-pin]")),
@@ -366,11 +365,7 @@ async fn main() -> std::io::Result<()> {
     let config = Config::load()?;
     noise::identity::check_dir(&dir)?;
     let _workspace = noise::identity::workspace_lock(&dir)?;
-    let identity = noise::identity::load(&dir).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            std::io::Error::other("Missing Noise identity: restore it or run the local noise-pin command for a new workspace")
-        } else { error }
-    })?;
+    let identity = noise::identity::load_required(&dir)?;
     let listener = tokio::net::TcpListener::bind(HOST).await?;
     let native = tokio::net::TcpListener::bind(config.native).await?;
     let ws = if let Some(config) = config.browser {
