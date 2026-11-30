@@ -21,7 +21,7 @@ The Rust browser listener enables `TCP_NODELAY` on its accepted loopback sockets
 2. Configure the normal Rust process with `ROTHCOLD_NOISE_WS_BIND=127.0.0.1:8767`, `ROTHCOLD_NOISE_WS_HOST=127.0.0.1:8767` and `ROTHCOLD_NOISE_WS_ORIGIN=https://workspace.private.example`. The exact Origin must match the Web site's configuration. Keep `/adapter/*` independently authenticated and loopback-only on `127.0.0.1:8766`.
 3. Start the Web process with `ROTHCOLD_WEB_ORIGIN=https://workspace.private.example`, optional `ROTHCOLD_WEB_PORT` (default 8765), and optional `ROTHCOLD_WEB_CONFIG=/path/to/web.json`. `script/pnpm start` binds only `127.0.0.1`. `ROTHCOLD_WEB_ORIGIN` is the **public HTTPS** origin, even though the ingress forwards to Node over private loopback HTTP. The Web edge does not terminate TLS. Set ingress time, header and connection bounds and permit only the intended private clients.
 
-Operator configuration contains public labels and fixed loopback destinations, not pins or secrets:
+Self-hosted operator configuration contains public labels and fixed loopback destinations, not pins or secrets:
 
 ```json
 {
@@ -34,6 +34,24 @@ Operator configuration contains public labels and fixed loopback destinations, n
 ```
 
 Each public `/noise/<configured-id>` is upgrade-only; it maps to the operator's fixed loopback port and configured Host, with literal upstream `GET /noise`. Changing a mapping invalidates that selection's browser key scope even if the display label is unchanged. The edge does not accept a destination URL, a query, an authentication header, cookie, subprotocol or app bytes in the upgrade, and does not negotiate extensions. The Rust connector validates canonical framing, Origin and Host and limits lifetime and packet sizes. Public GETs outside the explicit static asset inventory return 404; `/backends.json` is public deployment configuration only (no server status, identity discovery, pins or authorization).
+
+### Official workspace
+
+For hosted account mode, add an `official` configuration to the same Web stage. For example (replace the example public pin with the verified deployment pin):
+
+```json
+{
+  "defaultBackend": "official",
+  "backends": {
+    "official": { "label": "Rothcold Host", "upstream": "https://host.example.net:9443/noise" }
+  },
+  "official": { "version": 1, "backend": "official", "pin": "<64 lowercase hexadecimal characters>" }
+}
+```
+
+`/backends.json` is trusted public deployment configuration delivered from the established HTTPS site, not discovery from a peer or the Hermes connector. The browser opens the same-origin `/noise/official` socket and verifies the configured pin and `hosted_account_v1` capability before offering username/password sign-in. It never tries owner-token enrollment on that route. Additional manual backends, if configured, retain the independent pin and owner-token flow. Official and manual browser device keys have separate scopes.
+
+The Web stage allows an exact `https://host[:port]/noise` upstream only on the official backend; configure a valid certificate for that name (or IP SAN for an IP literal), and keep the browser's exact `Origin` allowed at Host ingress. Remote mode uses normal TLS verification and does not follow redirects. For a local official Host use `port` and optional `host` instead of `upstream`. The published configuration exposes the same-origin path, not the private upstream. Moving the configured upstream or rotating the pin changes the browser device scope and requires signing in again. Deploy the new pin through the trusted site, never through the socket being verified. Never place passwords, adapter tokens, or integration credentials in the Web stage config or static directory.
 
 ## Connect, lose a link, and restore
 

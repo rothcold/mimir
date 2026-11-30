@@ -1,65 +1,65 @@
-import {
-	configuredBackends,
-	isApprovalDraft,
-	message,
-	selectionKey,
-	WorkspaceClient,
-	type Backend,
-	type Choice,
-	type Selection,
-} from "./noise-workspace.ts";
 import type { JSONContent } from "@tiptap/core";
 import {
+	type FormEvent,
+	type FormEventHandler,
+	type ReactNode,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
-	type FormEvent,
-	type FormEventHandler,
-	type RefObject,
-	type ReactNode,
 } from "react";
-import { ReplyBody, foreground, useBrowserAlerts } from "./reply-attention.tsx";
-import { isPlainLinkClick, WorkspaceNav } from "./workspace-nav.tsx";
-import { WorkspaceIcon } from "./workspace-icon.tsx";
-import { MeridianMark, OrbitalPlate } from "./orbital.tsx";
-import { WorkspaceSearch } from "./workspace-search.tsx";
-import {
-	activeDirectory,
-	ArchivePane,
-	archivedThreadReason,
-} from "./workspace-archive.tsx";
-import { fallbackName, IdentityAvatar, ProfileSettings } from "./profile.tsx";
-import {
-	AttachFiles,
-	PendingAttachments,
-	SentAttachments,
-	attachmentDraft,
-	type AttachmentDrafts,
-	type SetAttachmentDrafts,
-} from "./turn-media.tsx";
 import { createRoot } from "react-dom/client";
 import {
+	type Archived,
+	type Channel,
+	type Chat,
+	type Draft,
+	type InboxEvent,
+	type Profile,
 	pending,
 	replyDraft,
 	requestFor,
-	type Archived,
-	type Chat,
-	type Channel,
-	type InboxEvent,
-	type WorkspaceDirectory,
-	type Profile,
-	type Draft,
 	type Turn,
 	type TurnUpdate,
+	type WorkspaceDirectory,
 } from "./chat.ts";
-import { Markdown } from "./markdown.tsx";
 import {
 	ComposerEditor,
-	composerLimit,
 	type ComposerEditorHandle,
+	composerLimit,
 } from "./composer-editor.tsx";
+import { Markdown } from "./markdown.tsx";
+import {
+	type Backend,
+	type Choice,
+	configuredBackends,
+	isApprovalDraft,
+	message,
+	type Selection,
+	selectionKey,
+	WorkspaceClient,
+} from "./noise-workspace.ts";
+import { MeridianMark, OrbitalPlate } from "./orbital.tsx";
+import { fallbackName, IdentityAvatar, ProfileSettings } from "./profile.tsx";
+import { foreground, ReplyBody, useBrowserAlerts } from "./reply-attention.tsx";
+import {
+	AttachFiles,
+	type AttachmentDrafts,
+	attachmentDraft,
+	PendingAttachments,
+	SentAttachments,
+	type SetAttachmentDrafts,
+} from "./turn-media.tsx";
+import {
+	ArchivePane,
+	activeDirectory,
+	archivedThreadReason,
+} from "./workspace-archive.tsx";
+import { WorkspaceIcon } from "./workspace-icon.tsx";
+import { isPlainLinkClick, WorkspaceNav } from "./workspace-nav.tsx";
+import { WorkspaceSearch } from "./workspace-search.tsx";
 import "./app.css";
 
 // Literal clipboard content stays local; requests contain only the serialized Markdown.
@@ -1133,7 +1133,7 @@ type WorkspaceProps = {
 	setAttachmentDrafts: SetAttachmentDrafts;
 	report: Report;
 	expire: Report;
-	changeServer: () => void;
+	changeServer?: () => void;
 	drafts: Map<string, Draft>;
 };
 
@@ -2341,7 +2341,7 @@ function DeviceSettings({
 	server: WorkspaceClient;
 	report: Report;
 	logout: () => void;
-	changeServer: () => void;
+	changeServer?: () => void;
 	children: ReactNode;
 }) {
 	const [devices, setDevices] = useState<Devices>();
@@ -2393,14 +2393,16 @@ function DeviceSettings({
 						Connected to <strong>{server.selection.backend.label}</strong>
 					</p>
 					<div className="settings-actions">
-						<button
-							type="button"
-							className="quiet"
-							onClick={changeServer}
-							disabled={busy}
-						>
-							Change server
-						</button>
+						{changeServer && (
+							<button
+								type="button"
+								className="quiet"
+								onClick={changeServer}
+								disabled={busy}
+							>
+								Change server
+							</button>
+						)}
 						<form
 							method="post"
 							onSubmit={submit(async () => {
@@ -2509,6 +2511,7 @@ function ConnectScreen({
 	busy,
 	submit,
 	cancel,
+	openOfficial,
 }: {
 	backends: Backend[];
 	selected: string;
@@ -2518,6 +2521,7 @@ function ConnectScreen({
 	busy: boolean;
 	submit: FormEventHandler<HTMLFormElement>;
 	cancel?: () => void;
+	openOfficial?: FormEventHandler<HTMLFormElement>;
 }) {
 	return (
 		<section id="gate">
@@ -2577,20 +2581,29 @@ function ConnectScreen({
 					)}
 				</div>
 			</form>
+			{openOfficial && (
+				<form method="post" onSubmit={openOfficial}>
+					<button type="submit" className="quiet" disabled={busy}>
+						Open official workspace
+					</button>
+				</form>
+			)}
 		</section>
 	);
 }
 
 function LoginScreen({
 	backend,
+	official,
 	busy,
 	submit,
 	changeServer,
 }: {
 	backend: Backend;
+	official: boolean;
 	busy: boolean;
 	submit: FormEventHandler<HTMLFormElement>;
-	changeServer: () => void;
+	changeServer?: () => void;
 }) {
 	return (
 		<section id="gate">
@@ -2600,17 +2613,43 @@ function LoginScreen({
 				Connected to <strong>{backend.label}</strong> with a verified Noise pin.
 			</p>
 			<form method="post" onSubmit={submit}>
-				<div className="gate-field">
-					<label htmlFor="token">Owner token</label>
-					<input
-						id="token"
-						name="token"
-						type="password"
-						required
-						maxLength={512}
-						autoComplete="off"
-					/>
-				</div>
+				{official ? (
+					<>
+						<div className="gate-field">
+							<label htmlFor="username">Username</label>
+							<input
+								id="username"
+								name="username"
+								required
+								maxLength={128}
+								autoComplete="username"
+							/>
+						</div>
+						<div className="gate-field">
+							<label htmlFor="password">Password</label>
+							<input
+								id="password"
+								name="password"
+								type="password"
+								required
+								maxLength={512}
+								autoComplete="off"
+							/>
+						</div>
+					</>
+				) : (
+					<div className="gate-field">
+						<label htmlFor="token">Owner token</label>
+						<input
+							id="token"
+							name="token"
+							type="password"
+							required
+							maxLength={512}
+							autoComplete="off"
+						/>
+					</div>
+				)}
 				<div className="gate-field">
 					<label htmlFor="device-name">Device name (optional)</label>
 					<input
@@ -2624,14 +2663,16 @@ function LoginScreen({
 					<button className="primary-action" type="submit" disabled={busy}>
 						Open workspace
 					</button>
-					<button
-						type="button"
-						className="quiet"
-						disabled={busy}
-						onClick={changeServer}
-					>
-						Change server
-					</button>
+					{changeServer && (
+						<button
+							type="button"
+							className="quiet"
+							disabled={busy}
+							onClick={changeServer}
+						>
+							{official ? "Use self-hosted server" : "Change server"}
+						</button>
+					)}
 				</div>
 			</form>
 		</section>
@@ -2647,7 +2688,7 @@ function ReconnectScreen({
 	backend: Backend;
 	busy: boolean;
 	submit: FormEventHandler<HTMLFormElement>;
-	changeServer: () => void;
+	changeServer?: () => void;
 }) {
 	return (
 		<section id="gate">
@@ -2662,14 +2703,16 @@ function ReconnectScreen({
 					<button type="submit" className="primary-action" disabled={busy}>
 						Reconnect
 					</button>
-					<button
-						type="button"
-						className="quiet"
-						disabled={busy}
-						onClick={changeServer}
-					>
-						Change server
-					</button>
+					{changeServer && (
+						<button
+							type="button"
+							className="quiet"
+							disabled={busy}
+							onClick={changeServer}
+						>
+							Change server
+						</button>
+					)}
 				</div>
 			</form>
 		</section>
@@ -2679,6 +2722,7 @@ function ReconnectScreen({
 function App() {
 	const [gate, setGate] = useState<Gate>({ page: "loading" });
 	const [backends, setBackends] = useState<Backend[]>([]);
+	const [official, setOfficial] = useState<Selection>();
 	const [serverId, setServerId] = useState("");
 	const [pin, setPin] = useState("");
 	const [previous, setPrevious] = useState<{
@@ -2706,7 +2750,25 @@ function App() {
 			report(detail);
 			const next = new WorkspaceClient(client.selection);
 			clientRef.current = next;
-			setGate({ page: "login", client: next });
+			if (!next.selection.official) {
+				setGate({ page: "login", client: next });
+				return;
+			}
+			setGate({ page: "loading" });
+			void next.check().then(
+				() => {
+					if (clientRef.current === next && !next.signal.aborted)
+						setGate({
+							page: next.authorized ? "workspace" : "login",
+							client: next,
+						});
+				},
+				(error) => {
+					if (clientRef.current !== next) return;
+					report(failure(error));
+					setGate({ page: "reconnect", client: next });
+				},
+			);
 		},
 		[clearDrafts],
 	);
@@ -2763,21 +2825,57 @@ function App() {
 			try {
 				const config = await configuredBackends();
 				if (!active) return;
-				setBackends(config.backends);
+				const configuredOfficial = config.official;
+				let officialSelection: Selection | undefined;
+				const manual = config.backends.filter(
+					(item) => item.id !== configuredOfficial?.backend,
+				);
+				if (configuredOfficial !== undefined) {
+					const backend = config.backends.find(
+						(item) => item.id === configuredOfficial?.backend,
+					);
+					if (
+						configuredOfficial?.version !== 1 ||
+						!backend ||
+						!/^[0-9a-f]{64}$/.test(configuredOfficial.pin)
+					)
+						throw new Error(
+							"Invalid trusted official workspace configuration.",
+						);
+					officialSelection = {
+						backend,
+						pin: configuredOfficial.pin,
+						official: true,
+					};
+					setOfficial(officialSelection);
+				}
+				setBackends(manual);
 				const remembered = rememberedSelection();
-				const backend = config.backends.find(
+				const backend = manual.find(
 					(item) =>
 						item.id === remembered?.id && item.scope === remembered.scope,
 				);
-				setServerId(backend?.id ?? config.defaultBackend);
+				setServerId(
+					backend?.id ??
+						manual.find((item) => item.id === config.defaultBackend)?.id ??
+						manual[0]?.id ??
+						"",
+				);
 				if (backend && remembered) {
 					setPin(remembered.pin);
 					await openSelection({ backend, pin: remembered.pin });
+				} else if (officialSelection) {
+					await openSelection(officialSelection);
 				} else setGate({ page: "connect" });
 			} catch (error) {
 				if (active) {
 					report(failure(error));
-					setGate({ page: "connect" });
+					const client = clientRef.current;
+					setGate(
+						client?.selection.official
+							? { page: "reconnect", client }
+							: { page: "connect" },
+					);
 				}
 			}
 		})();
@@ -2794,8 +2892,12 @@ function App() {
 			selection: client.selection,
 			wasDisconnected: gate.page === "reconnect",
 		});
-		setServerId(client.selection.backend.id);
-		setPin(client.selection.pin);
+		setServerId(
+			client.selection.official
+				? (backends[0]?.id ?? "")
+				: client.selection.backend.id,
+		);
+		setPin(client.selection.official ? "" : client.selection.pin);
 		client.close();
 		clearIncompleteUploads();
 		clientRef.current = undefined;
@@ -2840,24 +2942,32 @@ function App() {
 	async function signIn(form: HTMLFormElement) {
 		if (gate.page !== "login") return;
 		const { client } = gate;
-		const token = form.elements.namedItem("token");
-		const name = form.elements.namedItem("name");
-		if (
-			!(token instanceof HTMLInputElement) ||
-			!(name instanceof HTMLInputElement)
-		)
-			return;
+		const credentials = new FormData(form);
+		const name = String(credentials.get("name") ?? "").trim() || "Web browser";
 		watchConnection(client);
 		const enrollment = client.enroll(
-			token.value,
-			name.value.trim() || "Web browser",
+			client.selection.official
+				? {
+						username: String(credentials.get("username") ?? "").trim(),
+						password: String(credentials.get("password") ?? ""),
+					}
+				: { owner_token: String(credentials.get("token") ?? "") },
+			name,
 		);
+		credentials.delete("password");
+		credentials.delete("token");
 		form.reset();
 		await enrollment;
 		if (clientRef.current !== client || client.signal.aborted) return;
 		setGate({ page: "workspace", client });
 	}
+	const selectedClient = "client" in gate ? gate.client : undefined;
+	const allowServerChange =
+		!selectedClient?.selection.official || backends.length > 0;
 	const currentServer = gate.page === "workspace" ? gate.client : undefined;
+	useEffect(() => {
+		if (currentServer) watchConnection(currentServer);
+	}, [currentServer, watchConnection]);
 	const reportWorkspace = useCallback(
 		(detail: string) => {
 			if (clientRef.current === currentServer && !currentServer?.signal.aborted)
@@ -2892,7 +3002,7 @@ function App() {
 						report={reportWorkspace}
 						expire={expire}
 						drafts={drafts.current}
-						changeServer={changeServer}
+						changeServer={allowServerChange ? changeServer : undefined}
 					/>
 				)}
 				{gate.page === "loading" && (
@@ -2917,13 +3027,33 @@ function App() {
 						busy={busy || restoringPrevious}
 						submit={submit(connect)}
 						cancel={previous ? () => void cancelServerChange() : undefined}
+						openOfficial={
+							official &&
+							submit(async () => {
+								await openSelection(official, () => {
+									if (
+										previous &&
+										selectionKey(previous.selection) !== selectionKey(official)
+									) {
+										history.replaceState(null, "", location.pathname);
+										clearDrafts();
+									}
+								});
+								try {
+									localStorage.removeItem(connectionPreference);
+								} catch {
+									/* Current connection still works. */
+								}
+								setPrevious(undefined);
+							})
+						}
 					/>
 				)}
 				{gate.page === "reconnect" && (
 					<ReconnectScreen
 						backend={gate.client.selection.backend}
 						busy={busy}
-						changeServer={changeServer}
+						changeServer={allowServerChange ? changeServer : undefined}
 						submit={submit(async () => {
 							await openSelection(gate.client.selection);
 						})}
@@ -2932,9 +3062,10 @@ function App() {
 				{gate.page === "login" && (
 					<LoginScreen
 						backend={gate.client.selection.backend}
+						official={!!gate.client.selection.official}
 						busy={busy}
 						submit={submit(signIn)}
-						changeServer={changeServer}
+						changeServer={allowServerChange ? changeServer : undefined}
 					/>
 				)}
 				<p id="notice" role="status">

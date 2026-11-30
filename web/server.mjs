@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
+import { request as tlsRequest } from "node:https";
+import { deployment } from "./deployment.mjs";
 
 const config = JSON.parse(
 	await readFile(
@@ -24,38 +26,7 @@ if (
 		"Expected an exact public HTTPS origin and valid local web port",
 	);
 
-const targets = new Map();
-const backends = [];
-for (const [id, backend] of Object.entries(config.backends ?? {})) {
-	if (
-		!/^[a-z0-9-]{1,40}$/.test(id) ||
-		!backend ||
-		typeof backend.label !== "string" ||
-		!backend.label.trim() ||
-		backend.label.length > 80 ||
-		!Number.isInteger(backend.port) ||
-		backend.port < 1 ||
-		backend.port > 65535 ||
-		backend.port === port ||
-		backend.port === 8766 ||
-		targets.size >= 16
-	)
-		throw new Error("Invalid configured Noise backend");
-	const host = backend.host ?? `127.0.0.1:${backend.port}`;
-	if (
-		typeof host !== "string" ||
-		!/^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?$/.test(host)
-	)
-		throw new Error("Invalid configured Noise Host");
-	const path = `/noise/${id}`;
-	const scope = createHash("sha256")
-		.update(`${id}\n${host}\n${backend.port}`)
-		.digest("hex");
-	targets.set(path, { host, port: backend.port });
-	backends.push({ id, label: backend.label, path, scope });
-}
-if (!Object.hasOwn(config.backends ?? {}, config.defaultBackend))
-	throw new Error("Missing configured default Noise backend");
+const { targets, publicConfig } = deployment(config, port);
 
 const assets = new Map();
 for (const [path, file, type] of [
@@ -71,10 +42,10 @@ for (const [path, file, type] of [
 		body: await readFile(new URL(`./dist/${file}`, import.meta.url)),
 	});
 }
-// This is public deployment configuration, never server status, discovery, a pin or a credential.
+// This is Public deployment configuration, never business status, connector discovery or credentials.
 assets.set("/backends.json", {
 	type: "application/json; charset=utf-8",
-	body: JSON.stringify({ defaultBackend: config.defaultBackend, backends }),
+	body: JSON.stringify(publicConfig),
 });
 
 const only = (req, key, value) => {
@@ -138,8 +109,9 @@ server.on("upgrade", (req, socket, head) => {
 		return;
 	}
 	live++;
-	const upstream = request({
-		host: "127.0.0.1",
+	const upstream = (target.tls ? tlsRequest : request)({
+		hostname: target.hostname,
+		...(target.tls && { rejectUnauthorized: true }),
 		port: target.port,
 		path: "/noise",
 		method: "GET",

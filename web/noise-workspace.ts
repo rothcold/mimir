@@ -31,10 +31,11 @@ export type Backend = {
 	path: string;
 	scope: string;
 };
-export type Selection = { backend: Backend; pin: string };
+export type Selection = { backend: Backend; pin: string; official?: true };
 export async function configuredBackends(): Promise<{
 	defaultBackend: string;
 	backends: Backend[];
+	official?: { version: 1; backend: string; pin: string };
 }> {
 	if (location.protocol !== "https:" || !isSecureContext)
 		throw new Error("Open the trusted HTTPS workspace to connect.");
@@ -205,8 +206,8 @@ const lost = () =>
 	new Error("The secure connection closed. Reconnect before continuing.");
 
 const flag = (value: boolean) => (value ? (1 as const) : (0 as const));
-export const selectionKey = ({ backend, pin }: Selection) =>
-	`${location.origin}/${backend.scope}/${pin}`;
+export const selectionKey = ({ backend, pin, official }: Selection) =>
+	`${location.origin}/${official ? "official/" : ""}${backend.scope}/${pin}`;
 
 async function pages<T>(
 	load: (after: string | null) => Promise<Page<T>>,
@@ -270,6 +271,7 @@ export class WorkspaceClient {
 	#onExpired?: (error: SessionExpired) => void;
 	#onLost?: (loss: ConnectionLoss) => void;
 	#mutating = false;
+	#capabilities = new Set<string>();
 	constructor(readonly selection: Selection) {
 		if (!/^[0-9a-f]{64}$/.test(selection.pin))
 			throw new Error(
@@ -283,6 +285,9 @@ export class WorkspaceClient {
 	get signal() {
 		return this.#lifetime.signal;
 	}
+	supports(capability: string) {
+		return this.#capabilities.has(capability);
+	}
 	get authorized() {
 		return !!this.#device;
 	}
@@ -295,6 +300,7 @@ export class WorkspaceClient {
 	close() {
 		this.#lifetime.abort(lost());
 		this.#device = undefined;
+		this.#capabilities.clear();
 		this.#link?.close();
 	}
 	#lost() {
@@ -319,16 +325,39 @@ export class WorkspaceClient {
 		link.onClosed = () => this.#lost();
 		return link;
 	}
-	async check() {
+	async #verifyService() {
+		const link = await this.#open();
 		try {
-			const link = await this.#open();
 			const status = (await link.outcome({ type: "status" }, "status")) as {
-				type: string;
+				type: "status";
 				service: string;
 				version: number;
+				capabilities?: string[];
 			};
 			if (status.service !== "rothcold-agent" || status.version !== 1)
 				throw new Error("Unsupported Noise service or version.");
+			if (
+				status.capabilities !== undefined &&
+				(!Array.isArray(status.capabilities) ||
+					!status.capabilities.every(
+						(capability) => typeof capability === "string",
+					))
+			)
+				throw new Error("Invalid Noise capabilities.");
+			this.#capabilities = new Set(status.capabilities);
+			if (this.selection.official && !this.supports("hosted_account_v1"))
+				throw new Error(
+					"The verified server does not support official account sign-in.",
+				);
+			return link;
+		} catch (error) {
+			link.close();
+			throw error;
+		}
+	}
+	async check() {
+		try {
+			const link = await this.#verifyService();
 			const device = await loadDevice(this.key);
 			if (device) {
 				try {
@@ -338,6 +367,7 @@ export class WorkspaceClient {
 						throw error;
 					link.close();
 					await removeDevice(this.key, device.id);
+					if (this.selection.official) await this.#verifyService();
 					return new SessionExpired();
 				}
 				if (!link.open) throw lost();
@@ -362,8 +392,18 @@ export class WorkspaceClient {
 		if (result.device.id !== device.id)
 			throw new Error("Invalid restored device receipt.");
 	}
-	async enroll(ownerToken: string, name: string) {
-		const link = this.#link?.open ? this.#link : await this.#open();
+	async enroll(
+		credentials:
+			| { owner_token: string }
+			| { username: string; password: string },
+		name: string,
+	) {
+		const passwordLogin = "password" in credentials;
+		if (passwordLogin !== !!this.selection.official)
+			throw new Error(
+				"The selected server does not accept this sign-in method.",
+			);
+		const link = this.#link?.open ? this.#link : await this.#verifyService();
 		try {
 			const keys = await crypto.subtle.generateKey(
 				{ name: "ECDSA", namedCurve: "P-256" },
@@ -382,17 +422,20 @@ export class WorkspaceClient {
 				privateKey: keys.privateKey,
 			};
 			const message = {
-				type: "register_browser",
+				type: passwordLogin ? "register_browser_password" : "register_browser",
 				pin: this.#pin,
-				owner_token: ownerToken,
 				name,
 				...(await browserProof(link, device)),
 			};
 			let result: { type: string; device: Device };
 			try {
-				result = (await link.outcome(message, "device")) as typeof result;
+				result = (await link.outcome(
+					{ ...message, ...credentials },
+					"device",
+				)) as typeof result;
 			} finally {
-				message.owner_token = "";
+				if ("password" in credentials) credentials.password = "";
+				else credentials.owner_token = "";
 			}
 			try {
 				await saveDevice(this.key, { ...device, id: result.device.id });
