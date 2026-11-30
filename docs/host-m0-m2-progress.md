@@ -14,4 +14,10 @@
 
 当前并行工作从 `73800ab` 起步，分支为 `feat/host-contract`、`feat/host-pg-store`、`feat/host-hermes`、`feat/host-web`；worktree 位于 `../rothcold-host-development/`。对应 Pi workflow：`c8a330cc-2c28-456d-ae76-3194011eee26`。续接时核对 workflow、子任务及各分支状态，不重复派工。下一步在集成树把真实 PG 数据层接入 Noise responder 和独立集成服务，不能用 mock 接口替代。
 
+## 接口对齐记录（开发中，非上线声明）
+
+- Web 对浏览器仍提供同源 `/noise/<id>` WSS 和原 CSP。官方模式可由管理员配置固定的、校验证书和主机名的 TLS 上游；不接收浏览器提供的目标 URL、不跟随重定向、不透传 cookie/认证头。端点映射变化使设备与缓存作用域失效。自托管回环路径保留。
+- 客户端只在已验证 pin 的 Noise `Status` 中读取可选 `capabilities`；缺失表示旧 v1。标识为 `hosted_account_v1`、`hermes_integration_v1`、`history_window_v1`，仅在对应路径可用时声明。官方配置缺少所需能力时停止，不改用 owner token。
+- Hermes 使用官方集成 HTTPS origin 和独立令牌。`POST /integration/v1/connect` 返回 `connection`，后续请求携带集成 bearer 和 `X-Rothcold-Connection`；领取的附件还需 `X-Rothcold-Turn`，进度更新显式绑定 turn。授权换代与消费者重连是两件事；撤销后旧授权失效，不能自动重跑不确定任务。独立发送可申请有时限的 `push_only` 连接，只能投递幂等主动消息，不挤掉主消费者。
+
 各项记录实际提交、测试命令及结果；只完成子模块不等于通过端到端验收。允许本地回环作为测试默认值，不将地址范围当作授权。人工复测通过前不启动 Android、推送或发布工作。
