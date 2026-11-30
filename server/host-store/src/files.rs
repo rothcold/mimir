@@ -132,7 +132,7 @@ pub(crate) fn link(
 pub(crate) fn attachments(tx: &mut Transaction<'_>, turn: Uuid) -> Result<Vec<Attachment>> {
     Ok(tx.query("SELECT id,filename,mime,kind,size FROM host_attachments WHERE turn=$1 ORDER BY position", &[&turn])?.iter().map(attachment).collect())
 }
-fn attachment(row: &Row) -> Attachment {
+pub(crate) fn attachment(row: &Row) -> Attachment {
     Attachment {
         id: row.get::<_, Uuid>("id").to_string(),
         filename: row.get("filename"),
