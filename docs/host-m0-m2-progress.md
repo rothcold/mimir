@@ -5,7 +5,7 @@
 | 工作包 | 依赖 | 状态 | 交付证据 |
 | :----- | :--- | :--- | :------- |
 | M0 官方端点、身份、类型与预算 | v0.4.0 | 已派工 | 同一构建跨两种测试地址、错 pin 零凭据、轮换与成本边界 |
-| M1/M2 PostgreSQL 单工作区存储 | v0.4.0 | 已派工 | 合成 PG 的事务、并发、幂等、附件、设备和恢复 |
+| M1/M2 PostgreSQL 单工作区存储 | v0.4.0 | 回连后的 final 授权待修、待验 | 合成 PG 的事务、并发、幂等、附件、设备和恢复 |
 | M1 出站 Hermes adapter | v0.4.0 | 已派工 | HTTPS、令牌作用域、撤销和隔离真实 Gateway |
 | M1 Host 入口、账号与 Web 授权闭环 | M0 契约和 PG、adapter | 正在接线，未端到端验收 | 登录、签发、领取、final、撤销、重绑 |
 | M2 最新页、增量、Web 缓存及原生向量 | M0/M1 | 共享类型与向量已提交 `b0f044f`，客户端与存储开发中 | 旧客户端兼容；长 Thread 首屏与回执；Mac 对照向量 |
@@ -20,6 +20,8 @@
 - 客户端只在已验证 pin 的 Noise `Status` 中读取可选 `capabilities`；缺失表示旧 v1。标识为 `hosted_account_v1`、`hermes_integration_v1`、`history_window_v1`，仅在对应路径可用时声明。官方配置缺少所需能力时停止，不改用 owner token。
 - Hermes 使用官方集成 HTTPS origin 和独立令牌。`POST /integration/v1/connect` 返回 `connection`，后续请求携带集成 bearer 和 `X-Rothcold-Connection`；领取的附件还需 `X-Rothcold-Turn`，进度更新显式绑定 turn。授权换代与消费者重连是两件事；撤销后旧授权失效，不能自动重跑不确定任务。独立发送可申请有时限的 `push_only` 连接，只能投递幂等主动消息，不挤掉主消费者。
 
+- 重连接纳测试：连接 A 领取任务 T，随后同一授权下连接 B 接管。B 不能代 A 回传 T；只有原 A 能给原 T 提交迟到的 final，相同结果重送不增加 Inbox 事件。A 不再能领取、更新或读文件。撤销或重绑授权后 A、B 都不能提交。PG 必须在同一事务按业务 turn ID、原连接校验值和授权代际判定；不依赖进程内映射，也不把内部 claim ID 当作公开凭据。
+- 工作区管理能力随领取产生，但在对应 owner 对话和任务都已接纳前不可用；final、进入 `unknown` 或消费者重连后，旧能力不能再改工作区。以上是集成阻断用例，未标记通过。
 - Web 的「重绑」只发一次 `issue_integration`。服务端在同一事务替换授权，使旧令牌及其普通、`push_only` 连接失效，同时清空最近联系时间；提交前失败则保留旧授权。新令牌仅在签发响应中展示一次。丢失回执时不自动重试，也不能从状态页取回令牌，用户可明确选择再次轮换。
 - `integration_status` 的 `bound` 表示有未撤销的授权，不表示在线。无授权或已撤销为 `false/null`；已签发但尚未联系为 `true/null`；成功联系为 `true/last_seen`。`last_seen` 使用服务端 UTC Unix 秒，仅由当前授权下成功的集成请求更新；设备查询状态或旧连接被拒绝均不更新时间。Hosted 启动路径使用同一 Rust 服务端的 `noise::Config::load_hosted()`，不改变自托管默认值。
 
