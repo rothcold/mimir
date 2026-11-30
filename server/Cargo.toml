@@ -6,7 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace]
-members = ["noise-protocol"]
+members = ["noise-protocol", "host-store"]
 
 [features]
 noise-dev = []
