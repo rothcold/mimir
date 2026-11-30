@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use rothcold_host_store::Error as HostedError;
-use rothcold_host_store::{Store, postgres};
+use rothcold_host_store::{DeviceScope, Integration, Store, postgres};
+use rothcold_noise_protocol::v1::SlashCatalog;
+use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
 const WORKSPACE_QUEUE: usize = 16;
@@ -21,6 +23,7 @@ pub struct HostedStore {
     store: Store,
     data_dir: PathBuf,
     attachment_dir: PathBuf,
+    catalog: Option<(Instant, Integration, SlashCatalog)>,
 }
 
 impl HostedState {
@@ -40,6 +43,7 @@ impl HostedState {
                         store,
                         data_dir,
                         attachment_dir,
+                        catalog: None,
                     })
                 })();
                 let mut host = match initialized {
@@ -97,6 +101,80 @@ impl HostedStore {
 
     pub fn store_and_attachment_dir(&mut self) -> (&mut Store, &Path) {
         (&mut self.store, &self.attachment_dir)
+    }
+
+    pub fn issue_integration(&mut self, scope: &DeviceScope) -> Result<String, HostedError> {
+        let token = self.store.issue_integration(scope)?;
+        self.clear_catalog();
+        Ok(token)
+    }
+
+    pub fn revoke_integration(&mut self, scope: &DeviceScope) -> Result<(), HostedError> {
+        self.store.revoke_integration(scope)?;
+        self.clear_catalog();
+        Ok(())
+    }
+
+    pub fn slash_catalog(
+        &mut self,
+        scope: &DeviceScope,
+    ) -> Result<Option<SlashCatalog>, HostedError> {
+        self.store.check_device(scope)?;
+        let Some((published, integration, catalog)) = &self.catalog else {
+            return Ok(None);
+        };
+        if published.elapsed() >= Duration::from_secs(30) {
+            self.clear_catalog();
+            return Ok(None);
+        }
+        match self.store.check_integration(integration) {
+            Ok(()) => Ok(Some(SlashCatalog {
+                commands: catalog.commands.clone(),
+                skills: catalog.skills.clone(),
+            })),
+            Err(HostedError::Unauthorized) => {
+                self.clear_catalog();
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(crate) fn clear_catalog(&mut self) {
+        self.catalog = None;
+    }
+
+    pub(crate) fn publish_catalog(
+        &mut self,
+        integration: Integration,
+        mut catalog: Option<SlashCatalog>,
+    ) -> Result<(), HostedError> {
+        fn names(values: &mut Vec<String>, limit: usize) -> Result<(), HostedError> {
+            if values.len() > limit
+                || values.iter().any(|v| {
+                    v.is_empty()
+                        || v.len() > 64
+                        || !v.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                        })
+                })
+            {
+                return Err(HostedError::Invalid("Invalid slash catalog"));
+            }
+            values.sort_unstable();
+            values.dedup();
+            Ok(())
+        }
+        self.store.check_integration(&integration)?;
+        if let Some(catalog) = &mut catalog {
+            names(&mut catalog.commands, 128)?;
+            names(&mut catalog.skills, 256)?;
+            catalog
+                .skills
+                .retain(|name| catalog.commands.binary_search(name).is_err());
+        }
+        self.catalog = catalog.map(|value| (Instant::now(), integration, value));
+        Ok(())
     }
 }
 
