@@ -873,3 +873,113 @@ fn grant_rotation_and_old_final_commit_in_one_serial_order() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn directory_keeps_ids_and_archive_flags_independent_of_queue_and_history() -> TestResult {
+    use rothcold_host_store::{DirectoryCommand as D, DirectoryResult as Out, Enqueue};
+    let (_config, mut store) = database()?;
+    store.create_account(USER, PASSWORD)?;
+    let scope = store.login_native(&PIN, USER, PASSWORD, "device")?.scope;
+    let Out::Category(category) = store.directory(
+        &scope,
+        D::CreateCategory {
+            name: "Fixture category",
+        },
+    )?
+    else {
+        return Err("expected new category".into());
+    };
+    let id = Uuid::new_v4();
+    let target = || Enqueue::Start {
+        channel: &category.id,
+    };
+    let chat = store
+        .enqueue(&scope, target(), id, "Seed thread", &[])?
+        .chat;
+    assert_eq!(chat, id);
+    assert!(matches!(
+        store.directory(
+            &scope,
+            D::ArchiveCategory {
+                id: "general",
+                archived: true
+            }
+        ),
+        Err(Error::Conflict(_))
+    ));
+    store.directory(
+        &scope,
+        D::RenameCategory {
+            id: "general",
+            name: "Fixture General",
+        },
+    )?;
+    assert_eq!(store.categories(&scope, false, 0, 10)?[0].1.id, "general");
+    store.directory(
+        &scope,
+        D::ArchiveCategory {
+            id: &category.id,
+            archived: true,
+        },
+    )?;
+    assert!(store.threads(&scope, false, 0, 10)?.is_empty());
+    assert!(!store.threads(&scope, true, 0, 10)?[0].1.archived);
+    assert!(matches!(
+        store.enqueue(
+            &scope,
+            Enqueue::Send { chat },
+            Uuid::new_v4(),
+            "New message blocked",
+            &[]
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert!(
+        !store
+            .enqueue(&scope, target(), id, "Seed thread", &[])?
+            .fresh
+    );
+    let token = store.issue_integration(&scope)?;
+    let handle = store.connect_integration(&token, false)?;
+    let connector = store.authenticate_integration(&token, &handle)?;
+    assert_eq!(
+        store
+            .claim(&connector)?
+            .ok_or("archive dropped the queue")?
+            .id,
+        id
+    );
+    store.directory(
+        &scope,
+        D::ArchiveThread {
+            id: chat,
+            archived: true,
+        },
+    )?;
+    store.directory(
+        &scope,
+        D::MoveThread {
+            id: chat,
+            channel: "general",
+        },
+    )?;
+    assert!(store.threads(&scope, false, 0, 10)?.is_empty());
+    store.directory(
+        &scope,
+        D::ArchiveThread {
+            id: chat,
+            archived: false,
+        },
+    )?;
+    let threads = store.threads(&scope, false, 0, 10)?;
+    assert_eq!(threads[0].1.id, chat.to_string());
+    assert_eq!(threads[0].1.channel, "general");
+    assert!(
+        !store
+            .enqueue(&scope, target(), id, "Seed thread", &[])?
+            .fresh
+    );
+    assert_eq!(store.history(&scope, chat, 0)?[0].1.id, id.to_string());
+    assert!(store.inbox(&scope, 0, 10)?.is_empty());
+    Ok(())
+}

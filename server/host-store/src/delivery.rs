@@ -357,7 +357,7 @@ impl Store {
             let Some(row) = tx.query_opt("SELECT j.chat,j.opener FROM host_title_jobs j JOIN host_threads t ON t.id=j.chat WHERE j.state='pending' ORDER BY t.seq LIMIT 1", &[])? else { return Ok(None); };
             let chat = row.get(0);
             let id = new_id()?;
-            tx.execute("UPDATE host_title_jobs SET state='claimed',job_id=$1,generation=$2,epoch=$3,deadline=$4 WHERE chat=$5", &[&id,&i.generation,&i.epoch,&(time+10),&chat])?;
+            tx.execute("UPDATE host_title_jobs SET state='claimed',job_id=$1,generation=$2,epoch=$3,deadline=$4 WHERE chat=$5", &[&id,&i.generation,&i.epoch,&(time+20),&chat])?;
             Ok(Some(TitleJob { id, chat, text: row.get(1) }))
         })
     }
