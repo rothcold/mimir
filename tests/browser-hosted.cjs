@@ -2,12 +2,14 @@
 const assert = require("node:assert/strict");
 const { createHash, createPublicKey, randomUUID } = require("node:crypto");
 const { mkdir, readFile } = require("node:fs/promises");
+const { request } = require("node:https");
 const path = require("node:path");
 const { chromium } = require(process.env.PLAYWRIGHT_DIR || "playwright");
 const { themeScreens } = require("./browser-theme.cjs");
 
 const origin = process.env.HOSTED_WEB_ORIGIN;
 const certificate = process.env.HOSTED_WEB_CERT;
+const connectorOrigin = process.env.HOSTED_WEB_INTEGRATION_ORIGIN;
 const username = process.env.HOSTED_WEB_USERNAME;
 const password = process.env.HOSTED_WEB_PASSWORD;
 const checkpoint = process.env.HOSTED_WEB_CHECKPOINT ?? "full";
@@ -38,6 +40,16 @@ async function waitForLogin(page) {
 	await page.getByText("with a verified Noise pin.", { exact: false }).waitFor();
 	for (const name of ["Owner token", "Trusted backend", "Trusted Noise pin"])
 		assert.equal(await page.getByLabel(name, { exact: true }).count(), 0);
+}
+
+async function checkDeniedPassword(page) {
+	const field = page.getByLabel("Password", { exact: true });
+	await page.getByLabel("Username", { exact: true }).fill(username);
+	await field.fill(`unrecognized-${nonce}`);
+	await page.getByRole("button", { name: "Open workspace" }).click();
+	await page.getByRole("status").filter({ hasText: "Sign-in denied. Check your username and password." }).waitFor();
+	assert.equal(await field.inputValue(), "", "denied credential is not retained by the form");
+	await waitForLogin(page);
 }
 
 async function checkStoredProof(page) {
@@ -112,9 +124,10 @@ async function createHistory(page, count) {
 	await create.press("Enter");
 	await page.locator("#turns").getByText(label(1), { exact: true }).waitFor();
 	const chat = new URL(page.url()).hash.slice(1);
+	const firstTurn = await turns(page).first().getAttribute("data-turn");
 	assert.match(chat, /^[0-9a-f-]{36}$/);
 	for (let i = 2; i <= count; i++) await sendReply(page, label(i));
-	return { chat, label, count };
+	return { chat, label, count, firstTurn };
 }
 
 async function firstVisibleTurn(page) {
@@ -169,9 +182,100 @@ async function verifyLatestPage(page, fixture, requestCount) {
 	console.log(`Hosted ${count}-turn warm view: ${Math.round(performance.now() - warmStart)} ms, ${requestCount() - warmBefore} outgoing Noise records before visible`);
 }
 
+function connectorPost(cert, token, route, body = {}, connection, expected = 200) {
+	return new Promise((resolve, reject) => {
+		const payload = JSON.stringify(body);
+		const headers = {
+			Authorization: `Bearer ${token}`,
+			"Content-Type": "application/json",
+			"Content-Length": Buffer.byteLength(payload),
+			...(connection && { "X-Rothcold-Connection": connection }),
+		};
+		const req = request(`${connectorOrigin}/integration/v1/${route}`, { method: "POST", ca: cert, headers }, (res) => {
+			res.setEncoding("utf8");
+			let text = "";
+			res.on("data", (chunk) => {
+				text += chunk;
+				if (text.length > 128 * 1024) req.destroy(new Error("Oversized connector fixture response"));
+			});
+			res.on("end", () => {
+				if (res.statusCode !== expected) return reject(new Error(`Connector route returned ${res.statusCode}, expected ${expected}`));
+				try { resolve(text ? JSON.parse(text) : null); } catch (error) { reject(error); }
+			});
+		});
+		req.on("error", reject);
+		req.setTimeout(6000, () => req.destroy(new Error("Connector fixture timeout")));
+		req.end(payload);
+	});
+}
+
+async function checkLateFinal(primary, reader, fixture, cert) {
+	// Start a real second browser connection behind the controllable test tunnel.
+	let drop;
+	await reader.routeWebSocket(/\/noise\/[a-z0-9-]+$/, (socket) => {
+		socket.connectToServer();
+		drop = () => socket.close({ code: 1000, reason: "Displaced disposable fixture" });
+	});
+	await reader.reload();
+	await settingsLink(reader).waitFor();
+	await openHash(reader, fixture.chat);
+	const latest = reader.locator("#turns").getByText(fixture.label(fixture.count), { exact: true });
+	await latest.waitFor();
+	assert.ok(drop, "reader uses a controllable WSS session");
+	await settingsLink(primary).click();
+	await primary.getByRole("button", { name: "Connect Hermes", exact: true }).click();
+	const token = await primary.locator("#hermes-integration-token").textContent();
+	assert.ok(token.length > 24);
+	await primary.getByRole("button", { name: "Hide token" }).click();
+	const { connection } = await connectorPost(cert, token, "connect");
+	assert.ok(connection, "connector obtains a current-generation handle");
+	const turn = await connectorPost(cert, token, "claim", { backend: "hermes" }, connection);
+	assert.equal(turn.id, fixture.firstTurn, "the connector claimed the first FIFO turn");
+	assert.equal(turn.chat, fixture.chat);
+	await connectorPost(cert, token, "admission", { id: turn.id, accepted: true }, connection);
+	await primary.getByText(/^Authorized\. Last contact /).waitFor();
+
+	drop();
+	await reader.getByRole("heading", { name: "Connection lost" }).waitFor();
+	assert.equal(await turns(reader).count(), 0, "disconnect purges the private view");
+	const marker = `Hosted ${nonce} late reply to the first turn`;
+	await connectorPost(cert, token, "final", { chat: turn.chat, id: turn.id, text: marker }, connection);
+	await reader.getByRole("button", { name: "Reconnect", exact: true }).click();
+	await latest.waitFor();
+	assert.equal(await turns(reader).count(), 20);
+	assert.equal(await reader.locator("#turns").getByText(marker, { exact: true }).count(), 0, "unloaded late final is not appended to newest page");
+
+	await reader.getByRole("link", { name: /Notifications [0-9]+ unread/ }).click();
+	const event = reader.locator(".inbox-pane li").filter({ hasText: marker });
+	await event.getByText(/Unread/).waitFor();
+	await openHash(reader, fixture.chat);
+	await latest.waitFor();
+	const older = reader.getByRole("button", { name: "Load earlier messages", exact: true });
+	await older.evaluate((button) => button.click());
+	await reader.waitForFunction(() => document.querySelectorAll("#turns [data-turn]").length === 40);
+	await older.evaluate((button) => button.click());
+	const final = reader.locator(`#turns [data-turn="${turn.id}"]`).getByText(marker, { exact: true });
+	await final.waitFor();
+	assert.equal(await reader.locator("#turns").getByText(marker, { exact: true }).count(), 1, "late final appears on its original turn exactly once");
+	assert.equal(await reader.getByRole("link", { name: "Notifications 1 unread" }).count(), 1, "fetching earlier pages is not a receipt");
+	await reader.bringToFront();
+	await final.scrollIntoViewIfNeeded();
+	await reader.getByRole("link", { name: "Notifications 0 unread" }).waitFor();
+	await screenshots(reader, "official-history-late-final");
+	await reader.getByRole("link", { name: /Notifications [0-9]+ unread/ }).click();
+	await event.getByText(/ · Read$/).waitFor();
+
+	await primary.getByRole("region", { name: "Hermes integration" }).getByRole("button", { name: "Revoke", exact: true }).click();
+	await primary.getByRole("button", { name: "Revoke Hermes access" }).click();
+	await primary.getByText("Not authorized.", { exact: true }).waitFor();
+	await connectorPost(cert, token, "connect", {}, undefined, 401);
+	console.log("Hosted late final: authenticated FIFO claim, original turn restored after reconnect, unread until actually visible, old connector denied after revoke");
+}
+
 async function main() {
 	assert.ok(checkpoint === "full" || checkpoint === "account-history", "unknown hosted browser checkpoint");
 	assert.match(origin || "", /^https:\/\/127\.0\.0\.1:[0-9]+$/, "requires a disposable official loopback HTTPS fixture");
+	if (checkpoint === "full") assert.match(connectorOrigin || "", /^https:\/\/127\.0\.0\.1:[0-9]+$/, "requires a separate disposable HTTPS connector ingress");
 	assert.ok(certificate && username && password, "set HOSTED_WEB_CERT, HOSTED_WEB_USERNAME and HOSTED_WEB_PASSWORD for the disposable fixture");
 	const cert = await readFile(certificate);
 	const spki = createHash("sha256").update(createPublicKey(cert).export({ type: "spki", format: "der" })).digest("base64");
@@ -184,6 +288,7 @@ async function main() {
 		await primary.goto(origin);
 		await waitForLogin(primary);
 		await screenshots(primary, "official-account-sign-in");
+		await checkDeniedPassword(primary);
 		await signIn(primary, `Hosted writer ${nonce}`);
 		if (checkpoint === "full") await checkIntegration(primary);
 		else {
@@ -213,6 +318,7 @@ async function main() {
 		console.log(`Hosted send to visible owner row: ${Math.round(performance.now() - start)} ms`);
 		await page.locator("#turns").getByText(marker, { exact: true }).waitFor();
 		assert.equal(await page.locator("#turns").getByText(marker, { exact: true }).count(), 1);
+		if (checkpoint === "full") await checkLateFinal(primary, page, first, cert);
 
 		await settingsLink(primary).click();
 		await primary.getByRole("button", { name: `Revoke Hosted reader ${nonce}` }).click();
