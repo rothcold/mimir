@@ -1,5 +1,6 @@
 mod approvals;
 mod attachments;
+mod hosted_runtime;
 mod noise;
 #[cfg(all(test, feature = "noise-dev"))]
 mod noise_dev;
@@ -336,7 +337,14 @@ fn secret(name: &str) -> std::io::Result<String> {
 async fn main() -> std::io::Result<()> {
     // Restrict new DB, journal and directory modes, even outside systemd.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
-    run_selfhost().await
+    match env::var("ROTHCOLD_AGENT_MODE") {
+        Err(env::VarError::NotPresent) => run_selfhost().await,
+        Ok(mode) if mode == "selfhost" => run_selfhost().await,
+        Ok(mode) if mode == "hosted" => hosted_runtime::run().await,
+        _ => Err(std::io::Error::other(
+            "Set ROTHCOLD_AGENT_MODE to selfhost or hosted",
+        )),
+    }
 }
 
 async fn run_selfhost() -> std::io::Result<()> {

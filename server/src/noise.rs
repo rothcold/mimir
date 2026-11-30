@@ -1,5 +1,7 @@
 //! Production Noise v1: native TCP and a loopback-only browser connector.
 mod auth;
+mod hosted;
+mod hosted_transfer;
 pub mod identity;
 mod transfer;
 mod workspace;
@@ -20,6 +22,7 @@ use axum::{
     routing::get,
     serve::ListenerExt,
 };
+use rothcold_agent::host_state::HostedState;
 use rothcold_noise_protocol::{
     Key, TransportState,
     v1::{self, ErrorCode, HANDSHAKE_PACKET, MAX_PACKET, Record, Reply, Request},
@@ -84,7 +87,7 @@ fn hosted_native_address(ip: IpAddr) -> bool {
     !ip.is_unspecified() && !ip.is_multicast() && !matches!(ip, IpAddr::V4(ip) if ip.is_broadcast())
 }
 
-fn exact_authority(s: &str) -> bool {
+pub(super) fn exact_authority(s: &str) -> bool {
     !s.contains(['@', '/', '?', '#']) && s.parse::<Authority>().is_ok_and(|a| !a.host().is_empty())
 }
 
@@ -139,11 +142,21 @@ impl Config {
     }
 }
 
+pub(super) use hosted_transfer::recover as recover_hosted_paths;
+
 pub struct Service {
-    app: App,
+    workspace: Workspace,
     identity: identity::Identity,
     native_gate: Gate,
     ws_gate: Gate,
+}
+
+enum Workspace {
+    Selfhost(App),
+    Hosted {
+        state: HostedState,
+        transfers: hosted_transfer::Transfers,
+    },
 }
 
 struct Gate {
@@ -178,8 +191,22 @@ impl Gate {
 
 impl Service {
     pub fn new(app: App, identity: identity::Identity) -> Arc<Self> {
+        Self::with_workspace(Workspace::Selfhost(app), identity)
+    }
+
+    pub fn new_hosted(state: HostedState, identity: identity::Identity) -> Arc<Self> {
+        Self::with_workspace(
+            Workspace::Hosted {
+                state,
+                transfers: hosted_transfer::Transfers::default(),
+            },
+            identity,
+        )
+    }
+
+    fn with_workspace(workspace: Workspace, identity: identity::Identity) -> Arc<Self> {
         Arc::new(Self {
-            app,
+            workspace,
             identity,
             native_gate: Gate::new(24),
             ws_gate: Gate::new(24),
@@ -234,10 +261,18 @@ impl Service {
             transport,
             deadline,
         };
-        let _ = timeout_at(deadline, self.serve(&mut link, &binding)).await;
+        let _ = timeout_at(deadline, async {
+            match &self.workspace {
+                Workspace::Selfhost(app) => self.serve_selfhost(app, &mut link, &binding).await,
+                Workspace::Hosted { state, transfers } => {
+                    hosted::serve(state, transfers, &mut link, self.identity.pin, binding).await
+                }
+            }
+        })
+        .await;
     }
 
-    async fn serve(&self, link: &mut Link, binding: &Key) -> LinkResult<()> {
+    async fn serve_selfhost(&self, app: &App, link: &mut Link, binding: &Key) -> LinkResult<()> {
         let pin = &self.identity.pin;
         let mut authorized = None;
         loop {
@@ -253,7 +288,7 @@ impl Service {
                 (false, Request::LoginNative { owner_token, name }) if authorized.is_none() => {
                     establish(
                         &mut authorized,
-                        auth::login_native(&self.app, pin, &owner_token, &name),
+                        auth::login_native(app, pin, &owner_token, &name),
                     )
                 }
                 (
@@ -262,10 +297,9 @@ impl Service {
                         pin: requested,
                         credential,
                     },
-                ) if *pin == requested && authorized.is_none() => establish(
-                    &mut authorized,
-                    auth::resume_native(&self.app, pin, &credential),
-                ),
+                ) if *pin == requested && authorized.is_none() => {
+                    establish(&mut authorized, auth::resume_native(app, pin, &credential))
+                }
                 (
                     true,
                     Request::RegisterBrowser {
@@ -282,10 +316,7 @@ impl Service {
                         public_key: &public_key,
                         signature: &signature,
                     };
-                    establish(
-                        &mut authorized,
-                        proof.register(&self.app, &owner_token, &name),
-                    )
+                    establish(&mut authorized, proof.register(app, &owner_token, &name))
                 }
                 (
                     true,
@@ -302,7 +333,7 @@ impl Service {
                         public_key: &public_key,
                         signature: &signature,
                     };
-                    establish(&mut authorized, proof.resume(&self.app, &id))
+                    establish(&mut authorized, proof.resume(app, &id))
                 }
                 (_, request) => {
                     let Some(hash) = &authorized else {
@@ -316,19 +347,18 @@ impl Service {
                             size,
                             mime,
                         } => {
-                            let result = transfer::upload(
-                                &self.app, hash, link, purpose, filename, size, mime,
-                            )
-                            .await;
+                            let result =
+                                transfer::upload(app, hash, link, purpose, filename, size, mime)
+                                    .await;
                             link.transfer_result(result).await?;
                             continue;
                         }
                         Request::Download { id } => {
-                            let result = transfer::download(&self.app, hash, link, &id).await;
+                            let result = transfer::download(app, hash, link, &id).await;
                             link.transfer_result(result).await?;
                             continue;
                         }
-                        request => workspace::execute(&self.app, hash, request).await,
+                        request => workspace::execute(app, hash, request).await,
                     }
                 }
             };

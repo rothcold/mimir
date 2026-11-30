@@ -48,7 +48,7 @@ impl TransferSlots {
     pub fn upload(&self) -> Result<OwnedSemaphorePermit> {
         self.uploads.clone().try_acquire_owned().map_err(|_| BUSY)
     }
-    fn download(&self) -> Result<OwnedSemaphorePermit> {
+    pub(crate) fn download(&self) -> Result<OwnedSemaphorePermit> {
         self.downloads.clone().try_acquire_owned().map_err(|_| BUSY)
     }
 }
@@ -128,7 +128,7 @@ fn filename(headers: &HeaderMap) -> Result<String> {
     sanitize_filename(&String::from_utf8(decoded).map_err(|_| BAD)?)
 }
 
-fn sanitize_filename(filename: &str) -> Result<String> {
+pub(crate) fn sanitize_filename(filename: &str) -> Result<String> {
     let name: String = filename
         .rsplit(['/', '\\'])
         .next()
@@ -147,7 +147,7 @@ fn sanitize_filename(filename: &str) -> Result<String> {
 }
 
 // Use signatures to decide if bytes can be served inline. Hints only resolve container variants.
-fn classify(b: &[u8], declared: &str, name: &str) -> (&'static str, &'static str) {
+pub(crate) fn classify(b: &[u8], declared: &str, name: &str) -> (&'static str, &'static str) {
     let mime = declared
         .split(';')
         .next()
