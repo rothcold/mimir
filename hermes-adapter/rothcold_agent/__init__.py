@@ -8,7 +8,9 @@ def register(ctx):
     ctx.register_platform(
         name="rothcold_agent", label="Rothcold Agent", adapter_factory=RothcoldAgent,
         check_fn=ready, validate_config=lambda config: ready(),
-        required_env=["ROTHCOLD_AGENT_ADAPTER_TOKEN", "ROTHCOLD_AGENT_ALLOWED_USERS"],
+        # List both alternative credentials so the Gateway scrubs both from child environments.
+        required_env=["ROTHCOLD_AGENT_ADAPTER_TOKEN", "ROTHCOLD_AGENT_INTEGRATION_TOKEN",
+                      "ROTHCOLD_AGENT_ALLOWED_USERS"],
         env_enablement_fn=env_enablement,
         cron_deliver_env_var="ROTHCOLD_AGENT_HOME_CHANNEL",
         standalone_sender_fn=standalone_send,
