@@ -1,4 +1,5 @@
 //! Dedicated HTTP ingress for the outbound Hermes connector. Client business traffic uses Noise.
+mod files;
 
 use crate::host_state::{HostedError, HostedState, HostedStore};
 use axum::{
@@ -8,9 +9,10 @@ use axum::{
     http::{HeaderMap, HeaderName, StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
-use rothcold_host_store::Integration;
+use rothcold_host_store::{DirectoryCommand, DirectoryResult, Integration};
+use rothcold_noise_protocol::v1::{SlashCatalog, UpdateKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -18,6 +20,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 const CONNECTION: HeaderName = HeaderName::from_static("x-rothcold-connection");
+const TURN: HeaderName = HeaderName::from_static("x-rothcold-turn");
 const JSON_LIMIT: usize = 512 * 1024;
 const BODY_TIMEOUT: Duration = Duration::from_secs(15);
 const INVALID: HostedError = HostedError::Invalid("Invalid integration request");
@@ -27,6 +30,8 @@ struct Bridge {
     host: HostedState,
     authority: Authority,
     bodies: Arc<Semaphore>,
+    uploads: Arc<Semaphore>,
+    downloads: Arc<Semaphore>,
 }
 
 /// Serve only on its dedicated private listener, behind the configured HTTPS ingress.
@@ -35,12 +40,23 @@ pub fn router(host: HostedState, authority: Authority) -> Router {
         host,
         authority,
         bodies: Arc::new(Semaphore::new(8)),
+        uploads: Arc::new(Semaphore::new(2)),
+        downloads: Arc::new(Semaphore::new(4)),
     };
     Router::new()
         .route("/integration/v1/connect", post(command))
+        .route("/integration/v1/claim", post(command))
+        .route("/integration/v1/admission", post(command))
+        .route("/integration/v1/update", post(command))
+        .route("/integration/v1/final", post(command))
         .route("/integration/v1/push", post(command))
+        .route("/integration/v1/workspace", post(command))
         .route("/integration/v1/title-claim", post(command))
         .route("/integration/v1/title-result", post(command))
+        .route("/integration/v1/profile", post(command))
+        .route("/integration/v1/slash-catalog", post(command))
+        .route("/integration/v1/avatar", post(files::avatar))
+        .route("/integration/v1/attachments/{id}", get(files::attachment))
         .layer(middleware::from_fn_with_state(bridge.clone(), ingress))
         .with_state(bridge)
 }
@@ -167,6 +183,9 @@ async fn command(State(state): State<Bridge>, req: Request) -> Result<Json<Value
             .host
             .run(move |host| {
                 let connection = host.store().connect_integration(&token, input.push_only)?;
+                if !input.push_only {
+                    host.clear_catalog();
+                }
                 Ok(json!({"connection": connection}))
             })
             .await?;
@@ -194,11 +213,90 @@ struct Connect {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ClaimPoll {
+    backend: Hermes,
+    #[serde(default)]
+    approvals: Vec<Value>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Hermes {
+    Hermes,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Admission {
+    id: Uuid,
+    accepted: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Update {
+    chat: Uuid,
+    turn: Uuid,
+    id: String,
+    kind: UpdateKind,
+    text: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Delivery {
     chat: Uuid,
     id: Uuid,
     text: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Workspace {
+    chat: Uuid,
+    turn: Uuid,
+    capability: String,
+    action: Action,
+}
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    List,
+    CreateCategory { name: String },
+    RenameCategory { target_id: String, name: String },
+    ArchiveCategory { target_id: String },
+    CreateThread { target_id: String, name: String },
+    RenameThread { target_id: Uuid, name: String },
+    ArchiveThread { target_id: Uuid },
+}
+impl Action {
+    fn command(&self) -> DirectoryCommand<'_> {
+        match self {
+            Self::List => DirectoryCommand::List {
+                include_archived: false,
+                after: 0,
+                limit: 128,
+            },
+            Self::CreateCategory { name } => DirectoryCommand::CreateCategory { name },
+            Self::RenameCategory { target_id, name } => DirectoryCommand::RenameCategory {
+                id: target_id,
+                name,
+            },
+            Self::ArchiveCategory { target_id } => DirectoryCommand::ArchiveCategory {
+                id: target_id,
+                archived: true,
+            },
+            Self::CreateThread { target_id, name } => DirectoryCommand::CreateThread {
+                channel: target_id,
+                title: name,
+            },
+            Self::RenameThread { target_id, name } => DirectoryCommand::RenameThread {
+                id: *target_id,
+                title: name,
+            },
+            Self::ArchiveThread { target_id } => DirectoryCommand::ArchiveThread {
+                id: *target_id,
+                archived: true,
+            },
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
@@ -208,29 +306,105 @@ struct TitleResult {
     claim: Uuid,
     title: Option<String>,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    backend: Hermes,
+    kind: Hermes,
+    name: String,
+    avatar: Option<Uuid>,
+    sync_id: Option<Uuid>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    catalog: Option<SlashCatalog>,
+}
+
 enum Command {
+    Claim(ClaimPoll),
+    Admission(Admission),
+    Update(Update),
+    Final(Delivery),
     Push(Delivery),
+    Workspace(Workspace),
     TitleClaim,
     TitleResult(TitleResult),
+    Profile(Profile),
+    Slash(Catalog),
 }
 impl Command {
     fn decode(path: &str, body: &[u8]) -> Result<Self, HostedError> {
         Ok(match path {
+            "/integration/v1/claim" => Self::Claim(decode(body)?),
+            "/integration/v1/admission" => Self::Admission(decode(body)?),
+            "/integration/v1/update" => Self::Update(decode(body)?),
+            "/integration/v1/final" => Self::Final(decode(body)?),
             "/integration/v1/push" => Self::Push(decode(body)?),
+            "/integration/v1/workspace" => Self::Workspace(decode(body)?),
             "/integration/v1/title-claim" => {
                 decode::<Empty>(body)?;
                 Self::TitleClaim
             }
             "/integration/v1/title-result" => Self::TitleResult(decode(body)?),
+            "/integration/v1/profile" => Self::Profile(decode(body)?),
+            "/integration/v1/slash-catalog" => Self::Slash(decode(body)?),
             _ => return Err(HostedError::Missing),
         })
     }
 
     fn run(self, host: &mut HostedStore, credentials: Credentials) -> Result<Value, HostedError> {
+        // Unlike every other operation, a final is checked against the original stored claim
+        // rather than the current consumer. A same-generation reconnect must not take it over.
+        if let Self::Final(v) = self {
+            host.store().final_claim(
+                &credentials.token,
+                &credentials.connection,
+                v.chat,
+                v.id,
+                &v.text,
+            )?;
+            return Ok(json!({}));
+        }
         let integration = credentials.authenticate(host)?;
         match self {
+            Self::Claim(ClaimPoll {
+                backend: Hermes::Hermes,
+                approvals,
+            }) => {
+                if !approvals.is_empty() {
+                    return Err(HostedError::Conflict("Approval polling not available"));
+                }
+                if let Some(sync) = host.store().claim_profile_sync(&integration)? {
+                    return Ok(json!({"sync_profile": true, "sync_id": sync.id}));
+                }
+                return Ok(host
+                    .store()
+                    .claim(&integration)?
+                    .map_or(Value::Null, |claim| {
+                        json!({"id": claim.id, "chat": claim.chat, "text": claim.text,
+                        "title": claim.title, "attachments": claim.attachments,
+                        "workspace_capability": claim.workspace_capability})
+                    }));
+            }
+            Self::Admission(v) => host.store().admit_wire(&integration, v.id, v.accepted)?,
+            Self::Update(v) => {
+                host.store()
+                    .update_wire(&integration, v.chat, v.turn, &v.id, v.kind, &v.text)?
+            }
+            Self::Final(_) => return Err(INVALID),
             Self::Push(v) => {
                 host.store().push(&integration, v.chat, v.id, &v.text)?;
+            }
+            Self::Workspace(v) => {
+                let result = host.store().owner_directory_wire(
+                    &integration,
+                    v.chat,
+                    v.turn,
+                    &v.capability,
+                    v.action.command(),
+                )?;
+                return Ok(workspace_result(result));
             }
             Self::TitleClaim => {
                 return Ok(host.store().claim_title(&integration)?.map_or(
@@ -242,7 +416,36 @@ impl Command {
                 host.store()
                     .finish_title(&integration, v.claim, v.title.as_deref())?;
             }
+            Self::Profile(Profile {
+                backend: Hermes::Hermes,
+                kind: Hermes::Hermes,
+                name,
+                avatar,
+                sync_id,
+            }) => host.store().report_profile(
+                &integration,
+                "hermes",
+                "hermes",
+                &name,
+                avatar,
+                sync_id,
+            )?,
+            Self::Slash(v) => host.publish_catalog(integration, v.catalog)?,
         }
         Ok(json!({}))
+    }
+}
+
+fn workspace_result(result: DirectoryResult) -> Value {
+    match result {
+        DirectoryResult::Listed {
+            categories,
+            threads,
+        } => json!({
+            "categories": categories.into_iter().map(|(_, item)| json!({"id": item.id, "name": item.name})).collect::<Vec<_>>(),
+            "threads": threads.into_iter().map(|(_, item)| json!({"id": item.id, "title": item.title, "category_id": item.channel})).collect::<Vec<_>>()
+        }),
+        DirectoryResult::Category(item) => json!({"id": item.id}),
+        DirectoryResult::Thread(item) => json!({"id": item.id}),
     }
 }

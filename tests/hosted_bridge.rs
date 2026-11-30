@@ -4,8 +4,10 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header, uri::Authority},
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::StreamExt;
 use rothcold_agent::{host_state::HostedState, hosted_bridge::router};
-use rothcold_host_store::{Enqueue, postgres};
+use rothcold_host_store::{Enqueue, ProfileSyncStart, Upload, postgres};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -127,13 +129,10 @@ async fn dedicated_ingress_connect_push_title_and_revoke() {
     send(&app, app_path, StatusCode::NOT_FOUND).await;
 
     // Same width as an integration token, but signed by no integration grant.
-    let wrong_class = device_credential
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let wrong_class = URL_SAFE_NO_PAD.encode(device_credential);
     send(
         &app,
-        request("connect", &wrong_class[..43], None, json!({})),
+        request("connect", &wrong_class, None, json!({})),
         StatusCode::UNAUTHORIZED,
     )
     .await;
@@ -238,4 +237,473 @@ async fn dedicated_ingress_connect_push_title_and_revoke() {
         StatusCode::UNAUTHORIZED,
     )
     .await;
+}
+
+async fn connect(app: &Router, token: &str) -> String {
+    send(
+        app,
+        request("connect", token, None, json!({})),
+        StatusCode::OK,
+    )
+    .await["connection"]
+        .as_str()
+        .expect("consumer connection")
+        .to_owned()
+}
+
+async fn command(
+    app: &Router,
+    token: &str,
+    connection: &str,
+    route: &str,
+    payload: Value,
+    expected: StatusCode,
+) -> Value {
+    send(
+        app,
+        request(route, token, Some(connection), payload),
+        expected,
+    )
+    .await
+}
+
+async fn claim(app: &Router, token: &str, connection: &str) -> Value {
+    command(
+        app,
+        token,
+        connection,
+        "claim",
+        json!({"backend":"hermes"}),
+        StatusCode::OK,
+    )
+    .await
+}
+
+fn file_request(
+    route: &str,
+    token: &str,
+    connection: &str,
+    turn: Option<Uuid>,
+) -> axum::http::request::Builder {
+    let mut req = Request::builder()
+        .method(if turn.is_some() { "GET" } else { "POST" })
+        .uri(format!("/integration/v1/{route}"))
+        .header(header::HOST, AUTHORITY)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("x-rothcold-connection", connection);
+    if let Some(turn) = turn {
+        req = req.header("x-rothcold-turn", turn.to_string());
+    }
+    req
+}
+
+#[tokio::test]
+async fn claim_files_workspace_fifo_and_late_final_use_the_originating_handle() {
+    let (_temp, state, app) = hosted().await;
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let file_bytes = 2 * 64 * 1024;
+    let (scope, token, chat) = state
+        .run(move |host| {
+            let (store, files) = host.store_and_attachment_dir();
+            store.create_account(USER, PASSWORD)?;
+            let login = store.login_native(&PIN, USER, PASSWORD, "fixture phone")?;
+            let token = store.issue_integration(&login.scope)?;
+            store.stage_attachment(
+                &login.scope,
+                false,
+                Upload {
+                    id: file,
+                    filename: "fixture.txt",
+                    mime: "application/octet-stream",
+                    kind: "file",
+                    size: file_bytes,
+                },
+                || {
+                    std::fs::write(
+                        files.join(file.to_string()),
+                        vec![b'X'; file_bytes as usize],
+                    )
+                    .map_err(|_| rothcold_host_store::Error::Storage)
+                },
+            )?;
+            let receipt = store.enqueue(
+                &login.scope,
+                Enqueue::Start { channel: "general" },
+                first,
+                "first",
+                &[file],
+            )?;
+            store.enqueue(
+                &login.scope,
+                Enqueue::Send { chat: receipt.chat },
+                second,
+                "second",
+                &[],
+            )?;
+            Ok((login.scope, token, receipt.chat))
+        })
+        .await
+        .expect("seed FIFO and private blob");
+    let original = connect(&app, &token).await;
+    let row = claim(&app, &token, &original).await;
+    assert_eq!(row["id"], json!(first));
+    assert_eq!(row["attachments"][0]["id"], json!(file));
+    let capability = row["workspace_capability"]
+        .as_str()
+        .expect("claim capability");
+    let action = json!({"chat":chat,"turn":first,"capability":capability,
+        "action":{"operation":"create_thread","target_id":"general","name":"metadata only"}});
+    command(
+        &app,
+        &token,
+        &original,
+        "workspace",
+        action.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    command(
+        &app,
+        &token,
+        &original,
+        "admission",
+        json!({"id":second,"accepted":true}),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    command(
+        &app,
+        &token,
+        &original,
+        "admission",
+        json!({"id":first,"accepted":true}),
+        StatusCode::OK,
+    )
+    .await;
+    let wrong_action = json!({"chat":chat,"turn":first,"capability":capability,"action":{"operation":"move_thread"}});
+    command(
+        &app,
+        &token,
+        &original,
+        "workspace",
+        wrong_action,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let new_thread = command(
+        &app,
+        &token,
+        &original,
+        "workspace",
+        action.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    let listed = command(
+        &app,
+        &token,
+        &original,
+        "workspace",
+        json!({"chat":chat,"turn":first,"capability":capability,"action":{"operation":"list"}}),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        listed["threads"]
+            .as_array()
+            .expect("thread metadata")
+            .iter()
+            .any(|row| row["id"] == new_thread["id"]
+                && row["category_id"] == "general"
+                && row["title"] == "metadata only")
+    );
+    let update =
+        json!({"chat":chat,"turn":first,"id":"progress-1","kind":"progress","text":"working"});
+    command(
+        &app,
+        &token,
+        &original,
+        "update",
+        update.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(claim(&app, &token, &original).await, Value::Null);
+
+    let route = format!("attachments/{file}");
+    let unbound = file_request(&route, &token, &original, Some(second))
+        .body(Body::empty())
+        .expect("GET");
+    send(&app, unbound, StatusCode::UNAUTHORIZED).await;
+    let no_turn = Request::get(format!("/integration/v1/{route}"))
+        .header(header::HOST, AUTHORITY)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("x-rothcold-connection", &original)
+        .body(Body::empty())
+        .expect("GET without turn");
+    send(&app, no_turn, StatusCode::UNAUTHORIZED).await;
+    let claimed = file_request(&route, &token, &original, Some(first))
+        .body(Body::empty())
+        .expect("GET");
+    let response = app
+        .clone()
+        .oneshot(claimed)
+        .await
+        .expect("origin authorized file");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_LENGTH],
+        file_bytes.to_string()
+    );
+    let mut stream = response.into_body().into_data_stream();
+    let chunk = stream
+        .next()
+        .await
+        .expect("initial chunk")
+        .expect("initial chunk succeeds");
+    assert_eq!(chunk.as_ref(), vec![b'X'; 64 * 1024]);
+
+    let replacement = connect(&app, &token).await;
+    assert!(stream.next().await.expect("interrupted transfer").is_err());
+    command(
+        &app,
+        &token,
+        &original,
+        "update",
+        update,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    command(
+        &app,
+        &token,
+        &replacement,
+        "workspace",
+        action,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(claim(&app, &token, &replacement).await, Value::Null);
+    let late = json!({"chat":chat,"id":first,"text":"original late final"});
+    command(
+        &app,
+        &token,
+        &replacement,
+        "final",
+        late.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    command(
+        &app,
+        &token,
+        &original,
+        "final",
+        late.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    command(
+        &app,
+        &token,
+        &original,
+        "final",
+        late.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    command(
+        &app,
+        &token,
+        &original,
+        "final",
+        json!({"chat":chat,"id":first,"text":"changed final"}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let row = claim(&app, &token, &replacement).await;
+    assert_eq!(row["id"], json!(second));
+    state
+        .run(move |host| {
+            assert_eq!(host.store().inbox(&scope, 0, 10)?.len(), 1);
+            host.revoke_integration(&scope)?;
+            host.store().check_device(&scope)?;
+            Ok(())
+        })
+        .await
+        .expect("single inbox insertion and independent grant revoke");
+    command(
+        &app,
+        &token,
+        &original,
+        "final",
+        late,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    command(
+        &app,
+        &token,
+        &replacement,
+        "admission",
+        json!({"id":second,"accepted":true}),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn hosted_avatar_profile_sync_and_slash_use_only_the_current_consumer() {
+    let (_temp, state, app) = hosted().await;
+    let (scope, token) = state
+        .run(|host| {
+            host.store().create_account(USER, PASSWORD)?;
+            let login = host
+                .store()
+                .login_native(&PIN, USER, PASSWORD, "fixture phone")?;
+            let token = host.issue_integration(&login.scope)?;
+            Ok((std::sync::Arc::new(login.scope), token))
+        })
+        .await
+        .expect("seed profile owner");
+    let original = connect(&app, &token).await;
+    let avatar = |connection: &str, filename: &str, bytes: Body| {
+        file_request("avatar", &token, connection, None)
+            .header(header::CONTENT_TYPE, "image/png")
+            .header("x-rothcold-filename", filename)
+            .body(bytes)
+            .expect("avatar request")
+    };
+    let png = b"\x89PNG\r\n\x1a\nfixture";
+    send(
+        &app,
+        avatar(
+            &original,
+            "avatar.png",
+            Body::from(vec![0; 5 * 1024 * 1024 + 1]),
+        ),
+        StatusCode::PAYLOAD_TOO_LARGE,
+    )
+    .await;
+    send(
+        &app,
+        avatar(&original, "%2Favatar.png", Body::from(png.as_slice())),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    send(
+        &app,
+        avatar(&original, "avatar.png", Body::from("<svg/>")),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let result = send(
+        &app,
+        avatar(
+            &original,
+            "fixture%20avatar.png",
+            Body::from(png.as_slice()),
+        ),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(result["filename"], "fixture avatar.png");
+    assert_eq!(result["mime"], "image/png");
+    let avatar_id = result["id"].as_str().expect("avatar ID").to_owned();
+    command(
+        &app,
+        &token,
+        &original,
+        "profile",
+        json!({"backend":"hermes","kind":"hermes","name":"Synthetic Hermes","avatar":avatar_id}),
+        StatusCode::OK,
+    )
+    .await;
+    let request_scope = scope.clone();
+    let sync = state
+        .run(move |host| {
+            let profile = host.store().profile(&request_scope)?;
+            assert_eq!(profile.agent.name, "Synthetic Hermes");
+            assert_eq!(
+                profile.agent.avatar.as_deref(),
+                Some(result["id"].as_str().expect("stored avatar"))
+            );
+            let ProfileSyncStart::Waiting { id, .. } =
+                host.store().request_profile_sync(&request_scope, None)?
+            else {
+                panic!("online connector got offline profile")
+            };
+            Ok(id)
+        })
+        .await
+        .expect("request online profile refresh");
+    assert_eq!(claim(&app, &token, &original).await["sync_id"], json!(sync));
+    for (sync_id, expect) in [
+        (Uuid::new_v4(), StatusCode::CONFLICT),
+        (sync, StatusCode::OK),
+    ] {
+        command(&app, &token, &original, "profile", json!({"backend":"hermes","kind":"hermes","name":"Fresh Hermes","avatar":null,"sync_id":sync_id}), expect).await;
+    }
+    let request_scope = scope.clone();
+    state
+        .run(move |host| {
+            let profile = host
+                .store()
+                .finish_profile_sync(&request_scope, sync)?
+                .expect("completed sync");
+            assert_eq!(profile.agent.name, "Fresh Hermes");
+            Ok(())
+        })
+        .await
+        .expect("correlated report applied");
+    command(&app, &token, &original, "slash-catalog", json!({"catalog":{"commands":["status","help","status"],"skills":["status","fixture-skill"]}}), StatusCode::OK).await;
+    command(
+        &app,
+        &token,
+        &original,
+        "slash-catalog",
+        json!({"catalog":{"commands":["/unsafe"],"skills":[]}}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let request_scope = scope.clone();
+    state
+        .run(move |host| {
+            let catalog = host
+                .slash_catalog(&request_scope)?
+                .expect("published catalog");
+            assert_eq!(catalog.commands, ["help", "status"]);
+            assert_eq!(catalog.skills, ["fixture-skill"]);
+            Ok(())
+        })
+        .await
+        .expect("names-only catalog");
+    let replacement = connect(&app, &token).await;
+    command(
+        &app,
+        &token,
+        &original,
+        "profile",
+        json!({"backend":"hermes","kind":"hermes","name":"stale","avatar":null}),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    command(
+        &app,
+        &token,
+        &replacement,
+        "profile",
+        json!({"backend":"hermes","kind":"hermes","name":"stale avatar","avatar":avatar_id}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    state
+        .run(move |host| {
+            assert!(host.slash_catalog(&scope)?.is_none());
+            Ok(())
+        })
+        .await
+        .expect("catalog not replayed after replacement");
 }
