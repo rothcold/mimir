@@ -1,26 +1,28 @@
 """HTTPS transport for the official Host's outbound Gateway integration."""
 
+import json
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from aiohttp import (  # pyright: ignore[reportMissingImports]
+from aiohttp import (
     ClientError,
     ClientResponse,
     ClientSession,
     ClientTimeout,
     DummyCookieJar,
 )
-from gateway.platforms._shared import (  # pyright: ignore[reportMissingImports]
+from gateway.platforms._shared import (
     get_scoped_secret,
 )
-from yarl import URL  # pyright: ignore[reportMissingImports]
+from yarl import URL
 
 MODE = 'ROTHCOLD_AGENT_MODE'
 ENDPOINT = 'ROTHCOLD_AGENT_INTEGRATION_ENDPOINT'
 CONNECTION_HEADER = 'X-Rothcold-Connection'
 TURN_HEADER = 'X-Rothcold-Turn'
 FILE_LIMIT = 25 * 1024 * 1024
+JSON_LIMIT = 1024 * 1024
 
 
 def _printable(value, minimum, maximum):
@@ -101,9 +103,12 @@ class HostedTransport:
     @classmethod
     async def json_response(cls, response: ClientResponse):
         cls.check_status(response)
+        if response.content_type != 'application/json':
+            raise ClientError('Invalid Rothcold integration response type')
+        body = await cls._bounded_body(response, JSON_LIMIT)
         try:
-            return await response.json()
-        except ValueError:
+            return json.loads(body)
+        except (ValueError, RecursionError):
             raise ClientError('Invalid Rothcold integration response') from None
 
     def attachment(self, attachment_id, turn, connection):
@@ -120,11 +125,18 @@ class HostedTransport:
         cls.check_status(response)
         if response.content_length is not None and response.content_length != size:
             raise ClientError('Incorrect Rothcold attachment size')
-        data = bytearray()
-        async for chunk in response.content.iter_chunked(65536):
-            if len(data) + len(chunk) > size:
-                raise ClientError('Incorrect Rothcold attachment size')
-            data.extend(chunk)
+        data = await cls._bounded_body(response, size)
         if len(data) != size:
             raise ClientError('Incorrect Rothcold attachment size')
         return bytes(data)
+
+    @staticmethod
+    async def _bounded_body(response, maximum):
+        if response.content_length is not None and response.content_length > maximum:
+            raise ClientError('Rothcold integration response exceeds size limit')
+        data = bytearray()
+        async for chunk in response.content.iter_chunked(65536):
+            if len(data) + len(chunk) > maximum:
+                raise ClientError('Rothcold integration response exceeds size limit')
+            data.extend(chunk)
+        return data

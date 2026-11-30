@@ -4,11 +4,11 @@ import asyncio
 import json
 import weakref
 
-from aiohttp import (  # pyright: ignore[reportMissingImports]
+from aiohttp import (
     ClientError,
     ClientResponseError,
 )
-from gateway.session_context import (  # pyright: ignore[reportMissingImports]
+from gateway.session_context import (
     _SESSION_TURN_EVENT,
     _bound_session_value,
     async_delivery_supported,
