@@ -4,7 +4,7 @@
 
 | 工作包 | 依赖 | 状态 | 交付证据 |
 | :----- | :--- | :--- | :------- |
-| M0 官方端点、身份、类型与预算 | v0.4.0 | 已派工 | 同一构建跨两种测试地址、错 pin 零凭据、轮换与成本边界 |
+| M0 官方端点、身份、类型与预算 | v0.4.0 | 端点与协议向量已独立复验；非全部验收 | `cargo test --locked --manifest-path server/Cargo.toml -p rothcold-noise-protocol --test host_v1`、`script/test-host-m0` 通过；隔离网络同一构建、两种地址、错 pin 后零凭据。正常 Hosted 二进制、轮换和成本证据另验。 |
 | M1/M2 PostgreSQL 单工作区存储 | v0.4.0 | 回连后的 final 授权待修、待验 | 合成 PG 的事务、并发、幂等、附件、设备和恢复 |
 | M1 出站 Hermes adapter | v0.4.0 | 已派工 | HTTPS、令牌作用域、撤销和隔离真实 Gateway |
 | M1 Host 入口、账号与 Web 授权闭环 | M0 契约和 PG、adapter | 正在接线，未端到端验收 | 登录、签发、领取、final、撤销、重绑 |
