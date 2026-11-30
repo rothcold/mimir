@@ -4,6 +4,7 @@
 use rothcold_noise_protocol::v1::{
     self, Initiator, InvalidRecord, Record, Reply, Request, ResultReader, VerifiedClient,
 };
+use serde::Deserialize;
 use std::{cell::RefCell, collections::BTreeMap};
 use zeroize::Zeroize;
 
@@ -101,12 +102,13 @@ fn exchange(
     run: impl FnOnce(&mut Link, &[u8]) -> Result<Vec<u8>, InvalidRecord>,
 ) -> i32 {
     BROWSER.with_borrow_mut(|b| {
-        let (Some(Client::Verified(link)), Some(input)) =
-            (b.clients.get_mut(&id), b.scratch.get(..len))
-        else {
-            return -1;
+        let output = match (b.clients.get_mut(&id), b.scratch.get(..len)) {
+            (Some(Client::Verified(link)), Some(input)) => run(link, input),
+            _ => Err(InvalidRecord),
         };
-        match run(link, input) {
+        let input_len = len.min(b.scratch.len());
+        b.scratch[..input_len].zeroize();
+        match output {
             Ok(bytes) if bytes.len() <= b.scratch.len() => {
                 b.scratch[..bytes.len()].copy_from_slice(&bytes);
                 bytes.len() as i32
@@ -119,10 +121,21 @@ fn exchange(
 #[unsafe(no_mangle)]
 extern "C" fn request(id: u32, len: usize) -> i32 {
     exchange(id, len, |link, bytes| {
-        let mut value = serde_json::from_slice(bytes).map_err(|_| InvalidRecord)?;
-        let sealed = link.client.request(&value);
-        if let Request::RegisterBrowser { owner_token, .. } = &mut value {
-            owner_token.zeroize();
+        let mut decoder = serde_json::Deserializer::from_slice(bytes);
+        let mut value = Request::deserialize(&mut decoder).map_err(|_| InvalidRecord)?;
+        // Keep the decoded request available for cleanup even if trailing bytes are invalid.
+        let sealed = decoder
+            .end()
+            .map_err(|_| InvalidRecord)
+            .and_then(|()| link.client.request(&value));
+        match &mut value {
+            Request::RegisterBrowser { owner_token, .. }
+            | Request::LoginNative { owner_token, .. } => {
+                owner_token.zeroize();
+            }
+            Request::RegisterBrowserPassword { password, .. }
+            | Request::LoginNativePassword { password, .. } => password.zeroize(),
+            _ => (),
         }
         sealed
     })

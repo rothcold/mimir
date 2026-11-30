@@ -24,6 +24,10 @@ function put(hex) {
 }
 const get = (size) => Buffer.from(scratch().subarray(0, size));
 const cryptoProperty = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+const ephemeral = Buffer.from(
+	"893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a",
+	"hex",
+);
 function random(fn) {
 	Object.defineProperty(globalThis, "crypto", {
 		configurable: true,
@@ -32,10 +36,6 @@ function random(fn) {
 }
 
 test("static browser Noise codec matches the native v1 known-answer transcript", () => {
-	const ephemeral = Buffer.from(
-		"893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a",
-		"hex",
-	);
 	random((out) => {
 		assert.equal(out.length, 32);
 		out.set(ephemeral);
@@ -68,6 +68,70 @@ test("static browser Noise codec matches the native v1 known-answer transcript",
 			codec.response(id, put(vector[5])),
 			-1,
 			"replayed nonce must not decode",
+		);
+	} finally {
+		if (id) codec.close(id);
+		Object.defineProperty(globalThis, "crypto", cryptoProperty);
+	}
+});
+
+test("browser authentication scratch is cleared on success, wrong pin, and encoding errors", () => {
+	random((out) => out.set(ephemeral));
+	const key = Array.from(Buffer.from(pin, "hex"));
+	const options = { pin: key, name: "Fixture", public_key: [], signature: [] };
+	const messages = [
+		{
+			type: "register_browser_password",
+			username: "fixture",
+			password: "synthetic",
+			...options,
+		},
+		{ type: "register_browser", owner_token: "synthetic", ...options },
+	];
+	function request(id, json, success = false) {
+		const bytes = Buffer.from(json);
+		scratch().set(bytes);
+		let size;
+		try {
+			size = codec.request(id, bytes.length);
+			if (success) assert.ok(size > 0 && size < bytes.length);
+			else assert.equal(size, -1);
+			assert.ok(
+				scratch()
+					.subarray(Math.max(size, 0), bytes.length)
+					.every((byte) => byte === 0),
+				"no input JSON remains in scratch outside the sealed output",
+			);
+		} finally {
+			bytes.fill(0);
+			scratch().fill(0, 0, Math.max(size ?? 0, bytes.length));
+		}
+	}
+	let id = 0;
+	try {
+		put(pin);
+		id = codec.start();
+		assert.ok(id > 0);
+		for (const message of messages) request(id, JSON.stringify(message));
+		const wrongReply = Buffer.from(vector[1], "hex");
+		wrongReply[0] ^= 1;
+		scratch().set(wrongReply);
+		assert.equal(codec.verify(id, wrongReply.length), -1);
+		for (const message of messages) request(id, JSON.stringify(message));
+
+		put(pin);
+		id = codec.start();
+		assert.ok(id > 0);
+		assert.equal(codec.verify(id, put(vector[1])), 0);
+		for (const message of messages) {
+			request(id, JSON.stringify({ ...message, pin: Array(32).fill(0) }));
+			request(id, JSON.stringify(message).slice(0, -1));
+			request(id, `${JSON.stringify(message)}!`);
+			request(id, `${JSON.stringify(message)}${" ".repeat(128)}`, true);
+		}
+		request(
+			id,
+			JSON.stringify({ ...messages[0], password: "x".repeat(65535) }),
 		);
 	} finally {
 		if (id) codec.close(id);

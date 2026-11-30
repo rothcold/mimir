@@ -415,12 +415,17 @@ export class WorkspaceClient {
 		name: string,
 	) {
 		const passwordLogin = "password" in credentials;
-		if (passwordLogin !== !!this.selection.official)
-			throw new Error(
-				"The selected server does not accept this sign-in method.",
-			);
-		const link = this.#link?.open ? this.#link : await this.#verifyService();
+		const clearCredentials = () => {
+			if ("password" in credentials) credentials.password = "";
+			else credentials.owner_token = "";
+		};
+		let link: NoiseLink | undefined;
 		try {
+			if (passwordLogin !== !!this.selection.official)
+				throw new Error(
+					"The selected server does not accept this sign-in method.",
+				);
+			link = this.#link?.open ? this.#link : await this.#verifyService();
 			const keys = await crypto.subtle.generateKey(
 				{ name: "ECDSA", namedCurve: "P-256" },
 				false,
@@ -437,22 +442,17 @@ export class WorkspaceClient {
 				publicKey: Array.from(key),
 				privateKey: keys.privateKey,
 			};
-			const message = {
+			const message = Object.assign(credentials, {
 				type: passwordLogin ? "register_browser_password" : "register_browser",
 				pin: this.#pin,
 				name,
 				...(await browserProof(link, device)),
-			};
-			let result: { type: string; device: Device };
-			try {
-				result = (await link.outcome(
-					{ ...message, ...credentials },
-					"device",
-				)) as typeof result;
-			} finally {
-				if ("password" in credentials) credentials.password = "";
-				else credentials.owner_token = "";
-			}
+			});
+			const outcome = link.outcome(message, "device");
+			// NoiseLink serializes synchronously before awaiting the reply; drop our
+			// reference now without claiming to erase the JavaScript string.
+			clearCredentials();
+			const result = (await outcome) as { type: string; device: Device };
 			try {
 				await saveDevice(this.key, { ...device, id: result.device.id });
 				const saved = await loadDevice(this.key);
@@ -469,7 +469,7 @@ export class WorkspaceClient {
 				throw lost();
 			}
 		} catch (error) {
-			link.close();
+			link?.close();
 			if (
 				passwordLogin &&
 				error instanceof NoiseError &&
@@ -477,6 +477,8 @@ export class WorkspaceClient {
 			)
 				throw new Error("Sign-in denied. Check your username and password.");
 			throw error;
+		} finally {
+			clearCredentials();
 		}
 	}
 	async forget() {
