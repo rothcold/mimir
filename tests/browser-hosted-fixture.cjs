@@ -89,6 +89,36 @@ function fixtureIngress(cert, key, webPort) {
 	};
 }
 
+function connectorIngress(cert, key, integrationPort) {
+	let authority;
+	const ingress = createTlsServer({ cert, key }, (req, res) => {
+		if (req.headers.host !== authority || req.headers.origin || req.method !== "POST" ||
+			!/^\/integration\/v1\/(?:connect|claim|admission|final)$/.test(req.url))
+			return res.writeHead(403).end();
+		const headers = {
+			Host: `${address}:${integrationPort}`,
+			Authorization: req.headers.authorization,
+			"Content-Type": req.headers["content-type"],
+			"Content-Length": req.headers["content-length"],
+		};
+		const session = req.headers["x-rothcold-connection"];
+		if (session) headers["X-Rothcold-Connection"] = session;
+		const upstream = request({ hostname: address, port: integrationPort, method: "POST", path: req.url, headers }, (reply) => {
+			res.writeHead(reply.statusCode, reply.headers);
+			reply.pipe(res);
+		});
+		upstream.on("error", () => res.destroy());
+		req.pipe(upstream);
+	});
+	return {
+		async start() {
+			authority = `${address}:${await listen(ingress)}`;
+			return `https://${authority}`;
+		},
+		stop() { ingress.closeAllConnections(); ingress.close(); },
+	};
+}
+
 async function main() {
 	assert.ok(scratch && binary, "run through script/test-web-hosted with a disposable PostgreSQL socket");
 	const children = [];
@@ -102,9 +132,13 @@ async function main() {
 	const webPort = await freePort();
 	const wsPort = await freePort();
 	const integrationPort = await freePort();
-	const edge = fixtureIngress(await readFile(certPath), await readFile(keyPath), webPort);
+	const cert = await readFile(certPath);
+	const key = await readFile(keyPath);
+	const edge = fixtureIngress(cert, key, webPort);
+	const connector = connectorIngress(cert, key, integrationPort);
 	try {
 		const origin = await edge.start();
+		const connectorOrigin = await connector.start();
 		const env = {
 			HOME: home,
 			ROTHCOLD_AGENT_MODE: "hosted",
@@ -138,7 +172,7 @@ async function main() {
 				HOME: home, PATH: process.env.PATH,
 				PLAYWRIGHT_DIR: process.env.PLAYWRIGHT_DIR, CHROMIUM: process.env.CHROMIUM, SHOTS: process.env.SHOTS,
 				HOSTED_WEB_CHECKPOINT: process.env.HOSTED_WEB_CHECKPOINT,
-				HOSTED_WEB_ORIGIN: origin, HOSTED_WEB_CERT: certPath, HOSTED_WEB_USERNAME: username, HOSTED_WEB_PASSWORD: password,
+				HOSTED_WEB_ORIGIN: origin, HOSTED_WEB_INTEGRATION_ORIGIN: connectorOrigin, HOSTED_WEB_CERT: certPath, HOSTED_WEB_USERNAME: username, HOSTED_WEB_PASSWORD: password,
 			},
 			stdio: "inherit",
 		});
@@ -146,6 +180,7 @@ async function main() {
 		const [code] = await once(test, "exit");
 		assert.equal(code, 0, "Hosted Chromium checkpoint failed");
 	} finally {
+		connector.stop();
 		edge.stop();
 		for (const child of children.reverse()) {
 			if (child.exitCode !== null || child.signalCode !== null) continue;

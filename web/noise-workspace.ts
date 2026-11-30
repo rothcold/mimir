@@ -470,6 +470,12 @@ export class WorkspaceClient {
 			}
 		} catch (error) {
 			link.close();
+			if (
+				passwordLogin &&
+				error instanceof NoiseError &&
+				error.code === "unauthorized"
+			)
+				throw new Error("Sign-in denied. Check your username and password.");
 			throw error;
 		}
 	}
