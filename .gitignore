@@ -15,6 +15,7 @@
 /.tools/
 /dist/
 /server/target/
+/web/noise-codec/target/
 /mobile/core/target/
 /mobile/ios/Generated/
 /.build/

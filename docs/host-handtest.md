@@ -10,6 +10,7 @@ The gate owner provides a complete source commit SHA, a bundle and its manifest.
 
 ```text
 rothcold-agent                 # tested integrated server binary
+LICENSE                       # server license
 web/server.mjs                 # from the same tested Web stage
 web/deployment.mjs
 web/default-web-config.json
