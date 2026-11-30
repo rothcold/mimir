@@ -6,17 +6,25 @@
 | :----- | :--- | :--- | :------- |
 | M0 官方端点、身份、类型与预算 | v0.4.0 | 端点与协议向量已独立复验，轮换/预算已记录 | `ffc6bfd`；`cargo test --locked --manifest-path server/Cargo.toml -p rothcold-noise-protocol --test host_v1`、`script/test-host-m0` 通过。隔离网络同一构建、两种地址、错 pin 后零凭据。见[手册与估算](host-m0-runbook.md)；预算不是实测账单。 |
 | M1/M2 PostgreSQL 单工作区存储 | v0.4.0 | 数据层已独立复验；不代替 M1/M2 验收 | `1ec86e0` 已修原连接迟到 final 和保留 `released`；集成树 `7982c16` 上 `script/test-host-store` 7/7 通过（真实 PG 17），含轮换、并发、设备、历史和资料。 |
-| M1 出站 Hermes adapter | v0.4.0 | 真实 Gateway 与 Host 已联通 | `4cfd83c`：`script/test-host-e2e` 在两个隔离网络用正常二进制、PG 17 和真实 Hermes Gateway 完成任务、离线 FIFO、迟到 final、撤销、重绑、主动通知幂等。`20411c1` 修复旧 final 被当作新推送的回归。用户操作在本次由 Native 驱动，Web 首尾另验。 |
-| M1 Host 入口、账号与 Web 授权闭环 | M0 契约和 PG、adapter | 正常二进制与官方 Web 授权已复验；待真实 Gateway 串联 | `4735804`：`script/test-host-runtime` 通过，`script/test-host-bridge` 四项通过，`script/test-web-hosted` 完整模式通过登录、恢复、签发/重绑/撤销。尚不能代替同一工作区内真实 Gateway 首尾联测。 |
-| M2 最新页、增量、Web 缓存及原生向量 | M0/M1 | Linux Chromium 的长历史和授权已复验；其他路径另验 | `4735804`：真实 PG 与 Chromium，48/128 轮首次显示分别为 40/50 ms（本次单样本，分别发 2/3 个含并发读取的 Noise 记录）；发送后自己的消息 55 ms 可见。旧页插入、热切换及撤销通过。桌面与手机宽度截图已审；非真机或 SLA。 |
+| M1 出站 Hermes adapter | v0.4.0 | 通过，待人工复测 | `855184a`：真实 Gateway 与正常 Host 分处两个网络命名空间；离线 FIFO、原连接迟到 final、旧授权在已有 TLS 连接上被拒、重绑和主动通知幂等均通过。`20411c1` 防止旧 final 被恢复为新推送。 |
+| M1 Host 入口、账号与 Web 授权闭环 | M0 契约和 PG、adapter | 通过，待人工复测 | `855184a`，`script/test-host-e2e --web`：同一空 PG 工作区，Chromium 用密码登录、在 Settings 签发授权、真实 Gateway 联系 Host、Web 发送首条任务、同一 Thread 显示唯一 final；独立 Native 客户端再核对同一 turn。 |
+| M2 最新页、增量、Web 缓存及原生向量 | M0/M1 | Linux 范围通过，待人工复测 | `855184a`，`script/test-web-hosted`：48/128 轮冷读分别 40/35 ms，各含 2 个出站记录；热读 23/17 ms，自己的消息 45 ms 可见（本次单样本，非 SLA）。真实 PG、Chromium：旧页锚点、断线时的迟到 final、未看不标已读、设备撤权均通过。 |
 | M2 iPhone | Linux 契约冻结、Mac 接手 | 待 Mac 开发/真机验收 | Linux 不代签通过；记录所用提交及设备 |
-| 独立手测环境 | Linux 各项验收 | 一次性启停演练已通过；长期手测实例未启动 | `56393c8`：严格 TLS/WSS、独立账号、未签发集成、停止后完整备份、重启同一 pin/账号/分类，以及清理仅本次临时实例均已复验。见[手测手册](host-handtest.md)。 |
+| 独立手测环境 | Linux 各项验收 | 本机独立实例已启动，等待用户 | `855184a` 的实际二进制、完整 Web 资源、allowlist/RECORD 验证的 wheel 已暂存。一次性工作区启停演练核对备份、相同 pin/账号/分类后已清理；长期手测实例另行创建，交付时 1 个新账号、0 个 turn、0 台已登录设备、0 个集成授权。 |
 
 当前并行工作从 `73800ab` 起步，分支为 `feat/host-contract`、`feat/host-pg-store`、`feat/host-hermes`、`feat/host-web`；worktree 位于 `../rothcold-host-development/`。对应 Pi workflow：`c8a330cc-2c28-456d-ae76-3194011eee26`。续接时核对 workflow、子任务及各分支状态，不重复派工。接口基线 `7cc0072` 已纳入共享类型、PG 存储检查点 `b0ec582` 和 adapter 契约 `a2d4b55`，不是运行时验收。后续接线 worktree 为 `runtime`（Noise/账号/CLI）和 `bridge`（PG 运行状态与集成路由），对应 workflow `97b20d0a-89e1-42bc-948b-567728573115`。必须实测已接线的正常二进制，不能用 mock 接口替代。
 
-接续任务：真实 Hermes ↔ PG Host 联测 `7ccd3c08-24e4-4e5f-b421-ab89996abe1c`；独立手测环境脚本 `76bfb309-d5e2-4cef-b374-5c9eaf65cc1f`。Docker 日志参数与 TLS 证书扩展问题已经修正；`56393c8/rehearsal.log` 是修正后完整启停演练。当前两项收尾：真实 Chromium 首次签发 → Hermes 执行 → 同一浏览器显示 final（`1a2cfa60-b2eb-4d5e-b5fb-671cbe4827be`），以及浏览器 Rust codec 的密码缓冲清理（`718b6266-8e73-4713-a397-1b6df869d474`）。主 agent 的脱敏复验日志在 `.tools/host-integration-checks/`（`4735804/{runtime,bridge,web}.log` 及 `component.ok`）；`8151509/` 含该检查点构建的正常服务端、原生测试驱动与校验和，供一次性联测使用，不是手测实例。
+接续任务已完成：真实 Hermes ↔ PG Host 联测 `7ccd3c08-24e4-4e5f-b421-ab89996abe1c`、手测脚本 `76bfb309-d5e2-4cef-b374-5c9eaf65cc1f`、真实 Chromium 首次授权到原 Thread 显示 final `83a5526`、浏览器 Rust codec 密码缓冲清理 `09a5a15`。Docker 日志参数与 TLS 证书扩展问题已修复。主 agent 的脱敏复验日志在 `.tools/host-integration-checks/`（`4735804/{runtime,bridge,web}.log` 及 `component.ok`）；`8151509/` 含该检查点构建的正常服务端、原生测试驱动与校验和，供一次性联测使用，不是手测实例。
 
-## 接口对齐记录（开发中，非上线声明）
+## 当前交付与证据
+
+- 候选代码 `855184a87ba7e8e57a63b8e3000243b544b56d64`；[人工检查单](host-m0-m2-manual-checks.md)、[启停与信任手册](host-handtest.md)、[Mac 端类型/向量](thread-history-plan.md)。未动 `main`、未替换 v0.4.0，不是发布签核。
+- 此机工作区：`~/.local/state/rothcold-host-handtest/m2`。`script/host-handtest status` 加工作区绝对路径可获取实际端点和本机私有文件位置。手测实例不启动个人 Hermes，不代用户签发令牌；发送前未绑定 Hermes 时只会排队。
+- 最终快照 `855184a` 独立运行：`SCREENSHOTS=1 script/test`、`script/test-gateway`、`script/test-host-m0`、`script/test-host-store`、`script/test-host-bridge`、`script/test-host-runtime`、`script/test-host-hermes`、`script/test-host-e2e --web`、`SCREENSHOTS=1 script/test-web-hosted`、`python3 -I -B tests/host_handtest.py`，均通过。固定 PG 17；Gateway 使用独立源码/venv，并核对 12 个关键源文件与 README 的 Hermes pin 一致。脱敏日志与产物校验：`.tools/host-integration-checks/855184a/`。启动后以单独信任库的 Chromium 验证到账号表单，不代用户输入密码。
+- 静态诊断：pi-lens 扫 77 项，8 项未确认；rust-analyzer 在协议 crate 的外部测试模块报告 1 个路径诊断。用原始 `v0.4.0` 快照复验得到相同诊断；文件存在，Cargo 实际编译并运行了相应测试。未抑制诊断，也不写为全量零告警。
+- 停在人工复测门槛。iOS 需在 Mac 上生成/接入原生绑定并完成真机验收；Android、系统推送、容量/周期性孤立文件清理和恢复演练均未进入本次范围。停止手测只影响独立容器/进程，保留数据和备份；不要把 reset 当作停止。
+
+## 接口对齐记录（非正式发布声明）
 
 - Web 对浏览器仍提供同源 `/noise/<id>` WSS 和原 CSP。官方模式可由管理员配置固定的、校验证书和主机名的 TLS 上游；不接收浏览器提供的目标 URL、不跟随重定向、不透传 cookie/认证头。端点映射变化使设备与缓存作用域失效。自托管回环路径保留。
 - 客户端只在已验证 pin 的 Noise `Status` 中读取可选 `capabilities`；缺失表示旧 v1。标识为 `hosted_account_v1`、`hermes_integration_v1`、`history_window_v1`，仅在对应路径可用时声明。官方配置缺少所需能力时停止，不改用 owner token。
