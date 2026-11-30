@@ -135,10 +135,11 @@ impl Store {
         accepted: bool,
     ) -> Result<()> {
         self.with_integration(integration, false, |tx, i| {
-            if active_claim(tx, i, turn, claim, false)?.get::<_, Uuid>("chat") != chat {
+            let row = originating_claim(tx, i, turn)?;
+            if row.get::<_, Uuid>("chat") != chat || row.get::<_, Uuid>("claim_id") != claim {
                 return Err(Error::Unauthorized);
             }
-            admit_turn(tx, turn, accepted)
+            admit_turn(tx, turn, row.get("state"), accepted)
         })
     }
 
@@ -149,8 +150,8 @@ impl Store {
         accepted: bool,
     ) -> Result<()> {
         self.with_integration(integration, false, |tx, i| {
-            wire_active_claim(tx, i, turn, false)?;
-            admit_turn(tx, turn, accepted)
+            let row = originating_claim(tx, i, turn)?;
+            admit_turn(tx, turn, row.get("state"), accepted)
         })
     }
 
@@ -319,6 +320,22 @@ impl Store {
         })
     }
 
+    /// Resolve an approval card only by its exact persisted progress update on a live claim.
+    /// This is correlation, not approval authority; recheck at decision and consumption.
+    pub fn live_approval_update(
+        &mut self,
+        integration: &Integration,
+        chat: Uuid,
+        id: &str,
+    ) -> Result<Option<(Uuid, TurnUpdate)>> {
+        self.inspect_integration(integration, |tx, i| {
+            if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) { return Ok(None); }
+            let rows = tx.query("SELECT u.turn,u.id,u.text FROM host_updates u JOIN host_turns t ON t.id=u.turn WHERE u.id=$1 AND u.kind='progress' AND t.chat=$2 AND t.state='accepted' AND t.claim_generation=$3 AND t.claim_epoch=$4 AND t.claim_handle=$5 LIMIT 2", &[&id,&chat,&i.generation,&i.epoch,&&i.connection[..]])?;
+            let [row] = rows.as_slice() else { return Ok(None); };
+            Ok(Some((row.get(0),TurnUpdate {id:row.get(1), kind:UpdateKind::Progress,text:row.get(2),choices:Vec::new()})))
+        })
+    }
+
     /// The callback may update only the handler's transient approval mailbox; do not persist decisions.
     pub fn with_device_live_claim<T>(
         &mut self,
@@ -398,7 +415,19 @@ pub(crate) fn wire_active_claim(
     turn: Uuid,
     accepted_only: bool,
 ) -> Result<Row> {
-    tx.query_opt("SELECT chat,claim_id FROM host_turns WHERE id=$1 AND claim_generation=$2 AND claim_epoch=$3 AND claim_handle=$4 AND (state='accepted' OR (NOT $5 AND state='reserved'))", &[&turn,&integration.generation,&integration.epoch,&&integration.connection[..],&accepted_only])?.ok_or(Error::Unauthorized)
+    let row = originating_claim(tx, integration, turn)?;
+    match row.get::<_, &str>("state") {
+        "accepted" => Ok(row),
+        "reserved" if !accepted_only => Ok(row),
+        _ => Err(Error::Unauthorized),
+    }
+}
+fn originating_claim(
+    tx: &mut Transaction<'_>,
+    integration: &Integration,
+    turn: Uuid,
+) -> Result<Row> {
+    tx.query_opt("SELECT chat,claim_id,state FROM host_turns WHERE id=$1 AND claim_generation=$2 AND claim_epoch=$3 AND claim_handle=$4", &[&turn,&integration.generation,&integration.epoch,&&integration.connection[..]])?.ok_or(Error::Unauthorized)
 }
 fn checked_directory(
     tx: &mut Transaction<'_>,
@@ -432,11 +461,16 @@ fn checked_directory(
     }
     directory(tx, command)
 }
-fn admit_turn(tx: &mut Transaction<'_>, turn: Uuid, accepted: bool) -> Result<()> {
-    if tx.execute("UPDATE host_turns SET state=$1,revision=nextval('host_revision') WHERE id=$2 AND state='reserved'", &[&if accepted {"accepted"} else {"unknown"},&turn])? != 1 {
-        return Err(Error::Conflict("Claim is no longer awaiting admission"));
+fn admit_turn(tx: &mut Transaction<'_>, turn: Uuid, state: &str, accepted: bool) -> Result<()> {
+    match (state, accepted) {
+        // An early final can win the race with admission. ACK without reopening the claim.
+        ("answered", _) | ("accepted", true) | ("unknown" | "released", false) => Ok(()),
+        ("reserved", _) => {
+            tx.execute("UPDATE host_turns SET state=$1,revision=nextval('host_revision') WHERE id=$2 AND state='reserved'", &[&if accepted {"accepted"} else {"unknown"}, &turn])?;
+            Ok(())
+        }
+        _ => Err(Error::Conflict("Claim is no longer awaiting admission")),
     }
-    Ok(())
 }
 fn add_update(
     tx: &mut Transaction<'_>,
@@ -488,12 +522,20 @@ fn commit_final(
     {
         return Err(Error::Unauthorized);
     }
-    match row.get::<_, &str>(0) {
-        "answered" if row.get::<_, Option<&str>>(1) == Some(text) => return Ok(false),
-        "reserved" | "accepted" | "unknown" | "released" => (),
-        _ => return Err(Error::Conflict("Claim cannot accept this final")),
+    if let Some(previous) = row.get::<_, Option<&str>>(1) {
+        return if previous == text {
+            Ok(false)
+        } else {
+            Err(Error::Conflict("Claim cannot accept this final"))
+        };
     }
-    tx.execute("UPDATE host_turns SET state='answered',answer=$1,revision=nextval('host_revision') WHERE id=$2", &[&text,&turn])?;
+    if !matches!(
+        row.get::<_, &str>(0),
+        "reserved" | "accepted" | "unknown" | "released"
+    ) {
+        return Err(Error::Conflict("Claim cannot accept this final"));
+    }
+    tx.execute("UPDATE host_turns SET state=CASE WHEN state='released' THEN 'released' ELSE 'answered' END,answer=$1,revision=nextval('host_revision') WHERE id=$2", &[&text,&turn])?;
     notify(tx, turn, text)?;
     Ok(true)
 }

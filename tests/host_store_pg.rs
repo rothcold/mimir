@@ -293,6 +293,36 @@ fn postgres_delivery_reservations_files_final_and_inbox_share_fences() -> TestRe
         "working",
     )?;
     assert_eq!(store.turn_updates(&owner, chat, first, 0, 10)?.len(), 1);
+    let (bound_turn, progress) = store
+        .live_approval_update(&consumer, chat, "progress-1")?
+        .ok_or("accepted progress update was not correlated")?;
+    assert_eq!(bound_turn, first);
+    assert_eq!(progress.text, "working");
+    assert!(progress.choices.is_empty());
+    assert!(
+        store
+            .live_approval_update(&consumer, Uuid::new_v4(), "progress-1")?
+            .is_none()
+    );
+    assert!(
+        store
+            .live_approval_update(&consumer, chat, "unknown-id")?
+            .is_none()
+    );
+    store.update_wire(
+        &consumer,
+        chat,
+        first,
+        "commentary-only",
+        UpdateKind::Commentary,
+        "working",
+    )?;
+    assert!(
+        store
+            .live_approval_update(&consumer, chat, "commentary-only")?
+            .is_none()
+    );
+
     let job = store
         .claim_title(&consumer)?
         .ok_or("expected a title job")?;
@@ -309,6 +339,16 @@ fn postgres_delivery_reservations_files_final_and_inbox_share_fences() -> TestRe
     assert_eq!(store.check_integration(&consumer), Err(Error::Unauthorized));
     let reconnect = store.connect_integration(&token, false)?;
     let active = store.authenticate_integration(&token, &reconnect)?;
+    assert!(matches!(
+        store.live_approval_update(&consumer, chat, "progress-1"),
+        Err(Error::Unauthorized)
+    ));
+    assert!(
+        store
+            .live_approval_update(&active, chat, "progress-1")?
+            .is_none()
+    );
+
     assert!(store.claim(&active)?.is_none());
     assert!(matches!(
         store.owner_directory(
@@ -381,7 +421,13 @@ fn postgres_delivery_reservations_files_final_and_inbox_share_fences() -> TestRe
         ))
     })?;
     assert_eq!(old_final, Ok(true));
+    assert!(
+        store
+            .live_approval_update(&active, chat, "progress-1")?
+            .is_none()
+    );
     assert_eq!(new_final, Err(Error::Unauthorized));
+    assert!(store.claim(&active)?.is_none());
     assert!(!store.final_claim(&token, &connection, chat, first, answer)?);
     assert!(matches!(
         store.final_claim(&token, &connection, chat, first, "changed"),
@@ -561,6 +607,7 @@ fn history_windows_are_scoped_byte_bounded_and_catch_up_on_old_finals() -> TestR
         inserted.iter().collect::<Vec<_>>()
     );
     assert!(paged[0].has_updates);
+    assert!(matches!(paged[0].turn.state, TurnState::Released));
     assert_eq!(paged[0].turn.answer.as_deref(), Some("Late final"));
     for pair in paged.windows(2) {
         assert!(pair[0].order_seq.parse::<i64>()? < pair[1].order_seq.parse::<i64>()?);
@@ -579,7 +626,7 @@ fn history_windows_are_scoped_byte_bounded_and_catch_up_on_old_finals() -> TestR
         assert!(items.len() <= 20);
         for item in items {
             if item.turn.id == opener.to_string() {
-                assert!(matches!(item.turn.state, TurnState::Answered));
+                assert!(matches!(item.turn.state, TurnState::Released));
                 assert_eq!(item.turn.answer.as_deref(), Some("Late final"));
                 saw_final = true;
             } else {
@@ -596,6 +643,17 @@ fn history_windows_are_scoped_byte_bounded_and_catch_up_on_old_finals() -> TestR
     assert!(
         matches!(store.history_changes(&scope, chat, &since)?, HistoryChanges::HistoryChanges {items, more:false, ..} if items.is_empty())
     );
+    assert!(!store.final_claim(&token, &connection, chat, opener, "Late final")?);
+    assert!(matches!(
+        store.final_claim(&token, &connection, chat, opener, "Conflicting late final"),
+        Err(Error::Conflict(_))
+    ));
+    assert!(
+        matches!(store.history_changes(&scope,chat,&since)?,HistoryChanges::HistoryChanges {items,more:false,..} if items.is_empty())
+    );
+    let notes = store.inbox(&scope, 0, 10)?;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].1.request, opener.to_string());
     let rich_start = store.latest_history(&scope, chat, None)?.since;
     // JSON escaping, not UTF-8 source size, makes two of these answers exceed the result cap.
     let long = format!("M{}", "\u{1}".repeat(65_535));
@@ -981,5 +1039,136 @@ fn directory_keeps_ids_and_archive_flags_independent_of_queue_and_history() -> T
     );
     assert_eq!(store.history(&scope, chat, 0)?[0].1.id, id.to_string());
     assert!(store.inbox(&scope, 0, 10)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn admission_acks_exact_retries_and_early_final_without_reopening_claims() -> TestResult {
+    use rothcold_host_store::Enqueue;
+    use rothcold_noise_protocol::v1::TurnState;
+    let (_config, mut store) = database()?;
+    store.create_account(USER, PASSWORD)?;
+    let owner = store.login_native(&PIN, USER, PASSWORD, "owner")?.scope;
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let third = Uuid::new_v4();
+    let chat = store
+        .enqueue(
+            &owner,
+            Enqueue::Start { channel: "general" },
+            first,
+            "Fast final",
+            &[],
+        )?
+        .chat;
+    store.enqueue(&owner, Enqueue::Send { chat }, second, "Denied claim", &[])?;
+    store.enqueue(
+        &owner,
+        Enqueue::Send { chat },
+        third,
+        "Settled accepted claim",
+        &[],
+    )?;
+    let token = store.issue_integration(&owner)?;
+    let handle = store.connect_integration(&token, false)?;
+    let integration = store.authenticate_integration(&token, &handle)?;
+    assert_eq!(
+        store.admit_wire(&integration, first, true),
+        Err(Error::Unauthorized)
+    );
+    let reserved = store
+        .claim(&integration)?
+        .ok_or("expected first reserved claim")?;
+    assert_eq!(reserved.id, first);
+    store.update_wire(
+        &integration,
+        chat,
+        first,
+        "pre-admission",
+        v1::UpdateKind::Progress,
+        "Progress before admission",
+    )?;
+    assert!(
+        store
+            .live_approval_update(&integration, chat, "pre-admission")?
+            .is_none()
+    );
+    assert!(store.final_claim(&token, &handle, chat, first, "Early final")?);
+    assert!(
+        store
+            .live_approval_update(&integration, chat, "pre-admission")?
+            .is_none()
+    );
+
+    store.admit_wire(&integration, first, true)?;
+    store.admit_wire(&integration, first, true)?;
+    assert_eq!(
+        store.with_device_live_claim(&owner, chat, first, || Ok(())),
+        Err(Error::Unauthorized)
+    );
+    assert!(matches!(
+        store.latest_history(&owner, chat, None)?.items[0]
+            .turn
+            .state,
+        TurnState::Answered
+    ));
+    assert_eq!(
+        store
+            .claim(&integration)?
+            .ok_or("expected second claim after final")?
+            .id,
+        second
+    );
+    store.admit_wire(&integration, second, false)?;
+    store.admit_wire(&integration, second, false)?;
+    assert!(matches!(
+        store.admit_wire(&integration, second, true),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        store.latest_history(&owner, chat, None)?.items[1]
+            .turn
+            .state,
+        TurnState::Unknown
+    ));
+    store.release_turn(&owner, chat, second)?;
+    store.admit_wire(&integration, second, false)?;
+    assert!(matches!(
+        store.admit_wire(&integration, second, true),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        store
+            .claim(&integration)?
+            .ok_or("expected third claim after release")?
+            .id,
+        third
+    );
+    store.admit_wire(&integration, third, true)?;
+    store.update_wire(
+        &integration,
+        chat,
+        third,
+        "active-progress",
+        v1::UpdateKind::Progress,
+        "Progress while accepted",
+    )?;
+    assert!(
+        store
+            .live_approval_update(&integration, chat, "active-progress")?
+            .is_some()
+    );
+    assert!(store.final_claim(&token, &handle, chat, third, "Finished accepted claim")?);
+    assert!(
+        store
+            .live_approval_update(&integration, chat, "active-progress")?
+            .is_none()
+    );
+    assert_eq!(store.inbox(&owner, 0, 10)?.len(), 2);
+    store.revoke_integration(&owner)?;
+    assert_eq!(
+        store.admit_wire(&integration, first, true),
+        Err(Error::Unauthorized)
+    );
     Ok(())
 }
