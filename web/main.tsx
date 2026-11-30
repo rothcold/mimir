@@ -1079,6 +1079,11 @@ function TurnTimeline({
 	const before = useRef<TurnAnchor>(undefined);
 	const previousTop = useRef(0);
 	const [following, setFollowing] = useState(true);
+	const atLatest = history?.atLatest;
+	const readLatest = history?.showLatest;
+	useEffect(() => {
+		if (atLatest === false && follow.current) readLatest?.();
+	}, [atLatest, follow, readLatest]);
 	const setVisible = history?.setVisible;
 	const turnIds = history && turns?.map(({ id }) => id).join(" ");
 	// Reobserve newly mounted rows, not versions of the same turn.

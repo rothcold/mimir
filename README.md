@@ -64,7 +64,7 @@ script/test-gateway
 
 ## Run separately
 
-After building, stage into a fresh release directory you own. `py` is a Python interpreter for staging the adapter only. The platform binary links system SQLite. Keep `LICENSE` alongside the binary. Separately stage `web/server.mjs` and `web/default-web-config.json` together alongside a copy of the complete `web/dist/` as its `dist/` directory (including `licenses.md`). Run Node 24.13.0 on that `server.mjs` with only web settings; no Node dependencies or build are needed after staging.
+After building, stage into a fresh release directory you own. `py` is a Python interpreter for staging the adapter only. The platform binary links system SQLite. Keep `LICENSE` alongside the binary. Separately stage `web/server.mjs`, `web/deployment.mjs`, and `web/default-web-config.json` together alongside a copy of the complete `web/dist/` as its `dist/` directory (including `licenses.md`). Run Node 24.13.0 on that `server.mjs` with only web settings; no Node dependencies or build are needed after staging.
 
 ```sh
 "$py" -I -S script/stage-wheel.py dist/*.whl "$release/plugins"
