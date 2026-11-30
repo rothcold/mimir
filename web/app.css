@@ -1160,14 +1160,22 @@ summary {
 	font-size: var(--small);
 }
 .settings-connection,
+.settings-integration,
 .settings-appearance {
 	padding-block: 0 16px;
 	margin-bottom: 16px;
 	border-bottom: 1px solid var(--line);
 }
+.settings-integration,
 .settings-appearance {
 	display: grid;
 	gap: var(--s-2);
+}
+.integration-reveal {
+	display: grid;
+	gap: var(--s-2);
+	justify-items: start;
+	overflow-wrap: anywhere;
 }
 .settings-actions {
 	margin-top: 12px;
@@ -2378,6 +2386,7 @@ header {
 	display: none;
 }
 .settings-connection,
+.settings-integration,
 .settings-appearance,
 .profile-identity,
 .profile-backend {
