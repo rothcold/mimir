@@ -7,12 +7,14 @@ mod auth;
 mod delivery;
 mod directory;
 mod files;
+mod history;
 mod inbox;
 mod integration;
 pub use auth::{BrowserProof, DeviceScope, NativeLogin};
 pub use delivery::{Claim, Enqueue, Receipt, TitleJob};
 pub use directory::{DirectoryCommand, DirectoryResult};
 pub use files::Upload;
+pub use history::{HistoryChanges, LatestHistory, WindowTurn};
 pub use integration::{Integration, IntegrationStatus};
 pub use postgres;
 

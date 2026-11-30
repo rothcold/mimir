@@ -22,6 +22,8 @@ pub enum Enqueue<'a> {
 }
 pub struct Receipt {
     pub chat: Uuid,
+    pub title: String,
+    pub channel: String,
     pub id: Uuid,
     pub fresh: bool,
 }
@@ -78,7 +80,7 @@ impl Store {
                 if !same_target || row.get::<_, &str>("text") != text || staged.len() != files.len() || !staged.iter().zip(files).all(|(a,b)| a.id == b.to_string()) {
                     return Err(Error::Conflict("Request already exists with different input"));
                 }
-                return Ok(Receipt { chat, id, fresh: false });
+                return receipt(tx, chat, id, false);
             }
             let (chat, origin, channel) = match target {
                 Enqueue::Start { channel } => {
@@ -97,7 +99,7 @@ impl Store {
             };
             tx.execute("INSERT INTO host_turns(id,chat,text,state,origin,origin_channel) VALUES($1,$2,$3,'queued',$4,$5)", &[&id,&chat,&text,&origin,&channel])?;
             link(tx, scope.id, id, files)?;
-            Ok(Receipt { chat,id,fresh:true })
+            receipt(tx, chat, id, true)
         })
     }
 
@@ -136,6 +138,8 @@ impl Store {
         })
     }
 
+    // Keep the connector correlation tuple explicit on every request.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_update(
         &mut self,
         integration: &Integration,
@@ -366,4 +370,18 @@ fn owner_capability(
     context.update(turn.as_bytes());
     context.update(claim.as_bytes());
     Ok(context.sign())
+}
+
+fn receipt(tx: &mut Transaction<'_>, chat: Uuid, id: Uuid, fresh: bool) -> Result<Receipt> {
+    let row = tx.query_one(
+        "SELECT title,channel FROM host_threads WHERE id=$1",
+        &[&chat],
+    )?;
+    Ok(Receipt {
+        chat,
+        id,
+        fresh,
+        title: row.get(0),
+        channel: row.get(1),
+    })
 }
