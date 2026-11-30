@@ -7,12 +7,12 @@
 | M0 官方端点、身份、类型与预算 | v0.4.0 | 已派工 | 同一构建跨两种测试地址、错 pin 零凭据、轮换与成本边界 |
 | M1/M2 PostgreSQL 单工作区存储 | v0.4.0 | 已派工 | 合成 PG 的事务、并发、幂等、附件、设备和恢复 |
 | M1 出站 Hermes adapter | v0.4.0 | 已派工 | HTTPS、令牌作用域、撤销和隔离真实 Gateway |
-| M1 Host 入口、账号与 Web 授权闭环 | M0 契约和 PG、adapter | 待集成 | 登录、签发、领取、final、撤销、重绑 |
-| M2 最新页、增量、Web 缓存及原生向量 | M0/M1 | 待开发 | 旧客户端兼容；长 Thread 首屏与回执；Mac 对照向量 |
+| M1 Host 入口、账号与 Web 授权闭环 | M0 契约和 PG、adapter | 正在接线，未端到端验收 | 登录、签发、领取、final、撤销、重绑 |
+| M2 最新页、增量、Web 缓存及原生向量 | M0/M1 | 共享类型与向量已提交 `b0f044f`，客户端与存储开发中 | 旧客户端兼容；长 Thread 首屏与回执；Mac 对照向量 |
 | M2 iPhone | Linux 契约冻结、Mac 接手 | 待 Mac 开发/真机验收 | Linux 不代签通过；记录所用提交及设备 |
 | 独立手测环境 | Linux 各项验收 | 未启动 | 启动/停用命令、独立入口、凭据领取方式、复测清单 |
 
-当前并行工作从 `73800ab` 起步，分支为 `feat/host-contract`、`feat/host-pg-store`、`feat/host-hermes`、`feat/host-web`；worktree 位于 `../rothcold-host-development/`。对应 Pi workflow：`c8a330cc-2c28-456d-ae76-3194011eee26`。续接时核对 workflow、子任务及各分支状态，不重复派工。下一步在集成树把真实 PG 数据层接入 Noise responder 和独立集成服务，不能用 mock 接口替代。
+当前并行工作从 `73800ab` 起步，分支为 `feat/host-contract`、`feat/host-pg-store`、`feat/host-hermes`、`feat/host-web`；worktree 位于 `../rothcold-host-development/`。对应 Pi workflow：`c8a330cc-2c28-456d-ae76-3194011eee26`。续接时核对 workflow、子任务及各分支状态，不重复派工。接口基线 `7cc0072` 已纳入共享类型、PG 存储检查点 `b0ec582` 和 adapter 契约 `a2d4b55`，不是运行时验收。后续接线 worktree 为 `runtime`（Noise/账号/CLI）和 `bridge`（PG 运行状态与集成路由），对应 workflow `97b20d0a-89e1-42bc-948b-567728573115`。必须实测已接线的正常二进制，不能用 mock 接口替代。
 
 ## 接口对齐记录（开发中，非上线声明）
 
@@ -22,5 +22,7 @@
 
 - Web 的「重绑」只发一次 `issue_integration`。服务端在同一事务替换授权，使旧令牌及其普通、`push_only` 连接失效，同时清空最近联系时间；提交前失败则保留旧授权。新令牌仅在签发响应中展示一次。丢失回执时不自动重试，也不能从状态页取回令牌，用户可明确选择再次轮换。
 - `integration_status` 的 `bound` 表示有未撤销的授权，不表示在线。无授权或已撤销为 `false/null`；已签发但尚未联系为 `true/null`；成功联系为 `true/last_seen`。`last_seen` 使用服务端 UTC Unix 秒，仅由当前授权下成功的集成请求更新；设备查询状态或旧连接被拒绝均不更新时间。Hosted 启动路径使用同一 Rust 服务端的 `noise::Config::load_hosted()`，不改变自托管默认值。
+
+- `history_window_v1` 的 JSON 样例见 [host-v1.json](../server/noise-protocol/vectors/host-v1.json)。最新页的 `older` 用于向前翻页；仅首次最新页为增量读取提供起始 `since`，不要用旧页响应覆盖它。两种结果的行都带稳定 `order_seq`（十进制正整数字符串）和 `has_updates`（提示，不代表审批权）。增量按 UUID 合并，`more` 表示继续，`history_reset` 表示丢弃旧窗口重读；未加载旧消息的迟到 final 不得冒充最新消息。
 
 各项记录实际提交、测试命令及结果；只完成子模块不等于通过端到端验收。允许本地回环作为测试默认值，不将地址范围当作授权。人工复测通过前不启动 Android、推送或发布工作。
