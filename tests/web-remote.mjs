@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -58,6 +58,9 @@ function upgrade(port, headers = {}) {
 test("same build upgrades only to the exact TLS-authenticated official Host", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "rothcold-web-remote-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
+	// Match the documented standalone stage, without a Node project or build tools.
+	for (const entry of ["server.mjs", "deployment.mjs", "default-web-config.json", "dist"])
+		await cp(`web/${entry}`, join(dir, entry), { recursive: true });
 	const cert = join(dir, "cert.pem");
 	const key = join(dir, "key.pem");
 	execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert], { stdio: "ignore" });
@@ -91,7 +94,7 @@ test("same build upgrades only to the exact TLS-authenticated official Host", as
 			backends: { official: { label: "Official", upstream: `https://${hostname}:${hostPort}/noise` } },
 			official: { version: 1, backend: "official", pin },
 		}));
-		const stage = spawn(process.execPath, ["web/server.mjs"], { env: {
+		const stage = spawn(process.execPath, [join(dir, "server.mjs")], { env: {
 			ROTHCOLD_WEB_PORT: String(webPort),
 			ROTHCOLD_WEB_ORIGIN: origin,
 			ROTHCOLD_WEB_CONFIG: config,
