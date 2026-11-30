@@ -10,6 +10,7 @@ mod files;
 mod history;
 mod inbox;
 mod integration;
+mod profile;
 pub use auth::{BrowserProof, DeviceScope, NativeLogin};
 pub use delivery::{Claim, Enqueue, Receipt, TitleJob};
 pub use directory::{DirectoryCommand, DirectoryResult};
@@ -17,6 +18,7 @@ pub use files::Upload;
 pub use history::{HistoryChanges, LatestHistory, WindowTurn};
 pub use integration::{Integration, IntegrationStatus};
 pub use postgres;
+pub use profile::{ProfileRequest, ProfileSyncStart};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -67,6 +69,8 @@ impl Store {
         let migrations = &[
             include_str!("../migrations/001_identity.sql"),
             include_str!("../migrations/002_workspace.sql"),
+            include_str!("../migrations/003_profile.sql"),
+            include_str!("../migrations/004_claim_origin.sql"),
         ];
         if current < 0 || current as usize > migrations.len() {
             return Err(Error::Conflict("Unsupported hosted database schema"));
