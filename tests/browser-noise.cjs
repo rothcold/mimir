@@ -187,6 +187,34 @@ async function browserFixtures(dir, nativeCall, post, adapterToken) {
 	return { image, wave, nativeCall, post, pages, complete, avatar, eventually };
 }
 
+async function checkOfficialBootstrapDenials(context, origin, pin) {
+	for (const [configuredPin, reason, packetCount] of [
+		[token(), /Noise pin|secure connection closed/i, 1],
+		[pin, /does not support official account sign-in/i, 2],
+	]) {
+		const page = await context.newPage();
+		try {
+			await page.route(`${origin}/backends.json`, (route) => route.fulfill({
+				json: {
+					defaultBackend: "a",
+					backends: [{ id: "a", label: "Official test workspace", path: "/noise/a", scope: "01".repeat(32) }],
+					official: { version: 1, backend: "a", pin: configuredPin },
+				},
+			}));
+			let sent = 0;
+			page.on("websocket", (wire) => wire.on("framesent", () => sent++));
+			await page.goto(origin);
+			await page.getByRole("status").filter({ hasText: reason }).waitFor();
+			for (const label of ["Username", "Password", "Owner token", "Trusted backend", "Trusted Noise pin"])
+				assert.equal(await page.getByLabel(label, { exact: true }).count(), 0);
+			assert.equal(sent, packetCount, "official denial sent only the handshake and, for a correct pin, Status");
+			if (packetCount === 1) await screenshots(page, "official-pin-denied");
+		} finally {
+			await page.close();
+		}
+	}
+}
+
 async function main() {
 	const dir = await mkdtemp(path.join(os.tmpdir(), "rothcold-browser-noise-"));
 	const children = [];
@@ -248,6 +276,7 @@ async function main() {
 		if (process.env.SHOTS) await mkdir(process.env.SHOTS, { recursive: true });
 		browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: [`--ignore-certificate-errors-spki-list=${spki}`] });
 		const primary = await browser.newContext({ viewport: { width: 1100, height: 820 }, colorScheme: "dark" });
+		await checkOfficialBootstrapDenials(primary, origin, pin);
 		const page = await primary.newPage();
 		await page.addInitScript(() => {
 			const revoke = URL.revokeObjectURL;

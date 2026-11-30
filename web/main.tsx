@@ -708,7 +708,7 @@ function ReplyComposer({
 > & {
 	turns: WindowTurn[] | null;
 	verifiedHistory: boolean;
-	sent: () => void;
+	sent: (kind: "turn" | "approval") => void;
 }) {
 	const editor = useRef<ComposerEditorHandle>(null);
 	const { busy, submit } = useSubmit(report);
@@ -748,7 +748,7 @@ function ReplyComposer({
 					draft,
 					literalDraft(drafts.get(chat.id)),
 				);
-				await server.send(
+				const kind = await server.send(
 					chat.id,
 					draft,
 					files.entries.flatMap(({ item }) => (item ? [item] : [])),
@@ -759,7 +759,7 @@ function ReplyComposer({
 				drafts.delete(chat.id);
 				files.clear();
 				editor.current?.clear();
-				sent();
+				sent(kind);
 			})}
 		>
 			<span className="dock-label">Reply</span>
@@ -1294,9 +1294,9 @@ function Conversation(props: ConversationProps) {
 					{...props}
 					turns={turns}
 					verifiedHistory={windowed && window.verified}
-					sent={() => {
+					sent={(kind) => {
 						follow.current = true;
-						if (windowed) window.sent();
+						if (windowed && kind === "turn") window.sent();
 						else invalidate();
 					}}
 				/>

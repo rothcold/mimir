@@ -166,3 +166,21 @@ test("settled activity has a bounded recent tail without dropping a live approva
 	assert.equal(visible[0], approval);
 	assert.equal(visible.at(-1).id, "29");
 });
+
+test("hot page advances its verified cursor in-place and never trims an opaque older boundary", () => {
+	const rows = Array.from({ length: 20 }, (_, i) => row(`id-${i + 1}`, i + 1));
+	const cache = new HistoryCache();
+	cache.put("chat", page(rows, "older"));
+	cache.advance("chat", "latest", delta([row("id-1", 1, "confirmed final")]));
+	assert.equal(cache.get("chat").rows[0].answer, "confirmed final");
+	assert.equal(cache.get("chat").since, "after");
+	assert.equal(cache.get("chat").older, "older");
+	cache.advance("chat", "latest", delta([row("id-1", 1, "stale result")]));
+	assert.equal(cache.get("chat").rows[0].answer, "confirmed final");
+	cache.advance("chat", "after", delta([row("id-21", 21)], "next"));
+	assert.equal(
+		cache.get("chat"),
+		undefined,
+		"need a fresh latest cursor after growing past the cache page",
+	);
+});

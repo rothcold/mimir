@@ -99,7 +99,9 @@ function historyEffect(
 					showLatest = true;
 					beforePrepend = undefined;
 				} else {
+					const since = window.since;
 					window = applyHistoryChanges(window, result);
+					cache.advance(chat, since, result);
 					cache.reconcile(chat, result.items);
 					verified = verified || !result.more;
 					refresh ||= result.more;
@@ -239,7 +241,7 @@ function useActivity(
 					);
 				}
 			}
-			if (active() && live) timer = setTimeout(read, 3500);
+			if (active() && live) timer = setTimeout(read, 1500);
 		}
 		if (requested.length) timer = setTimeout(read, 0);
 		return () => {
