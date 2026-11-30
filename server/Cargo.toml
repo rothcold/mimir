@@ -20,6 +20,7 @@ name = "noise-v1"
 path = "../tests/noise_v1.rs"
 
 [dependencies]
+rothcold-host-store = { path = "host-store" }
 rothcold-noise-protocol = { path = "noise-protocol" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "ws"] }
 tokio = { version = "1", features = ["macros", "rt", "net", "sync", "time", "fs", "io-util"] }
