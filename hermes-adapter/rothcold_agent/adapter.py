@@ -2,12 +2,23 @@ import asyncio
 import hashlib
 import logging
 from contextlib import suppress
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import partial
 from urllib.parse import quote
 from uuid import uuid4
 
-from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout
+from aiohttp import (
+    ClientError,
+    ClientResponseError,
+    ClientSession,
+    ClientTimeout,
+)
 from gateway.config import Platform
-from gateway.platforms._shared import get_scoped_secret, seed_extra_from_env
+from gateway.platforms._shared import (
+    get_scoped_secret,
+    seed_extra_from_env,
+)
 from gateway.platforms.base import (
     BasePlatformAdapter,
     SendResult,
@@ -16,11 +27,17 @@ from gateway.platforms.base import (
     cache_image_from_bytes_async,
     cache_video_from_bytes_async,
 )
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import (
+    MessageEvent,
+)
+from gateway.session_context import (
+    _SESSION_TURN_EVENT,
+)
 
+from .integration import FILE_LIMIT, HostedTransport, hosted_config
 from .slash_catalog import gateway_slash_catalog
 from .thread_titles import run_title_jobs
-from .workspace_management import WorkspaceTurn
+from .workspace_management import WorkspaceTurn, _bound_owner_adapter
 
 ORIGIN = 'http://127.0.0.1:8766'
 BACKEND = 'hermes'
@@ -39,10 +56,27 @@ MEDIA_EXT = {
 log = logging.getLogger(__name__)
 
 
+@dataclass(eq=False)
+class HostedClaim:
+    chat: str
+    turn: str
+    connection: str
+    final_attempted: bool = False
+    processing_finished: bool = False
+
+
+# The Gateway processing task and its callbacks inherit the actual admission's context.
+_hosted_delivery: ContextVar[HostedClaim | None] = ContextVar('rothcold_hosted_delivery', default=None)
+
 
 def _profile_snapshot():
-    from hermes_cli.profiles import read_profile_meta
-    from hermes_constants import get_hermes_home, profile_name_for_home
+    from hermes_cli.profiles import (
+        read_profile_meta,
+    )
+    from hermes_constants import (
+        get_hermes_home,
+        profile_name_for_home,
+    )
 
     home = get_hermes_home()
     meta = read_profile_meta(home)
@@ -73,10 +107,24 @@ def _document_cache_name(filename):
     return stem.encode()[:220 - len(ext.encode())].decode(errors='ignore') + ext
 
 
-def ready():
+def _connection_config():
+    if get_scoped_secret('ROTHCOLD_AGENT_ALLOWED_USERS', '') != 'owner':
+        raise ValueError('Rothcold Agent requires owner-only Gateway access')
+    hosted = hosted_config()
+    if hosted is not None:
+        return hosted, None
     token = get_scoped_secret('ROTHCOLD_AGENT_ADAPTER_TOKEN', '') or ''
-    return (32 <= len(token) <= 512 and token.isascii() and not any(c.isspace() for c in token)
-            and get_scoped_secret('ROTHCOLD_AGENT_ALLOWED_USERS', '') == 'owner')
+    if not (32 <= len(token) <= 512 and token.isascii() and not any(c.isspace() for c in token)):
+        raise ValueError('Rothcold Agent adapter credentials are not configured')
+    return None, token
+
+
+def ready():
+    try:
+        _connection_config()
+    except ValueError:
+        return False
+    return True
 
 
 def env_enablement():
@@ -87,7 +135,9 @@ def env_enablement():
 
 async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None,
                           force_document=False, **kwargs):
-    if not ready():
+    try:
+        hosted, token = _connection_config()
+    except ValueError:
         return {'error': 'Rothcold Agent adapter credentials are not configured'}
     if thread_id:
         return {'error': 'Rothcold Agent does not support nested thread_id delivery'}
@@ -95,23 +145,23 @@ async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_fi
     if not target or not isinstance(message, str) or not 0 < len(message) <= RothcoldAgent.MAX_MESSAGE_LENGTH:
         return {'error': 'Invalid chat_id or message length for Rothcold Agent'}
     pid = str(uuid4())
-    headers = {
-        'Origin': ORIGIN,
-        'Authorization': 'Bearer ' + get_scoped_secret('ROTHCOLD_AGENT_ADAPTER_TOKEN'),
-    }
+    payload = {'chat': target, 'id': pid, 'text': message}
     try:
-        async with (
-            ClientSession(timeout=ClientTimeout(total=5), headers=headers) as client,
-            client.post(
-                ORIGIN + '/adapter/push',
-                json={'chat': target, 'id': pid, 'text': message},
-                allow_redirects=False,
-            ) as response,
-        ):
-            response.raise_for_status()
-            await response.json()
-    except (ClientError, TimeoutError) as exc:
-        return {'error': f'Rothcold platform did not confirm delivery: {exc}'}
+        if hosted is not None:
+            transport = HostedTransport(hosted)
+            async with transport.client:
+                connection = await transport.connect(push_only=True)
+                await transport.post('push', payload, connection)
+        else:
+            headers = {'Origin': ORIGIN, 'Authorization': f'Bearer {token}'}
+            async with (
+                ClientSession(timeout=ClientTimeout(total=5), headers=headers) as client,
+                client.post(ORIGIN + '/adapter/push', json=payload, allow_redirects=False) as response,
+            ):
+                response.raise_for_status()
+                await response.json()
+    except (ClientError, TimeoutError):
+        return {'error': 'Rothcold platform did not confirm delivery'}
     return {'success': True, 'platform': 'rothcold_agent', 'chat_id': target, 'message_id': f'push:{pid}'}
 
 
@@ -121,6 +171,9 @@ class RothcoldAgent(BasePlatformAdapter):
     def __init__(self, config):
         super().__init__(config, Platform('rothcold_agent'))
         self.client = None
+        self._hosted: HostedTransport | None = None
+        self._connection: str | None = None
+        self._hosted_claims: dict[str, HostedClaim] = {}
         self._workspace_turns: dict[str, WorkspaceTurn] = {}
         self._workspace_loop: asyncio.AbstractEventLoop | None = None
         self.worker = None
@@ -129,13 +182,19 @@ class RothcoldAgent(BasePlatformAdapter):
         self._avatar = None
 
     async def connect(self, *, is_reconnect=False):
-        if not ready():
+        try:
+            hosted, token = _connection_config()
+        except ValueError:
             return False
-        self.client = ClientSession(timeout=ClientTimeout(total=5), headers={
-            'Origin': ORIGIN, 'Authorization': 'Bearer ' + get_scoped_secret('ROTHCOLD_AGENT_ADAPTER_TOKEN')})
+        if hosted is not None:
+            self._hosted = HostedTransport(hosted)
+            self.client = self._hosted.client
+        else:
+            self.client = ClientSession(timeout=ClientTimeout(total=5), headers={
+                'Origin': ORIGIN, 'Authorization': f'Bearer {token}'})
+            self.title_worker = asyncio.create_task(run_title_jobs(self.post))
         self._workspace_loop = asyncio.get_running_loop()
         self.worker = asyncio.create_task(self.receive())
-        self.title_worker = asyncio.create_task(run_title_jobs(self.post))
         self._mark_connected()
         return True
 
@@ -154,6 +213,9 @@ class RothcoldAgent(BasePlatformAdapter):
             await self.client.close()
             self.client = None
         self._cards.clear()
+        self._hosted_claims.clear()
+        self._connection = None
+        self._hosted = None
         self._workspace_turns.clear()
         self._workspace_loop = None
         self._mark_disconnected()
@@ -162,9 +224,53 @@ class RothcoldAgent(BasePlatformAdapter):
         client = self.client
         if client is None:
             raise ClientError('Adapter disconnected')
+        if self._hosted is not None:
+            return await self._hosted.post(route, data, self._connection)
         async with client.post(ORIGIN + '/adapter/' + route, json=data, allow_redirects=False) as response:
             response.raise_for_status()
             return await response.json()
+
+    def _live_hosted_claim(self, chat, turn=None, *, claim=None):
+        if self._hosted is None:
+            return None
+        claim = claim or _hosted_delivery.get()
+        if claim is None:
+            event = _SESSION_TURN_EVENT.get()
+            if _bound_owner_adapter(event) is self:
+                claim = self._hosted_claims.get(event.message_id)
+        if (claim is None or claim.chat != str(chat) or (turn is not None and claim.turn != str(turn))
+                or self._hosted_claims.get(claim.turn) is not claim or claim.processing_finished
+                or claim.final_attempted):
+            return None
+        return claim
+
+    def _final_claim(self, chat, turn):
+        claim = self._hosted_claims.get(turn)
+        return claim if claim is not None and claim.chat == str(chat) else None
+
+    async def _claim_post(self, route, data, *, claim):
+        if self._hosted is None:
+            if claim is not None or _hosted_delivery.get() is not None:
+                raise ClientError('Rothcold integration claim expired')
+            return await self.post(route, data)
+        if (claim is None or self._hosted_claims.get(claim.turn) is not claim
+                or (route != 'final' and claim.connection != self._connection)):
+            raise ClientError('Rothcold integration claim expired')
+        if route != 'final':
+            return await self._hosted.post(route, data, claim.connection)
+        if claim.final_attempted:
+            raise ClientError('Rothcold integration final already attempted')
+        claim.final_attempted = True
+        try:
+            return await self._hosted.post(route, data, claim.connection)
+        finally:
+            if claim.processing_finished and self._hosted_claims.get(claim.turn) is claim:
+                self._hosted_claims.pop(claim.turn)
+
+    async def _connected_post(self, connection, route, data):
+        if self._hosted is None or self._connection != connection:
+            raise ClientError('Rothcold integration connection expired')
+        return await self._hosted.post(route, data, connection)
 
     async def _profile_avatar(self, image):
         filename, mime, data = image
@@ -174,14 +280,19 @@ class RothcoldAgent(BasePlatformAdapter):
         client = self.client
         if client is None:
             raise ClientError('Adapter disconnected')
-        async with client.post(ORIGIN + '/adapter/avatar', data=data, headers={
-            'X-Rothcold-Filename': quote(filename), 'Content-Type': mime,
-        }, allow_redirects=False) as response:
+        headers = {'X-Rothcold-Filename': quote(filename), 'Content-Type': mime}
+        request = (self._hosted.request('POST', 'avatar', data=data, headers=headers, connection=self._connection)
+                   if self._hosted is not None else
+                   client.post(ORIGIN + '/adapter/avatar', data=data, headers=headers, allow_redirects=False))
+        async with request as response:
             if response.status == 400:
                 log.warning('Rothcold rejected Hermes profile avatar')
                 return None
-            response.raise_for_status()
-            item = await response.json()
+            if self._hosted is not None:
+                item = await self._hosted.json_response(response)
+            else:
+                response.raise_for_status()
+                item = await response.json()
         self._avatar = (key, item['id'])
         return item['id']
 
@@ -196,7 +307,7 @@ class RothcoldAgent(BasePlatformAdapter):
                 try:
                     await self.post('profile', payload)
                 except ClientResponseError as exc:
-                    if exc.status != 400 or avatar is None:
+                    if self._hosted is not None or exc.status != 400 or avatar is None:
                         raise
                     # The same API can reconnect with a different data directory.
                     self._avatar = None
@@ -205,24 +316,36 @@ class RothcoldAgent(BasePlatformAdapter):
         except (ClientError, OSError, TimeoutError):
             log.warning('Rothcold did not confirm Hermes profile sync')
 
-    async def _download_attachment(self, attachment_id):
+    async def _download_attachment(self, attachment_id, size):
         client = self.client
         if client is None:
             raise ClientError('Adapter disconnected')
         url = ORIGIN + '/adapter/attachments/' + attachment_id
+        hosted = self._hosted
+        claim = _hosted_delivery.get()
+        if hosted is not None and (claim is None or type(size) is not int or not 0 <= size <= FILE_LIMIT):
+            raise ClientError('Missing Rothcold attachment claim or invalid size')
         # Retry busy download slots only during staging, before handing the event to Hermes.
         delays = iter((0.1, 0.2, 0.4, 0.8, 0.8))
         while True:
-            async with client.get(url, allow_redirects=False) as response:
+            if hosted is None:
+                request = client.get(url, allow_redirects=False)
+            else:
+                if claim is None or claim.connection != self._connection:
+                    raise ClientError('Rothcold integration claim expired')
+                request = hosted.attachment(attachment_id, claim.turn, claim.connection)
+            async with request as response:
                 delay = next(delays, None) if response.status == 503 else None
                 if delay is None:
+                    if hosted is not None:
+                        return await hosted.attachment_bytes(response, size)
                     response.raise_for_status()
                     return await response.read()
             await asyncio.sleep(delay)
 
     async def _stage_media(self, attachments, event):
         for item in attachments:
-            data = await self._download_attachment(item['id'])
+            data = await self._download_attachment(item['id'], item['size'])
             if len(data) != item['size']:
                 raise ValueError('Incorrect Rothcold attachment size')
             mime, filename = item['mime'], item['filename']
@@ -235,7 +358,7 @@ class RothcoldAgent(BasePlatformAdapter):
             event.media_types.append(mime)
             event.media_filenames.append(filename)
 
-    async def _publish_slash_catalog(self):
+    async def _publish_slash_catalog(self, post):
         while True:
             try:
                 catalog = await asyncio.to_thread(gateway_slash_catalog, self.platform.value,
@@ -244,7 +367,7 @@ class RothcoldAgent(BasePlatformAdapter):
                 log.debug('Gateway slash directory unavailable')
                 catalog = None
             try:
-                await self.post('slash-catalog', {'catalog': catalog})
+                await post('slash-catalog', {'catalog': catalog})
             except (ClientError, TimeoutError):
                 # An older API may lack this optional endpoint. Keep delivery independent.
                 log.debug('Slash directory not published')
@@ -252,14 +375,21 @@ class RothcoldAgent(BasePlatformAdapter):
 
     async def receive(self):
         new_connection = True
-        publisher = None
+        publishers = []
         async with asyncio.TaskGroup() as tasks:
             while True:
                 try:
                     if new_connection:
-                        await self.post('connect', {})
+                        post = self.post
+                        if self._hosted is None:
+                            await post('connect', {})
+                        else:
+                            self._connection = await self._hosted.connect()
+                            post = partial(self._connected_post, self._connection)
+                            self._avatar = None
+                            publishers.append(tasks.create_task(run_title_jobs(post)))
                         new_connection = False
-                        publisher = tasks.create_task(self._publish_slash_catalog())
+                        publishers.append(tasks.create_task(self._publish_slash_catalog(post)))
                         await self._publish_profile()
                     cards = self._live_cards()
                     row = await self.post('claim', {'backend': BACKEND, **({'approvals': cards} if cards else {})})
@@ -272,44 +402,74 @@ class RothcoldAgent(BasePlatformAdapter):
                         await self._answer_card(row)
                         continue
                     if row:
-                        tasks.create_task(self.admit(row))
+                        tasks.create_task(self.admit(row, self._connection))
                         continue
                 except (ClientError, TimeoutError):
                     self._cards.clear()
-                    if publisher is not None:
+                    self._connection = None
+                    for publisher in publishers:
                         publisher.cancel()
-                        publisher = None
+                    publishers.clear()
                     if not new_connection:
                         log.warning('Lost platform connection; pending delivery will not be replayed')
                     new_connection = True
                 await asyncio.sleep(1)
 
-    async def admit(self, row):
+    async def admit(self, row, connection=None):
         chat, rid = row['chat'], row['id']
+        claim = None
+        if self._hosted is not None:
+            if connection is None or connection != self._connection or rid in self._hosted_claims:
+                return
+            claim = self._hosted_claims[rid] = HostedClaim(chat, rid, connection)
+        token = _hosted_delivery.set(claim)
         accepted = False
-        workspace = None
+        workspace = task = None
+        post = partial(self._claim_post, claim=claim)
         try:
-            event = self.claim_event(chat, rid, row['text'], row['title'])
-            if capability := row.get('workspace_capability'):
-                workspace = self._workspace_turns[rid] = WorkspaceTurn(self, event, capability)
-            accepted = await self.dispatch(event, row.get('attachments', ()))
-            if workspace is not None and accepted:
-                workspace.task = self._session_tasks.get(self._event_session_key(event))
-                if workspace.task is not None:
-                    workspace.task.add_done_callback(lambda _: self._workspace_turns.pop(rid, None))
-        except Exception:
-            log.exception('Hermes admission did not complete')
-        confirmed = False
-        try:
-            await self.post('admission', {'id': rid, 'accepted': accepted is True})
-            confirmed = accepted is True
-        except (ClientError, TimeoutError):
-            log.warning('Admission not confirmed to platform; request will not be replayed')
+            try:
+                event = self.claim_event(chat, rid, row['text'], row['title'])
+                if capability := row.get('workspace_capability'):
+                    workspace = self._workspace_turns[rid] = WorkspaceTurn(self, event, capability, post)
+                accepted = await self.dispatch(event, row.get('attachments', ()))
+                if accepted and (workspace is not None or claim is not None):
+                    task = self._session_tasks.get(self._event_session_key(event))
+                    if workspace is not None:
+                        workspace.task = task
+                    if task is not None:
+                        task.add_done_callback(lambda _: self._forget_turn(rid, claim, workspace))
+            except Exception:
+                if self._hosted is None:
+                    log.exception('Hermes admission did not complete')
+                else:
+                    log.warning('Hermes integration admission did not complete')
+            confirmed = False
+            try:
+                await post('admission', {'id': rid, 'accepted': accepted is True})
+                confirmed = accepted is True
+            except (ClientError, TimeoutError):
+                log.warning('Admission not confirmed to platform; request will not be replayed')
+            finally:
+                if workspace is not None:
+                    workspace.admitted.set_result(confirmed)
+                    if not confirmed and self._workspace_turns.get(rid) is workspace:
+                        self._workspace_turns.pop(rid)
         finally:
-            if workspace is not None:
-                workspace.admitted.set_result(confirmed)
-                if not confirmed or workspace.task is None:
-                    self._workspace_turns.pop(rid, None)
+            _hosted_delivery.reset(token)
+            if task is None:
+                self._forget_turn(rid, claim, workspace)
+                if not accepted and claim is not None and self._hosted_claims.get(rid) is claim:
+                    self._hosted_claims.pop(rid)
+
+    def _forget_turn(self, rid, claim, workspace):
+        if claim is not None:
+            # The Gateway can hand off final delivery after the session task has exited.
+            # Only the exact ledgered final retains authority; not progress or workspace.
+            claim.processing_finished = True
+            if claim.final_attempted and self._hosted_claims.get(rid) is claim:
+                self._hosted_claims.pop(rid)
+        if workspace is not None and self._workspace_turns.get(rid) is workspace:
+            self._workspace_turns.pop(rid)
 
     def claim_event(self, chat, rid, text, title):
         source = self.build_source(chat, chat_name=title, user_id='owner',
@@ -320,14 +480,18 @@ class RothcoldAgent(BasePlatformAdapter):
     async def dispatch(self, event, attachments=()):
         if event.get_command() in ('approve', 'deny'):
             # Legacy or noncanonical slash input must never resolve today's prompt.
-            await self.post('final', {'chat': event.source.chat_id, 'id': event.message_id,
-                                      'text': 'Expired approval reply. Not sent to Hermes.'})
+            await self._claim_post('final', {'chat': event.source.chat_id, 'id': event.message_id,
+                                             'text': 'Expired approval reply. Not sent to Hermes.'},
+                                   claim=_hosted_delivery.get())
             return True
         await self._stage_media(attachments, event)
         # The previous final can commit just before its Hermes session guard releases.
         previous = self._session_tasks.get(self._event_session_key(event))
         if previous is not None:
             await asyncio.wait({previous})
+        claim = _hosted_delivery.get()
+        if claim is not None and claim.connection != self._connection:
+            raise ClientError('Rothcold integration claim expired before delivery')
         await self.handle_message(event)
         return getattr(event, '_gateway_accepted', False)
 
@@ -341,33 +505,47 @@ class RothcoldAgent(BasePlatformAdapter):
                 f'Reply before the request expires: {", ".join(offered)}')
         if len(text) > self.MAX_MESSAGE_LENGTH:
             return SendResult(success=False, error='Approval command does not fit in full')
-        result = await self._post_update(prompt.chat_id, None, key, 'progress', text)
+        claim = self._live_hosted_claim(prompt.chat_id)
+        result = await self._post_update(prompt.chat_id, None, key, 'progress', text, claim=claim)
         if result and result.success:
-            self._cards[key] = prompt
+            self._cards[key] = (prompt, claim)
         return result or SendResult(success=False, error='No active turn for approval')
 
     def _live_cards(self):
-        from tools.approval import ack_gateway_approval
+        from tools.approval import (
+            ack_gateway_approval,
+        )
         cards = []
-        for key, p in list(self._cards.items()):
-            if ack_gateway_approval(p.session_key, p.request_id):
+        for key, (p, claim) in list(self._cards.items()):
+            if (self._card_claim_live(p.chat_id, claim)
+                    and ack_gateway_approval(p.session_key, p.request_id)):
                 cards.append({'id': key, 'chat': p.chat_id,
                               'choices': [c for c in p.choices if c in ('once', 'session', 'deny')]})
             else:
                 self._cards.pop(key)
         return cards
 
+    def _card_claim_live(self, chat, claim):
+        return self._hosted is None or (claim is not None and claim.connection == self._connection
+                                       and self._live_hosted_claim(chat, claim=claim) is claim)
+
     async def _answer_card(self, row):
-        from tools.approval import resolve_gateway_approval_card
+        from tools.approval import (
+            resolve_gateway_approval_card,
+        )
         key, choice = row['approval'], row['choice']
-        p = self._cards.get(key)
-        if not p or row['chat'] != p.chat_id or choice not in p.choices or choice not in ('once', 'session', 'deny'):
+        card = self._cards.get(key)
+        if card is None:
+            return
+        p, claim = card
+        if (row['chat'] != p.chat_id or choice not in p.choices or choice not in ('once', 'session', 'deny')
+                or not self._card_claim_live(p.chat_id, claim)):
             return
         self._cards.pop(key)
         count = resolve_gateway_approval_card(p.session_key, choice, p.request_id,
                                               actor_id='owner', extra=self.config.extra)
         status = f'Hermes received your decision: {choice}.' if count else 'Approval expired or not permitted. No decision applied.'
-        await self._post_update(p.chat_id, None, key, 'progress', f'{status}\n\n{p.command}')
+        await self._post_update(p.chat_id, None, key, 'progress', f'{status}\n\n{p.command}', claim=claim)
 
     async def get_chat_info(self, chat_id):
         return {'name': chat_id, 'type': 'dm'}
@@ -383,18 +561,31 @@ class RothcoldAgent(BasePlatformAdapter):
         return await super().send_final_ledgered(event, session_key, text_content, meta,
                                                  reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
 
-    async def _post_update(self, chat_id, turn_id, update_id, kind, content):
+    def _unconfirmed_send(self, operation):
+        error = f'Rothcold platform did not confirm {operation}'
+        if self._hosted is not None:
+            # The pinned Gateway treats a lost/timed-out receipt as terminal,
+            # unlike generic failures that trigger a second, plain-text send.
+            error += ' (receipt timed out or was not received)'
+        return SendResult(success=False, error=error)
+
+    async def _post_update(self, chat_id, turn_id, update_id, kind, content, *, claim=None):
         payload = {'chat': str(chat_id), 'id': update_id, 'kind': kind, 'text': content}
+        if self._hosted is not None:
+            claim = self._live_hosted_claim(chat_id, turn_id, claim=claim)
+            if claim is None:
+                return None
+            turn_id = claim.turn
         if turn_id:
             payload['turn'] = str(turn_id)
         try:
-            await self.post('update', payload)
+            await self._claim_post('update', payload, claim=claim)
         except ClientResponseError as exc:
             if exc.status == 409:
                 return None
-            return SendResult(success=False, error='Rothcold platform did not confirm update')
+            return self._unconfirmed_send('update')
         except (ClientError, TimeoutError):
-            return SendResult(success=False, error='Rothcold platform did not confirm update')
+            return self._unconfirmed_send('update')
         return SendResult(success=True, message_id=update_id)
 
     async def edit_message(self, chat_id, message_id, content, *, finalize=False, metadata=None):
@@ -413,17 +604,29 @@ class RothcoldAgent(BasePlatformAdapter):
         streamed = getattr(event, '_streamed_final_response', None)
         if (self.client and rid and isinstance(streamed, str) and 0 < len(streamed) <= self.MAX_MESSAGE_LENGTH):
             try:
-                await self.post('final', {'chat': chat, 'id': rid, 'text': streamed})
+                await self._claim_post('final', {'chat': chat, 'id': rid, 'text': streamed},
+                                       claim=self._final_claim(chat, rid))
             except (ClientError, TimeoutError):
                 log.warning('Rothcold platform did not confirm deduped final delivery')
 
     async def _post_push(self, chat_id, content):
         pid = str(uuid4())
         try:
+            claim = _hosted_delivery.get()
+            if claim is not None and (self._live_hosted_claim(claim.chat, claim=claim) is not claim
+                                      or claim.connection != self._connection):
+                raise ClientError('Rothcold integration claim expired')
             await self.post('push', {'chat': str(chat_id), 'id': pid, 'text': content})
         except (ClientError, TimeoutError):
-            return SendResult(success=False, error='Rothcold platform did not confirm delivery')
+            return self._unconfirmed_send('delivery')
         return SendResult(success=True, message_id=f'push:{pid}')
+
+    def _unanchored_push_allowed(self, chat_id, meta):
+        # A home-channel send may be unanchored. Never turn failed or unbound
+        # live progress into an unsolicited message in hosted mode.
+        return (self._hosted is None
+                or (_hosted_delivery.get() is None and not meta.get('reply_to_message_id')
+                    and not any(c.chat == chat_id for c in self._hosted_claims.values())))
 
     async def send(self, chat_id, content, reply_to=None, metadata=None):
         meta = metadata or {}
@@ -432,9 +635,10 @@ class RothcoldAgent(BasePlatformAdapter):
             return SendResult(success=False, error='Unsupported or conflicting text delivery')
         if reply_to and meta.get('_rothcold_final') == (chat_id, reply_to, content):
             try:
-                await self.post('final', {'chat': chat_id, 'id': reply_to, 'text': content})
+                await self._claim_post('final', {'chat': chat_id, 'id': reply_to, 'text': content},
+                                       claim=self._final_claim(chat_id, reply_to))
             except (ClientError, TimeoutError):
-                return SendResult(success=False, error='Rothcold platform did not confirm delivery')
+                return self._unconfirmed_send('delivery')
             return SendResult(success=True, message_id=f'reply:{reply_to}')
         if not reply_to and '_rothcold_final' not in meta:
             if meta.get('notify'):
@@ -446,5 +650,6 @@ class RothcoldAgent(BasePlatformAdapter):
             result = await self._post_update(chat_id, None, str(uuid4()), 'progress', content)
             if result is not None:
                 return result
-            return await self._post_push(chat_id, content)
+            if self._unanchored_push_allowed(chat_id, meta):
+                return await self._post_push(chat_id, content)
         return SendResult(success=False, error='Unsupported or conflicting text delivery')

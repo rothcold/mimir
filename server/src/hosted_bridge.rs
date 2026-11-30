@@ -1,0 +1,453 @@
+//! Dedicated HTTP ingress for the outbound Hermes connector. Client business traffic uses Noise.
+mod files;
+
+use crate::host_state::{ApprovalCard, HostedError, HostedState, HostedStore};
+use axum::{
+    Json, Router,
+    body::{Body, Bytes, to_bytes},
+    extract::{Request, State},
+    http::{HeaderMap, HeaderName, StatusCode, header, uri::Authority},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use rothcold_host_store::{DirectoryCommand, DirectoryResult, Integration};
+use rothcold_noise_protocol::v1::{SlashCatalog, UpdateKind};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+const CONNECTION: HeaderName = HeaderName::from_static("x-rothcold-connection");
+const TURN: HeaderName = HeaderName::from_static("x-rothcold-turn");
+const JSON_LIMIT: usize = 512 * 1024;
+const BODY_TIMEOUT: Duration = Duration::from_secs(15);
+const INVALID: HostedError = HostedError::Invalid("Invalid integration request");
+
+#[derive(Clone)]
+struct Bridge {
+    host: HostedState,
+    authority: Authority,
+    bodies: Arc<Semaphore>,
+    uploads: Arc<Semaphore>,
+    downloads: Arc<Semaphore>,
+}
+
+/// Serve only on its dedicated private listener, behind the configured HTTPS ingress.
+pub fn router(host: HostedState, authority: Authority) -> Router {
+    let bridge = Bridge {
+        host,
+        authority,
+        bodies: Arc::new(Semaphore::new(8)),
+        uploads: Arc::new(Semaphore::new(2)),
+        downloads: Arc::new(Semaphore::new(4)),
+    };
+    Router::new()
+        .route("/integration/v1/connect", post(command))
+        .route("/integration/v1/claim", post(command))
+        .route("/integration/v1/admission", post(command))
+        .route("/integration/v1/update", post(command))
+        .route("/integration/v1/final", post(command))
+        .route("/integration/v1/push", post(command))
+        .route("/integration/v1/workspace", post(command))
+        .route("/integration/v1/title-claim", post(command))
+        .route("/integration/v1/title-result", post(command))
+        .route("/integration/v1/profile", post(command))
+        .route("/integration/v1/slash-catalog", post(command))
+        .route("/integration/v1/avatar", post(files::avatar))
+        .route("/integration/v1/attachments/{id}", get(files::attachment))
+        .layer(middleware::from_fn_with_state(bridge.clone(), ingress))
+        .with_state(bridge)
+}
+
+async fn ingress(State(state): State<Bridge>, req: Request, next: Next) -> Response {
+    if !accepted_ingress(&state.authority, &req) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(req).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+fn accepted_ingress(authority: &Authority, req: &Request) -> bool {
+    one(req.headers(), &header::HOST) == Some(authority.as_str())
+        && !req.headers().contains_key(header::ORIGIN)
+        && req.uri().authority().is_none()
+        && req.uri().query().is_none()
+}
+
+fn one<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+fn secret(value: &str) -> bool {
+    value.len() == 43
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn token(headers: &HeaderMap) -> Result<String, Failure> {
+    one(headers, &header::AUTHORIZATION)
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| secret(v))
+        .map(str::to_owned)
+        .ok_or(HostedError::Unauthorized.into())
+}
+
+struct Credentials {
+    token: String,
+    connection: String,
+}
+impl Credentials {
+    fn read(headers: &HeaderMap) -> Result<Self, Failure> {
+        Ok(Self {
+            token: token(headers)?,
+            connection: one(headers, &CONNECTION)
+                .filter(|v| secret(v))
+                .map(str::to_owned)
+                .ok_or(HostedError::Unauthorized)?,
+        })
+    }
+
+    fn authenticate(&self, host: &mut HostedStore) -> Result<Integration, HostedError> {
+        host.store()
+            .authenticate_integration(&self.token, &self.connection)
+    }
+}
+
+struct Failure(StatusCode);
+impl From<HostedError> for Failure {
+    fn from(err: HostedError) -> Self {
+        Self(match err {
+            HostedError::Unauthorized => StatusCode::UNAUTHORIZED,
+            HostedError::Invalid(_) => StatusCode::BAD_REQUEST,
+            HostedError::Missing => StatusCode::NOT_FOUND,
+            HostedError::Conflict(_) => StatusCode::CONFLICT,
+            HostedError::Limit | HostedError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            HostedError::Storage => StatusCode::SERVICE_UNAVAILABLE,
+        })
+    }
+}
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        self.0.into_response()
+    }
+}
+
+async fn read_body(body: Body, max: usize) -> Result<Bytes, Failure> {
+    tokio::time::timeout(BODY_TIMEOUT, to_bytes(body, max))
+        .await
+        .map_err(|_| Failure(StatusCode::REQUEST_TIMEOUT))?
+        .map_err(|_| Failure(StatusCode::PAYLOAD_TOO_LARGE))
+}
+
+async fn command(State(state): State<Bridge>, req: Request) -> Result<Json<Value>, Failure> {
+    let path = req.uri().path().to_owned();
+    let connecting = path == "/integration/v1/connect";
+    let token = if connecting {
+        if req.headers().contains_key(&CONNECTION) {
+            return Err(INVALID.into());
+        }
+        Some(token(req.headers())?)
+    } else {
+        None
+    };
+    let credentials = if connecting {
+        None
+    } else {
+        Some(Credentials::read(req.headers())?)
+    };
+    let content_type = one(req.headers(), &header::CONTENT_TYPE).and_then(|s| s.split(';').next());
+    if !content_type.is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json")) {
+        return Err(Failure(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+    }
+    let _permit = state
+        .bodies
+        .try_acquire()
+        .map_err(|_| Failure(StatusCode::TOO_MANY_REQUESTS))?;
+    let body = read_body(req.into_body(), JSON_LIMIT).await?;
+    if let Some(token) = token {
+        let input: Connect = decode(&body)?;
+        let value = state
+            .host
+            .run(move |host| {
+                let connection = host.store().connect_integration(&token, input.push_only)?;
+                if !input.push_only {
+                    host.reset_consumer();
+                }
+                Ok(json!({"connection": connection}))
+            })
+            .await?;
+        return Ok(Json(value));
+    }
+    let credentials = credentials.ok_or(HostedError::Unauthorized)?;
+    let input = Command::decode(&path, &body)?;
+    let value = state
+        .host
+        .run(move |host| input.run(host, credentials))
+        .await?;
+    Ok(Json(value))
+}
+
+fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, HostedError> {
+    serde_json::from_slice(body).map_err(|_| INVALID)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connect {
+    #[serde(default)]
+    push_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimPoll {
+    backend: Hermes,
+    #[serde(default)]
+    approvals: Vec<ApprovalCard>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Hermes {
+    Hermes,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Admission {
+    id: Uuid,
+    accepted: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Update {
+    chat: Uuid,
+    turn: Uuid,
+    id: String,
+    kind: UpdateKind,
+    text: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delivery {
+    chat: Uuid,
+    id: Uuid,
+    text: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Workspace {
+    chat: Uuid,
+    turn: Uuid,
+    capability: String,
+    action: Action,
+}
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    List,
+    CreateCategory { name: String },
+    RenameCategory { target_id: String, name: String },
+    ArchiveCategory { target_id: String },
+    CreateThread { target_id: String, name: String },
+    RenameThread { target_id: Uuid, name: String },
+    ArchiveThread { target_id: Uuid },
+}
+impl Action {
+    fn command(&self) -> DirectoryCommand<'_> {
+        match self {
+            Self::List => DirectoryCommand::List {
+                include_archived: false,
+                after: 0,
+                limit: 128,
+            },
+            Self::CreateCategory { name } => DirectoryCommand::CreateCategory { name },
+            Self::RenameCategory { target_id, name } => DirectoryCommand::RenameCategory {
+                id: target_id,
+                name,
+            },
+            Self::ArchiveCategory { target_id } => DirectoryCommand::ArchiveCategory {
+                id: target_id,
+                archived: true,
+            },
+            Self::CreateThread { target_id, name } => DirectoryCommand::CreateThread {
+                channel: target_id,
+                title: name,
+            },
+            Self::RenameThread { target_id, name } => DirectoryCommand::RenameThread {
+                id: *target_id,
+                title: name,
+            },
+            Self::ArchiveThread { target_id } => DirectoryCommand::ArchiveThread {
+                id: *target_id,
+                archived: true,
+            },
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TitleResult {
+    claim: Uuid,
+    title: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    backend: Hermes,
+    kind: Hermes,
+    name: String,
+    avatar: Option<Uuid>,
+    sync_id: Option<Uuid>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    catalog: Option<SlashCatalog>,
+}
+
+enum Command {
+    Claim(ClaimPoll),
+    Admission(Admission),
+    Update(Update),
+    Final(Delivery),
+    Push(Delivery),
+    Workspace(Workspace),
+    TitleClaim,
+    TitleResult(TitleResult),
+    Profile(Profile),
+    Slash(Catalog),
+}
+impl Command {
+    fn decode(path: &str, body: &[u8]) -> Result<Self, HostedError> {
+        Ok(match path {
+            "/integration/v1/claim" => Self::Claim(decode(body)?),
+            "/integration/v1/admission" => Self::Admission(decode(body)?),
+            "/integration/v1/update" => Self::Update(decode(body)?),
+            "/integration/v1/final" => Self::Final(decode(body)?),
+            "/integration/v1/push" => Self::Push(decode(body)?),
+            "/integration/v1/workspace" => Self::Workspace(decode(body)?),
+            "/integration/v1/title-claim" => {
+                decode::<Empty>(body)?;
+                Self::TitleClaim
+            }
+            "/integration/v1/title-result" => Self::TitleResult(decode(body)?),
+            "/integration/v1/profile" => Self::Profile(decode(body)?),
+            "/integration/v1/slash-catalog" => Self::Slash(decode(body)?),
+            _ => return Err(HostedError::Missing),
+        })
+    }
+
+    fn run(self, host: &mut HostedStore, credentials: Credentials) -> Result<Value, HostedError> {
+        // Unlike every other operation, a final is checked against the original stored claim
+        // rather than the current consumer. A same-generation reconnect must not take it over.
+        if let Self::Final(v) = self {
+            host.store().final_claim(
+                &credentials.token,
+                &credentials.connection,
+                v.chat,
+                v.id,
+                &v.text,
+            )?;
+            return Ok(json!({}));
+        }
+        let integration = credentials.authenticate(host)?;
+        match self {
+            Self::Claim(ClaimPoll {
+                backend: Hermes::Hermes,
+                approvals,
+            }) => {
+                if let Some(decision) = host.poll_approvals(&integration, approvals)? {
+                    return Ok(
+                        json!({"approval": decision.id, "chat": decision.chat, "choice": decision.choice}),
+                    );
+                }
+                if let Some(sync) = host.store().claim_profile_sync(&integration)? {
+                    return Ok(json!({"sync_profile": true, "sync_id": sync.id}));
+                }
+                return Ok(host
+                    .store()
+                    .claim(&integration)?
+                    .map_or(Value::Null, |claim| {
+                        json!({"id": claim.id, "chat": claim.chat, "text": claim.text,
+                        "title": claim.title, "attachments": claim.attachments,
+                        "workspace_capability": claim.workspace_capability})
+                    }));
+            }
+            Self::Admission(v) => host.store().admit_wire(&integration, v.id, v.accepted)?,
+            Self::Update(v) => {
+                host.store()
+                    .update_wire(&integration, v.chat, v.turn, &v.id, v.kind, &v.text)?
+            }
+            Self::Final(_) => return Err(INVALID),
+            Self::Push(v) => {
+                host.store().push(&integration, v.chat, v.id, &v.text)?;
+            }
+            Self::Workspace(v) => {
+                let result = host.store().owner_directory_wire(
+                    &integration,
+                    v.chat,
+                    v.turn,
+                    &v.capability,
+                    v.action.command(),
+                )?;
+                return Ok(workspace_result(result));
+            }
+            Self::TitleClaim => {
+                return Ok(host.store().claim_title(&integration)?.map_or(
+                    Value::Null,
+                    |job| json!({"claim": job.id, "text": job.text}),
+                ));
+            }
+            Self::TitleResult(v) => {
+                host.store()
+                    .finish_title(&integration, v.claim, v.title.as_deref())?;
+            }
+            Self::Profile(Profile {
+                backend: Hermes::Hermes,
+                kind: Hermes::Hermes,
+                name,
+                avatar,
+                sync_id,
+            }) => host.store().report_profile(
+                &integration,
+                "hermes",
+                "hermes",
+                &name,
+                avatar,
+                sync_id,
+            )?,
+            Self::Slash(v) => host.publish_catalog(integration, v.catalog)?,
+        }
+        Ok(json!({}))
+    }
+}
+
+fn workspace_result(result: DirectoryResult) -> Value {
+    match result {
+        DirectoryResult::Listed {
+            categories,
+            threads,
+        } => json!({
+            "categories": categories.into_iter().map(|(_, item)| json!({"id": item.id, "name": item.name})).collect::<Vec<_>>(),
+            "threads": threads.into_iter().map(|(_, item)| json!({"id": item.id, "title": item.title, "category_id": item.channel})).collect::<Vec<_>>()
+        }),
+        DirectoryResult::Category(item) => json!({"id": item.id}),
+        DirectoryResult::Thread(item) => json!({"id": item.id}),
+    }
+}

@@ -1,0 +1,657 @@
+#!/usr/bin/env python3
+"""Private, operator-started M0–M2 handtest; see docs/host-handtest.md."""
+
+import argparse
+import asyncio
+import base64
+import contextlib
+import fcntl
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+LOOPBACK = "127.0.0.1"
+PORT_NAMES = ("web_tls", "integration_tls", "native", "web", "integration", "ws", "native_backend")
+STAGE_REQUIRED = {
+    "rothcold-agent", "adapter/stage-wheel.py", "web/server.mjs", "web/deployment.mjs", "web/default-web-config.json",
+    "web/dist/index.html", "web/dist/app.js", "web/dist/app.css", "web/dist/theme.js",
+    "web/dist/brand/icon-dark.svg", "web/dist/brand/icon-light.svg",
+}
+LABEL = "com.rothcold.handtest.workspace"
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+class HandtestError(Exception):
+    pass
+
+
+def require(test, message):
+    if not test:
+        raise HandtestError(message)
+
+
+def env():
+    # In particular, never inherit PG*, TLS overrides, proxy, or Hermes settings.
+    return {"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"}
+
+
+def run(args, *, environment=None, stdin=None, stdout=subprocess.DEVNULL, timeout=90):
+    result = subprocess.run(args, env=env() if environment is None else environment,
+                            stdin=subprocess.DEVNULL if stdin is None else stdin, stdout=stdout,
+                            stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+    require(result.returncode == 0, f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''} failed (exit {result.returncode})")
+    return result.stdout
+
+
+def capture(args):
+    return run(args, stdout=subprocess.PIPE).decode().strip()
+
+
+def write_private(path, data):
+    with path.open("xb") as stream:
+        stream.write(data)
+    path.chmod(0o600)
+
+
+def put_json(path, data):
+    temp = path.with_name(f".{path.name}.{secrets.token_hex(5)}")
+    write_private(temp, (json.dumps(data, sort_keys=True, indent=2) + "\n").encode())
+    temp.replace(path)
+
+
+def read_json(path):
+    return json.loads(path.read_text())
+
+
+def fingerprint(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def stage_files(bundle):
+    require(bundle.is_dir() and not bundle.is_symlink(), "Bundle must be a regular directory")
+    actual = {}
+    for path in bundle.rglob("*"):
+        kind = path.lstat().st_mode
+        if stat.S_ISDIR(kind):
+            continue
+        require(stat.S_ISREG(kind), "Bundle contains a symlink or special file")
+        name = path.relative_to(bundle).as_posix()
+        require(name in STAGE_REQUIRED or name.startswith("web/dist/") or
+                re.fullmatch(r"adapter/hermes_rothcold_agent-[\w.-]+\.whl", name),
+                f"Unexpected bundle entry: {name}")
+        actual[name] = fingerprint(path)
+    require(STAGE_REQUIRED <= actual.keys(), "Bundle is missing required server or Web files")
+    require(sum(name.endswith(".whl") for name in actual) == 1, "Bundle must contain exactly one verified adapter wheel")
+    return actual
+
+
+def manifest(args):
+    require(SHA.fullmatch(args.commit), "Supply the full tested integration commit SHA")
+    put_json(args.manifest, {"commit": args.commit, "files": stage_files(args.bundle)})
+
+
+def choose_ports(ingress):
+    held = []
+    try:
+        ports = {}
+        for name in PORT_NAMES:
+            sock = socket.socket()
+            held.append(sock)
+            sock.bind((ingress if name.endswith("_tls") or name == "native" else LOOPBACK, 0))
+            ports[name] = sock.getsockname()[1]
+        require(len(set(ports.values())) == len(ports) and not {8765, 8766, 8767, 8768} & set(ports.values()),
+                "Selected conflicting ports; retry init")
+        return ports
+    finally:
+        for sock in held:
+            sock.close()
+
+
+def check_ports_free(cfg):
+    with contextlib.ExitStack() as stack:
+        for name in PORT_NAMES:
+            address = cfg["ingress"] if name.endswith("_tls") or name == "native" else LOOPBACK
+            sock = stack.enter_context(socket.socket())
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((address, cfg["ports"][name]))
+            except OSError as exc:
+                raise HandtestError(f"Configured port for {name} is unavailable; no service was changed") from exc
+
+
+def private_lan(address):
+    value = ipaddress.IPv4Address(address)
+    return any(value in ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def safe_workspace(path):
+    require(path.is_absolute() and path == path.resolve(), "Use a canonical absolute workspace path without symlinks")
+    require(re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(path)) and len(os.fsencode(path / "socket/.s.PGSQL.5432")) < 100,
+            "Use a short workspace path with only ASCII letters, digits, _ . / -")
+
+
+def private_dir(path):
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
+            "Workspace must be a private directory owned by the current operator")
+
+
+def make_tls(root):
+    ca = root / "tls/ca.pem"
+    key = root / "tls/leaf.key"
+    cert = root / "tls/leaf.pem"
+    ca_key = root / "tls/ca.key"
+    request = root / "tls/leaf.csr"
+    extensions = root / "tls/leaf.ext"
+    run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+         "-days", "14", "-subj", f"/CN=Rothcold Handtest {root.name}",
+         "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+         "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+         "-keyout", ca_key, "-out", ca])
+    try:
+        run(["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+             "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", request])
+        write_private(extensions, b"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                      b"extendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid:always\n"
+                      b"subjectAltName=IP:127.0.0.1\n")
+        run(["openssl", "x509", "-req", "-in", request, "-CA", ca, "-CAkey", ca_key,
+             "-set_serial", "0x" + secrets.token_hex(12), "-days", "14", "-extfile", extensions, "-out", cert])
+    finally:
+        for item in (ca_key, request, extensions):
+            item.unlink(missing_ok=True)
+    return ca, cert, key
+
+
+def tls_client(cfg):
+    return ssl.create_default_context(cafile=cfg["ca"])
+
+
+def tls_server(cfg):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    # Never invoke an interactive OpenSSL passphrase prompt or accept a passphrase via argv/env.
+    context.load_cert_chain(cfg["cert"], cfg["key"], password=lambda: b"")
+    return context
+
+
+def init(args):
+    root = args.workspace
+    safe_workspace(root)
+    private_dir(root.parent)
+    approved = read_json(args.manifest)
+    require(SHA.fullmatch(args.approved_commit) and approved["commit"] == args.approved_commit,
+            "Manifest differs from the explicitly approved commit")
+    require(approved["files"] == stage_files(args.bundle), "Bundle failed approved staged artifact hashes")
+    require(args.node.is_absolute() and args.node.is_file() and os.access(args.node, os.X_OK),
+            "Supply an absolute tested Node 24.13.0 executable path")
+    require(capture([args.node, "--version"]) == "v24.13.0", "Expected Node v24.13.0")
+    ingress, peer = LOOPBACK, LOOPBACK
+    if args.lan_bind or args.lan_peer:
+        require(args.lan_bind and args.lan_peer and args.lan_bind != args.lan_peer and
+                private_lan(args.lan_bind) and private_lan(args.lan_peer), "LAN needs distinct explicit RFC1918 bind and allowed peer addresses")
+        ingress, peer = args.lan_bind, args.lan_peer
+        require(args.tls_cert and args.tls_key and args.tls_ca,
+                "LAN needs intended operator cert, key and CA paths with the bind IP in the certificate SAN")
+    supplied = (args.tls_ca, args.tls_cert, args.tls_key)
+    require(not any(supplied) or all(supplied), "Specify all of --tls-ca, --tls-cert and --tls-key together")
+    docker = shutil.which("docker", path=os.defpath)
+    require(docker and Path("/var/run/docker.sock").is_socket(), "Local default Docker Unix socket required")
+    engine = [docker, "--host", "unix:///var/run/docker.sock"]
+    image = capture([*engine, "image", "inspect", "--format", "{{.Id}}", "postgres:17"])
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "Cache the postgres:17 image locally beforehand")
+    cfg = {"id": secrets.token_hex(12), "commit": args.approved_commit, "image": image,
+           "node": str(args.node.resolve()), "docker": engine, "ingress": ingress, "peer": peer,
+           "ports": choose_ports(ingress), "username": "handtest-owner", "files": approved["files"]}
+    root.mkdir(mode=0o700)  # Never open or reuse an existing workspace.
+    try:
+        for name in ("data", "socket", "private", "tls", "logs", "backups"):
+            (root / name).mkdir(mode=0o700)
+        shutil.copytree(args.bundle, root / "stage", symlinks=True)
+        require(cfg["files"] == stage_files(root / "stage"), "Artifact copy failed verification")
+        (root / "stage/rothcold-agent").chmod(0o700)
+        write_private(root / "private/postgres", (secrets.token_hex(32) + "\n").encode())
+        write_private(root / "private/account", (secrets.token_urlsafe(32) + "\n").encode())
+        ca, cert, key = tuple(path.resolve(strict=True) for path in supplied) if all(supplied) else make_tls(root)
+        require(not supplied[2] or not (key.stat().st_mode & 0o077), "Supplied TLS key must be private")
+        cfg.update(ca=str(ca), cert=str(cert), key=str(key))
+        tls_client(cfg)
+        tls_server(cfg)
+        run(["openssl", "verify", "-x509_strict", "-purpose", "sslserver", "-verify_ip", ingress,
+             "-partial_chain", "-CAfile", ca, "-untrusted", cert, cert])
+        put_json(root / "workspace.json", cfg)
+    except BaseException:
+        shutil.rmtree(root)
+        raise
+    print(f"Prepared private workspace {root} for {args.approved_commit}. Nothing is listening.")
+
+
+def db_env(root, cfg):
+    return {**env(), "HOME": str(root / "private"), "PGHOST": str(root / "socket"),
+            "PGPORT": "5432", "PGUSER": "handtest", "PGDATABASE": "handtest",
+            "PGPASSWORD": (root / "private/postgres").read_text().strip(), "PGCONNECT_TIMEOUT": "3"}
+
+
+def authority(cfg, name):
+    return f"{cfg['ingress']}:{cfg['ports'][name]}"
+
+
+def host_env(root, cfg):
+    dsn = f"host={root}/socket user=handtest dbname=handtest password={db_env(root, cfg)['PGPASSWORD']}"
+    return {**env(), "HOME": str(root / "private"), "ROTHCOLD_AGENT_MODE": "hosted",
+            "ROTHCOLD_HOST_DATA_DIR": str(root / "data"), "ROTHCOLD_HOST_DATABASE_URL": dsn,
+            "ROTHCOLD_HOST_INTEGRATION_BIND": f"{LOOPBACK}:{cfg['ports']['integration']}",
+            "ROTHCOLD_HOST_INTEGRATION_HOST": authority(cfg, "integration_tls"),
+            "ROTHCOLD_NOISE_NATIVE_BIND": f"{LOOPBACK}:{cfg['ports']['native_backend']}",
+            "ROTHCOLD_NOISE_WS_BIND": f"{LOOPBACK}:{cfg['ports']['ws']}",
+            "ROTHCOLD_NOISE_WS_HOST": f"{LOOPBACK}:{cfg['ports']['ws']}",
+            "ROTHCOLD_NOISE_WS_ORIGIN": "https://" + authority(cfg, "web_tls")}
+
+
+def name(cfg):
+    return f"rothcold-handtest-{cfg['id']}"
+
+
+def docker_state(cfg, kind, root=None):
+    args = [*cfg["docker"], kind, "inspect", "--format", "{{json .}}", name(cfg)]
+    result = subprocess.run(args, env=env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if result.returncode:
+        # Do not treat an unavailable daemon as an empty workspace.
+        capture([*cfg["docker"], "info", "--format", "{{.ServerVersion}}"])
+        return None
+    obj = json.loads(result.stdout)
+    labels = obj["Config"]["Labels"] if kind == "container" else obj["Labels"]
+    require(labels and labels.get(LABEL) == cfg["id"], "Refusing to act on an unrelated Docker object")
+    if kind == "container":
+        expected = {
+            "/var/lib/postgresql/data": ("volume", name(cfg), True),
+            "/var/run/postgresql": ("bind", str(root / "socket"), True),
+            "/run/handtest-password": ("bind", str(root / "private/postgres"), False),
+        }
+        mounts = {item["Destination"]: (item["Type"], item.get("Name", item["Source"]), item["RW"])
+                  for item in obj["Mounts"]}
+        require(obj["Image"] == cfg["image"] and obj["HostConfig"]["NetworkMode"] == "none" and
+                mounts == expected, "Refusing PostgreSQL container with unexpected image, network or mounts")
+    return obj
+
+
+def start_db(root, cfg):
+    engine, instance = cfg["docker"], name(cfg)
+    if not docker_state(cfg, "volume"):
+        run([*engine, "volume", "create", "--label", f"{LABEL}={cfg['id']}", instance])
+    existing = docker_state(cfg, "container", root)
+    if existing is None:
+        run([*engine, "run", "-d", "--pull", "never", "--name", instance,
+             "--label", f"{LABEL}={cfg['id']}", "--network", "none", "--log-driver", "local", "--log-opt", "max-size=2m",
+             "--log-opt", "max-file=1", "--log-opt", "compress=false",
+             "--user", f"{os.getuid()}:{os.getgid()}", "--security-opt", "no-new-privileges",
+             "--mount", f"type=volume,src={instance},dst=/var/lib/postgresql/data",
+             "--mount", f"type=bind,src={root}/socket,dst=/var/run/postgresql",
+             "--mount", f"type=bind,src={root}/private/postgres,dst=/run/handtest-password,readonly",
+             "-e", "PGDATA=/var/lib/postgresql/data/pgdata",
+             "-e", "POSTGRES_USER=handtest", "-e", "POSTGRES_DB=handtest",
+             "-e", "POSTGRES_PASSWORD_FILE=/run/handtest-password",
+             "-e", "POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256",
+             cfg["image"], "-c", "listen_addresses=", "-c", "unix_socket_directories=/var/run/postgresql",
+             "-c", "unix_socket_permissions=0700", "-c", "logging_collector=off"])
+    elif not existing["State"]["Running"]:
+        run([*engine, "start", instance])
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        result = subprocess.run(["psql", "-XAtq", "-c", "show server_version_num"], env=db_env(root, cfg),
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False)
+        if result.returncode == 0:
+            require(re.fullmatch(rb"17\d{4}", result.stdout.strip()), "Not a PostgreSQL 17 workspace")
+            check = subprocess.run([*engine, "exec", instance, "cat", "/proc/1/comm"], env=env(),
+                                   capture_output=True, timeout=5, check=False)
+            if check.returncode == 0 and check.stdout.strip() == b"postgres":
+                info = (root / "socket/.s.PGSQL.5432").lstat()
+                require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid() and
+                        stat.S_IMODE(info.st_mode) == 0o700, "Unexpected PostgreSQL socket owner/mode")
+                return
+        time.sleep(0.25)
+    raise HandtestError("Private PostgreSQL 17 socket did not become ready")
+
+
+def process_id(pid):
+    try:
+        record = (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+        return record[19] if record[0] != "Z" and int(record[3]) == pid else None
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+def active(root, role):
+    path = root / "logs" / f"{role}.pid"
+    if path.exists():
+        pid, stamp = read_json(path)
+        if process_id(pid) == stamp and stamp:
+            return pid
+    return None
+
+
+def spawn(root, role, args, environment):
+    with (root / "logs" / f"{role}.log").open("ab") as log:
+        process = subprocess.Popen(args, env=environment, stdin=subprocess.DEVNULL, stdout=log,
+                                   stderr=log, cwd=root, start_new_session=True)
+    put_json(root / "logs" / f"{role}.pid", [process.pid, process_id(process.pid)])
+
+
+def stop_process(root, role):
+    pid = active(root, role)
+    if pid is not None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(pid, signal.SIGTERM)
+        for _ in range(40):
+            if active(root, role) is None:
+                break
+            time.sleep(0.1)
+        if active(root, role) is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(pid, signal.SIGKILL)
+            for _ in range(20):
+                if active(root, role) is None:
+                    break
+                time.sleep(0.1)
+    require(active(root, role) is None, f"Could not stop {role}")
+    (root / "logs" / f"{role}.pid").unlink(missing_ok=True)
+
+
+def stop_db(root, cfg):
+    obj = docker_state(cfg, "container", root)
+    if obj and obj["State"]["Running"]:
+        run([*cfg["docker"], "stop", "--time", "10", name(cfg)])
+
+
+def wait_ports(root, cfg):
+    until = time.monotonic() + 15
+    for role in ("native_backend", "ws", "integration", "web"):
+        while True:
+            require(active(root, "host") and active(root, "web"), "Host or Web stage stopped; inspect its private log locally")
+            try:
+                with socket.create_connection((LOOPBACK, cfg["ports"][role]), timeout=1):
+                    break
+            except OSError:
+                require(time.monotonic() < until, f"Backend {role} did not listen")
+                time.sleep(0.1)
+
+
+def save_pin(root, cfg):
+    pin = run([root / "stage/rothcold-agent", "noise-pin"], environment=host_env(root, cfg),
+              stdout=subprocess.PIPE).decode().strip()
+    require(re.fullmatch(r"[0-9a-f]{64}", pin), "Invalid local public Noise pin")
+    path = root / "public-pin"
+    if path.exists():
+        require(path.read_text().strip() == pin, "Noise identity changed since provisioning")
+    else:
+        write_private(path, (pin + "\n").encode())
+    return pin
+
+
+def start(args, cfg):
+    root = args.workspace
+    require(args.approved_commit == cfg["commit"], "Start requires the same full approved commit as init")
+    require(stage_files(root / "stage") == cfg["files"], "Staged artifact hashes changed")
+    require(not any(active(root, role) for role in ("host", "web", "ingress")), "Workspace already running or partially running; use stop first")
+    if (root / "public-pin").exists():
+        require((root / "data/noise-v1.identity").is_file(), "Missing existing Noise identity; do not regenerate")
+    check_ports_free(cfg)
+    try:
+        start_db(root, cfg)
+        pin = save_pin(root, cfg)
+        account = root / "private/account-created"
+        if not account.exists():
+            with (root / "private/account").open("rb") as password:
+                run([root / "stage/rothcold-agent", "create-account", cfg["username"]],
+                    environment=host_env(root, cfg), stdin=password)
+            write_private(account, b"created\n")
+        web_cfg = root / "web.json"
+        put_json(web_cfg, {"defaultBackend": "official", "backends": {"official": {
+            "label": "Rothcold Host handtest", "port": cfg["ports"]["ws"]}},
+            "official": {"version": 1, "backend": "official", "pin": pin}})
+        spawn(root, "host", [root / "stage/rothcold-agent"], host_env(root, cfg))
+        spawn(root, "web", [cfg["node"], root / "stage/web/server.mjs"], {**env(),
+              "ROTHCOLD_WEB_CONFIG": str(web_cfg), "ROTHCOLD_WEB_ORIGIN": "https://" + authority(cfg, "web_tls"),
+              "ROTHCOLD_WEB_PORT": str(cfg["ports"]["web"])})
+        wait_ports(root, cfg)
+        spawn(root, "ingress", [sys.executable, "-I", Path(__file__).resolve(), "_forward", root], env())
+        for _ in range(40):
+            require(active(root, "ingress"), "Ingress stopped; inspect its private log locally")
+            try:
+                with socket.create_connection((cfg["ingress"], cfg["ports"]["web_tls"]), timeout=0.5):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        probe(root, cfg)
+    except BaseException:
+        for role in ("ingress", "web", "host"):
+            stop_process(root, role)
+        stop_db(root, cfg)
+        raise
+    status(root, cfg)
+
+
+def stop(root, cfg):
+    for role in ("ingress", "web", "host"):
+        stop_process(root, role)
+    obj = docker_state(cfg, "container", root)
+    if obj and obj["State"]["Running"]:
+        backup = root / "backups" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(4))
+        backup.mkdir(mode=0o700)
+        with (backup / "workspace.pgdump").open("xb") as out:
+            run(["pg_dump", "-Fc", "--no-owner", "--no-privileges"], environment=db_env(root, cfg), stdout=out)
+        with tarfile.open(backup / "data.tar.gz", "x:gz") as archive:
+            archive.add(root / "data", arcname="data")
+        write_private(backup / "complete", b"complete\n")
+        stop_db(root, cfg)
+        print(f"Stopped; consistent private backup kept at {backup}")
+    else:
+        print("Stopped; workspace and prior backups were preserved.")
+
+
+def rotate_account(root, cfg):
+    require(active(root, "host") and (root / "private/account-created").exists(), "Start the provisioned workspace before password rotation")
+    pending = root / "private/account-next"
+    write_private(pending, (secrets.token_urlsafe(32) + "\n").encode())
+    with pending.open("rb") as password:
+        run([root / "stage/rothcold-agent", "reset-password"], environment=host_env(root, cfg), stdin=password)
+    pending.replace(root / "private/account")
+    print(f"Account password rotated; use the private password file at {root}/private/account")
+
+
+def reset(root, cfg, confirm):
+    require(confirm == cfg["id"], "Reset requires the exact workspace ID displayed by status")
+    require(not any(active(root, role) for role in ("host", "web", "ingress")), "Stop the workspace first")
+    if obj := docker_state(cfg, "container", root):
+        require(not obj["State"]["Running"], "Stop PostgreSQL and back up before resetting")
+        run([*cfg["docker"], "rm", name(cfg)])
+    if docker_state(cfg, "volume"):
+        run([*cfg["docker"], "volume", "rm", name(cfg)])
+    shutil.rmtree(root)
+    print("Removed this handtest workspace, its container, volume and local backups.")
+
+
+def status(root, cfg):
+    print(f"Workspace {cfg['id']} / {cfg['commit']} in {root}")
+    print("Processes: " + ", ".join(f"{role}={'running' if active(root, role) else 'stopped'}" for role in ("host", "web", "ingress")))
+    print(f"Web: https://{authority(cfg, 'web_tls')}  Native Noise: {authority(cfg, 'native')}")
+    print(f"Hermes HTTPS origin: https://{authority(cfg, 'integration_tls')}  Allowed peer: {cfg['peer']}")
+    print(f"Account: {cfg['username']}  Private password file: {root}/private/account")
+    print(f"Local public-pin file: {root}/public-pin  TLS trust file: {cfg['ca']}")
+
+
+def https(cfg, role, verb, path, headers=None, body=None):
+    con = http.client.HTTPSConnection(cfg["ingress"], cfg["ports"][role], timeout=3,
+                                      context=tls_client(cfg), source_address=(cfg["ingress"], 0))
+    try:
+        con.request(verb, path, body=body, headers=headers or {})
+        reply = con.getresponse()
+        return reply.status, reply.read(65536)
+    finally:
+        con.close()
+
+
+def probe(root, cfg):
+    rc, body = https(cfg, "web_tls", "GET", "/backends.json")
+    require(rc == 200 and json.loads(body)["official"] == {"version": 1, "backend": "official",
+            "pin": (root / "public-pin").read_text().strip()}, "Web trusted config did not match the offline public pin")
+    origin = "https://" + authority(cfg, "web_tls")
+    headers = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+               "Sec-WebSocket-Key": base64.b64encode(secrets.token_bytes(16)).decode("ascii"), "Origin": "https://untrusted.invalid"}
+    require(https(cfg, "web_tls", "GET", "/noise/official", headers)[0] != 101, "Web accepted an untrusted Origin")
+    headers["Origin"] = origin
+    require(https(cfg, "web_tls", "GET", "/noise/official", headers)[0] == 101, "Expected TLS-verified same-origin WSS upgrade")
+    path = "/integration/v1/connect"
+    headers = {"Content-Type": "application/json"}
+    require(https(cfg, "integration_tls", "POST", path, headers, "{}")[0] == 401, "Integration did not reject an unauthenticated connection")
+    require(https(cfg, "integration_tls", "POST", path, {**headers, "Host": "wrong.invalid"}, "{}")[0] == 403,
+            "Integration did not reject a wrong Host")
+    require(https(cfg, "integration_tls", "POST", "/adapter/connect", headers, "{}")[0] == 404,
+            "Unexpected adapter route on hosted integration")
+    with socket.create_connection((cfg["ingress"], cfg["ports"]["native"]), timeout=3):
+        pass
+    if cfg["ingress"] == LOOPBACK:
+        for role in ("web_tls", "integration_tls", "native"):
+            denied_source(cfg, role, "127.0.0.2")
+    print("Verified TLS trust and pin config, positive/negative WSS Origin, integration Host/auth/scope, and native TCP reachability.")
+    if cfg["ingress"] != LOOPBACK:
+        print("LAN source ACL still requires an allowed-device and denied-device check before entering credentials.")
+
+
+def denied_source(cfg, role, source):
+    with socket.create_connection((cfg["ingress"], cfg["ports"][role]), timeout=3, source_address=(source, 0)) as client:
+        try:
+            require(client.recv(1) == b"", "Unapproved source reached ingress")
+        except ConnectionResetError:
+            pass
+
+
+async def copy(reader, writer):
+    while data := await asyncio.wait_for(reader.read(32768), 90):
+        writer.write(data)
+        await asyncio.wait_for(writer.drain(), 90)
+
+
+async def relay(client, target, context):
+    loop = asyncio.get_running_loop()
+    client_writer = upstream_writer = None
+    try:
+        # Ownership of client passes to the transport. The ACL was checked before TLS negotiation.
+        reader = asyncio.StreamReader(limit=65536)
+        protocol = asyncio.StreamReaderProtocol(reader)
+        options = {"ssl_handshake_timeout": 5, "ssl_shutdown_timeout": 1} if context else {}
+        transport, _ = await loop.connect_accepted_socket(lambda: protocol, client, ssl=context, **options)
+        client_writer = asyncio.StreamWriter(transport, protocol, reader, loop)
+        upstream, upstream_writer = await asyncio.wait_for(asyncio.open_connection(LOOPBACK, target), 3)
+        async with asyncio.TaskGroup() as group:
+            to_backend = group.create_task(copy(reader, upstream_writer))
+            to_client = group.create_task(copy(upstream, client_writer))
+            _done, pending = await asyncio.wait((to_backend, to_client), return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+    except* (OSError, TimeoutError):
+        pass  # Normal disconnects and failed TLS handshakes carry no diagnostic payload.
+    finally:
+        for writer in (upstream_writer, client_writer):
+            if writer is not None:
+                writer.close()
+                with contextlib.suppress(OSError, TimeoutError):
+                    await asyncio.wait_for(writer.wait_closed(), 2)
+        if client_writer is None:
+            client.close()
+
+
+async def accept(server, sources, target, tls):
+    active = set()
+    loop = asyncio.get_running_loop()
+    async with asyncio.TaskGroup() as group:
+        while True:
+            client, address = await loop.sock_accept(server)
+            if address[0] not in sources or len(active) >= 24:
+                client.close()
+                continue
+            task = group.create_task(relay(client, target, tls))
+            active.add(task)
+            task.add_done_callback(active.discard)
+
+
+async def forward(cfg):
+    context = tls_server(cfg)
+    sources = {cfg["ingress"], cfg["peer"]}
+    with contextlib.ExitStack() as stack:
+        async with asyncio.TaskGroup() as group:
+            for frontend, backend, tls in (("web_tls", "web", context), ("integration_tls", "integration", context),
+                                           ("native", "native_backend", None)):
+                server = stack.enter_context(socket.socket())
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                server.bind((cfg["ingress"], cfg["ports"][frontend]))
+                server.listen(24)
+                server.setblocking(False)
+                group.create_task(accept(server, sources, cfg["ports"][backend], tls))
+
+
+def main():
+    os.umask(0o077)
+    require(sys.platform == "linux" and os.getuid() != 0, "Run as the non-root Linux handtest operator")
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    record = commands.add_parser("manifest", help="record hashes after independent integrated artifact tests")
+    record.add_argument("commit")
+    record.add_argument("bundle", type=Path)
+    record.add_argument("manifest", type=Path)
+    for action in ("init", "start", "status", "probe", "stop", "rotate-account", "reset", "_forward"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("workspace", type=Path)
+        if action in ("init", "start"):
+            cmd.add_argument("--approved-commit", required=True)
+        if action == "init":
+            for field in ("bundle", "manifest", "node"):
+                cmd.add_argument(f"--{field}", type=Path, required=True)
+            for field in ("tls-ca", "tls-cert", "tls-key"):
+                cmd.add_argument(f"--{field}", type=Path)
+            cmd.add_argument("--lan-bind")
+            cmd.add_argument("--lan-peer")
+        if action == "reset":
+            cmd.add_argument("--confirm", required=True)
+    args = parser.parse_args()
+    if args.action == "manifest":
+        return manifest(args)
+    root = args.workspace
+    if args.action == "init":
+        return init(args)
+    safe_workspace(root)
+    private_dir(root)
+    if args.action == "_forward":
+        return asyncio.run(forward(read_json(root / "workspace.json")))
+    with (root / ".operator.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cfg = read_json(root / "workspace.json")
+        if args.action == "start":
+            start(args, cfg)
+        elif args.action == "reset":
+            reset(root, cfg, args.confirm)
+        else:
+            {"stop": stop, "status": status, "probe": probe, "rotate-account": rotate_account}[args.action](root, cfg)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (HandtestError, OSError, ValueError, KeyError, subprocess.TimeoutExpired, http.client.HTTPException) as exc:
+        detail = (str(exc) if isinstance(exc, HandtestError) else
+                  exc.verify_message if isinstance(exc, ssl.SSLCertVerificationError) else type(exc).__name__)
+        sys.exit(f"host-handtest: {detail}")

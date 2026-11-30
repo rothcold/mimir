@@ -9,8 +9,8 @@ from zipfile import ZipFile
 
 wheel, plugins = map(Path, sys.argv[1:])
 package = {f'rothcold_agent/{name}' for name in (
-    '__init__.py', 'adapter.py', 'plugin.yaml', 'slash_catalog.py', 'thread_titles.py',
-    'workspace_management.py',
+    '__init__.py', 'adapter.py', 'integration.py', 'plugin.yaml', 'slash_catalog.py',
+    'thread_titles.py', 'workspace_management.py',
 )}
 metadata = wheel.name.removesuffix('-py3-none-any.whl') + '.dist-info'
 license_file = f'{metadata}/licenses/LICENSE'

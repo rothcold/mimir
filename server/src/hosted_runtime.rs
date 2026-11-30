@@ -1,0 +1,260 @@
+use crate::noise::{self, Config, Service, identity};
+use rothcold_agent::{
+    host_state::{HostedError, HostedState, open_database},
+    hosted_bridge,
+};
+use std::{
+    env,
+    ffi::OsString,
+    io::{self, BufRead, IsTerminal},
+    net::SocketAddr,
+    os::fd::{AsFd, AsRawFd, BorrowedFd},
+    path::{Path, PathBuf},
+};
+use tokio::net::TcpListener;
+
+const DATA_DIR: &str = "ROTHCOLD_HOST_DATA_DIR";
+const DATABASE_URL: &str = "ROTHCOLD_HOST_DATABASE_URL";
+const INTEGRATION_BIND: &str = "ROTHCOLD_HOST_INTEGRATION_BIND";
+const INTEGRATION_HOST: &str = "ROTHCOLD_HOST_INTEGRATION_HOST";
+const MAX_PASSWORD: usize = 512;
+
+pub(super) async fn run() -> io::Result<()> {
+    let args: Vec<OsString> = env::args_os().skip(1).take(3).collect();
+    match args.as_slice() {
+        [] => serve().await,
+        [command] if command == "noise-pin" => identity::print_pin(&data_dir()?),
+        [command, username] if command == "create-account" => {
+            let name = username
+                .to_str()
+                .ok_or_else(|| io::Error::other("Invalid username"))?
+                .to_owned();
+            administer(Some(name)).await
+        }
+        [command] if command == "reset-password" => administer(None).await,
+        _ => Err(io::Error::other(
+            "Usage: rothcold-agent [noise-pin | create-account USERNAME | reset-password]",
+        )),
+    }
+}
+
+fn data_dir() -> io::Result<PathBuf> {
+    let dir = env::var_os(DATA_DIR)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            io::Error::other(format!("Set {DATA_DIR} to a dedicated private directory"))
+        })?;
+    identity::check_dir(&dir)?;
+    reject_selfhost_dir(&dir)?;
+    Ok(dir)
+}
+
+fn reject_selfhost_dir(dir: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(dir.join("history.sqlite3")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Err(io::Error::other(
+            "Hosted mode requires a separate data directory",
+        )),
+    }
+}
+
+fn required(name: &str) -> io::Result<String> {
+    env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| io::Error::other(format!("Set {name}")))
+}
+
+fn integration_bind(value: &str) -> io::Result<SocketAddr> {
+    value
+        .parse::<SocketAddr>()
+        .ok()
+        .filter(|addr| addr.ip().is_loopback() && addr.port() != 8766)
+        .ok_or_else(|| io::Error::other("Hosted integration requires a dedicated loopback IP:port behind trusted HTTPS ingress"))
+}
+
+fn integration_authority(value: &str) -> io::Result<axum::http::uri::Authority> {
+    value
+        .parse()
+        .ok()
+        .filter(|_| noise::exact_authority(value))
+        .ok_or_else(|| io::Error::other("Hosted integration requires an exact Host authority"))
+}
+
+async fn serve() -> io::Result<()> {
+    let config = Config::load_hosted()?;
+    let integration_bind = integration_bind(&required(INTEGRATION_BIND)?)?;
+    let integration_host = integration_authority(&required(INTEGRATION_HOST)?)?;
+    let dsn = required(DATABASE_URL)?;
+    let dir = data_dir()?;
+    let _workspace = identity::workspace_lock(&dir)?;
+    let identity = identity::load_required(&dir)?;
+    let native = TcpListener::bind(config.native).await?;
+    let integration = TcpListener::bind(integration_bind).await?;
+    let ws = if let Some(config) = config.browser {
+        Some((TcpListener::bind(config.addr).await?, config))
+    } else {
+        None
+    };
+    let state = HostedState::open(dsn, dir).await.map_err(service_error)?;
+    state
+        .run(|host| noise::recover_hosted_paths(host.attachment_dir()))
+        .await
+        .map_err(service_error)?;
+    let router = hosted_bridge::router(state.clone(), integration_host);
+    let service = Service::new_hosted(state, identity);
+    println!(
+        "Rothcold Agent hosted native Noise listening on {}",
+        native.local_addr()?
+    );
+    println!(
+        "Rothcold Agent hosted integration listening on {}",
+        integration.local_addr()?
+    );
+    if let Some((listener, _)) = &ws {
+        println!(
+            "Rothcold Agent hosted browser Noise listening on {}",
+            listener.local_addr()?
+        );
+    }
+    let integration = async { axum::serve(integration, router).await };
+    let browser = async {
+        if let Some((listener, config)) = ws {
+            service.clone().browser(listener, config).await
+        } else {
+            std::future::pending().await
+        }
+    };
+    tokio::try_join!(integration, browser, service.clone().native(native))?;
+    Ok(())
+}
+
+fn service_error(error: HostedError) -> io::Error {
+    io::Error::other(error)
+}
+
+async fn administer(username: Option<String>) -> io::Result<()> {
+    let dsn = required(DATABASE_URL)?;
+    tokio::task::spawn_blocking(move || {
+        let input = io::stdin();
+        let echo = input
+            .is_terminal()
+            .then(|| TerminalEcho::suppress(input.as_fd()))
+            .transpose()?;
+        if echo.is_some() {
+            eprint!("Password: ");
+            io::Write::flush(&mut io::stderr())?;
+        }
+        let password = read_password(input.lock());
+        if let Some(echo) = echo {
+            drop(echo);
+            eprintln!();
+        }
+        let password = password?;
+        let mut store = open_database(&dsn).map_err(service_error)?;
+        match username {
+            Some(username) => store.create_account(&username, &password),
+            None => store.reset_password(&password),
+        }
+        .map_err(service_error)
+    })
+    .await
+    .map_err(|_| io::Error::other("Account administration unavailable"))?
+}
+
+fn read_password(input: impl BufRead) -> io::Result<String> {
+    let mut password = String::new();
+    input
+        .take((MAX_PASSWORD + 2) as u64)
+        .read_line(&mut password)
+        .map_err(|_| io::Error::other("Unable to read a UTF-8 password from stdin"))?;
+    if password.ends_with('\n') {
+        password.pop();
+        if password.ends_with('\r') {
+            password.pop();
+        }
+    }
+    if password.is_empty() || password.len() > MAX_PASSWORD {
+        return Err(io::Error::other(
+            "Read a password of at most 512 bytes from stdin",
+        ));
+    }
+    Ok(password)
+}
+
+struct TerminalEcho<'a> {
+    fd: BorrowedFd<'a>,
+    original: libc::termios,
+}
+
+impl<'a> TerminalEcho<'a> {
+    fn suppress(fd: BorrowedFd<'a>) -> io::Result<Self> {
+        let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // `tcgetattr` initializes the value on success and does not retain the pointer.
+        if unsafe { libc::tcgetattr(fd.as_raw_fd(), original.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let original = unsafe { original.assume_init() };
+        let mut hidden = original;
+        hidden.c_lflag &= !(libc::ECHO | libc::ECHONL);
+        if unsafe { libc::tcsetattr(fd.as_raw_fd(), libc::TCSAFLUSH, &hidden) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { fd, original })
+    }
+}
+
+impl Drop for TerminalEcho<'_> {
+    fn drop(&mut self) {
+        unsafe { libc::tcsetattr(self.fd.as_raw_fd(), libc::TCSANOW, &self.original) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integration_bind_is_dedicated_loopback_not_the_adapter_port() {
+        assert!(integration_bind("127.0.0.1:0").is_ok());
+        assert!(integration_bind("[::1]:18766").is_ok());
+        for invalid in [
+            "127.0.0.1:8766",
+            "0.0.0.0:18766",
+            "192.0.2.10:18766",
+            "localhost:18766",
+        ] {
+            assert!(integration_bind(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn integration_host_is_an_exact_authority() {
+        assert!(integration_authority("gateway.fixture.example:8443").is_ok());
+        for invalid in [
+            "https://gateway.fixture.example",
+            "user@gateway.fixture.example",
+            "gateway.fixture.example?query",
+            "gateway.fixture.example/",
+        ] {
+            assert!(integration_authority(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn local_password_preserves_spaces_and_limits_input() -> io::Result<()> {
+        assert_eq!(
+            read_password(&b" synthetic secret \r\n"[..])?,
+            " synthetic secret "
+        );
+        assert!(read_password(&b"\n"[..]).is_err());
+        assert!(read_password(&b"\xff\n"[..]).is_err());
+        let mut longest = vec![b'a'; MAX_PASSWORD];
+        longest.extend(b"\r\n");
+        assert_eq!(read_password(longest.as_slice())?.len(), MAX_PASSWORD);
+        assert!(read_password([b'a'; MAX_PASSWORD + 1].as_slice()).is_err());
+        Ok(())
+    }
+}

@@ -1,0 +1,38 @@
+# Official Host: outbound Hermes integration v1
+
+The `rothcold_agent` Gateway plugin runs in one of two modes. Unset `ROTHCOLD_AGENT_MODE`, or set it to `selfhost`, to keep the literal `http://127.0.0.1:8766/adapter/*` listener, exact Origin/Host, and `ROTHCOLD_AGENT_ADAPTER_TOKEN`. To select the official Host explicitly, use these settings in the intended Hermes Gateway's scoped configuration:
+
+| Setting | Hosted value |
+| --- | --- |
+| `ROTHCOLD_AGENT_MODE` | `hosted` |
+| `ROTHCOLD_AGENT_INTEGRATION_ENDPOINT` | The HTTPS origin (scheme, hostname and optional port; e.g. `https://hermes.example.com:8443`). No path other than `/`, username, password, query or fragment. |
+| `ROTHCOLD_AGENT_INTEGRATION_TOKEN` | The one-time-displayed integration bearer issued by the Host workspace owner. Protect it in the intended Hermes secret scope; never put it in a URL, logs, model input or a command argument. |
+| `ROTHCOLD_AGENT_ALLOWED_USERS` | `owner` |
+
+Enable `rothcold_agent` as usual. Do not supply a Host account password, owner token or a client device credential to Hermes. The official connector uses ordinary HTTPS hostname and CA validation (the process trust store), no redirects, and no proxy environment discovery. Host may listen on a different host or network; there is no source IP or subnet proof. No inbound port is needed on Hermes. Configuring hosted settings without hosted mode fails closed, as do invalid or missing hosted settings. No failure switches to `/adapter`.
+
+## Wire
+
+All routes below are under `/integration/v1/`, never `/adapter/`. Every request uses `Authorization: Bearer <integration token>`, and the consumer sends no `Origin`. JSON requests and responses use `application/json` unless noted. A non-2xx response does not confirm a mutation. The server binds the bearer to its active grant generation, verifies the connection on every post-handshake request and also verifies the exact claim on claim-scoped calls, including files. An otherwise valid old grant must fail after revoke or reissue. Never infer authorization from headers alone; check the stored grant, connection and claim against them at the operation boundary.
+
+| Method and route | Request and result |
+| --- | --- |
+| `POST connect` | `{}` → `{"connection":"opaque-handle"}`. Starts the consumer, does not requeue or reassign any unconfirmed claim. All subsequent requests send that opaque value in `X-Rothcold-Connection`. |
+| `POST connect` (standalone push) | `{"push_only":true}` → same result shape. Issues a bounded, short-lived handle for `push` only, without changing the main consumer or claim ownership. The full bearer still grants normal consumer connect; the extra handle scopes a connection, not the bearer itself. |
+| `POST claim` | `{backend:"hermes", approvals?:[{id,chat,choices}]}` → `null`, `{id,chat,text,title,attachments,workspace_capability?}`, `{approval,choice,chat}`, or `{sync_profile:true,sync_id}`. `id` of a turn is its stable claim UUID. File descriptors reuse legacy `{id,filename,mime,kind,size}`. Choices are drawn from `once`,`session`,`deny` and still tied to one live card. |
+| `POST admission` | `{id,accepted}` → JSON acknowledgment. `id` is the claimed turn. |
+| `POST update` | `{chat,turn,id,kind,text}` → JSON acknowledgment. Explicit claim `turn` required. `id` identifies the update/card, not the turn. |
+| `POST final` | `{chat,id,text}` → JSON acknowledgment. `id` is the claimed turn. Correlated late finals use the original captured connection and original claim; only still-authorized claims can settle. |
+| `POST push` | `{chat,id,text}` → JSON acknowledgment. Explicit unsolicited delivery; `id` is the push UUID and identical ID/input is idempotent. Accepts a consumer or valid push-only connection. |
+| `POST workspace` | `{chat,turn,capability,action}` → legacy workspace JSON result. The transient accepted-turn capability is still required. A push-only connection never authorizes workspace, delivery, profile or file reads. |
+| `POST title-claim`, `POST title-result` | `{}` → `null` or `{claim,text}`; `{claim,title}` → JSON acknowledgment (`title` may be `null`). Use the same consumer connection for both calls; no replay of a title attempt. |
+| `POST profile` | `{backend:"hermes",kind:"hermes",name,avatar,sync_id?}` → JSON acknowledgment (`avatar` is a file ID or `null`). |
+| `POST avatar` | Raw bounded bytes with `Content-Type` and URL-quoted `X-Rothcold-Filename` → JSON attachment descriptor containing `id`. |
+| `POST slash-catalog` | `{catalog}` → JSON acknowledgment; reuses the bounded legacy catalog shape, and publication is independent of delivery. |
+| `GET attachments/{id}` | For each claimed `attachments` entry, requires `X-Rothcold-Turn: <turn UUID>` in addition to bearer and original consumer connection. Response is raw bytes (max 25 MiB). The ID must belong to that exact claim; a bearer alone does not grant arbitrary file reads. |
+
+A consumer receiving `{"connection":"c1"}` sends `X-Rothcold-Connection: c1` with its claim poll. If the poll reserves turn `t1`, the attachment GET uses both `X-Rothcold-Connection: c1` and `X-Rothcold-Turn: t1`; admission, progress and final refer to `t1`, again using `c1`. After a connection failure the adapter clears approval cards and reconnects to poll for new work. It does not resend an unconfirmed claim, admission, title result, workspace action, push, or final. On a reconnect in the same active grant a correlated late final may settle the original turn via `c1`, not the new connection's handle. After the grant is revoked that final is no longer authorized. If an `unknown` turn is blocking later messages, the owner can wait for a still-authorized final or explicitly choose **Stop waiting and continue in this thread** for that turn. This is not a retry, cancellation, or approval. Check workspace state before manually repeating an unconfirmed mutation.
+
+## Test seam
+
+On Linux run `script/test-host-hermes` with the pinned Hermes source and venv (`HERMES_SOURCE`), uv 0.13.9, Bubblewrap and OpenSSL. The script stages the allowlisted wheel and creates a disposable profile, model, CA and synthetic HTTPS endpoint in its own loopback-only network namespace. The Gateway exercise checks untrusted CA and wrong-host rejection, redirects, offline FIFO, media, title generation, profile, catalog, workspace tool and progress, standalone push, a same-grant reconnect with a lost final receipt, and revocation. Use `script/test-gateway` separately for the unchanged selfhost listener. Neither fixture checks PostgreSQL persistence or deployed ingress; verify the PostgreSQL-backed service and client path separately after integrating the server lane.

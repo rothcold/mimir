@@ -2,15 +2,24 @@ name: rothcold_agent
 label: Rothcold Agent
 kind: platform
 version: 0.1.0
-description: Single-owner chat adapter on IPv4 loopback.
+description: Single-owner chat adapter on IPv4 loopback or outbound HTTPS.
 requires_env:
-  - name: ROTHCOLD_AGENT_ADAPTER_TOKEN
-    description: Platform adapter credential (at least 32 ASCII characters)
-    password: true
   - name: ROTHCOLD_AGENT_ALLOWED_USERS
     description: Set to owner for this private adapter
     password: false
 optional_env:
+  - name: ROTHCOLD_AGENT_MODE
+    description: selfhost (default) or hosted
+    password: false
+  - name: ROTHCOLD_AGENT_ADAPTER_TOKEN
+    description: Required in selfhost mode (at least 32 ASCII characters)
+    password: true
+  - name: ROTHCOLD_AGENT_INTEGRATION_ENDPOINT
+    description: Required HTTPS origin for hosted mode
+    password: false
+  - name: ROTHCOLD_AGENT_INTEGRATION_TOKEN
+    description: Required integration bearer in hosted mode
+    password: true
   - name: ROTHCOLD_AGENT_HOME_CHANNEL
     description: Default thread UUID for cron and cross-platform delivery
     password: false

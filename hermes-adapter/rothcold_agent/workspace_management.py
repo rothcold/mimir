@@ -4,7 +4,10 @@ import asyncio
 import json
 import weakref
 
-from aiohttp import ClientError, ClientResponseError
+from aiohttp import (
+    ClientError,
+    ClientResponseError,
+)
 from gateway.session_context import (
     _SESSION_TURN_EVENT,
     _bound_session_value,
@@ -44,9 +47,10 @@ UNCERTAIN = {'error': 'Workspace request not confirmed. Check list before retryi
 
 
 class WorkspaceTurn:
-    def __init__(self, adapter, event, capability):
+    def __init__(self, adapter, event, capability, post=None):
         self.adapter = adapter
         self.client = adapter.client
+        self.post = adapter.post if post is None else post
         self.chat = event.source.chat_id
         self.turn = event.message_id
         self.capability = capability
@@ -62,7 +66,7 @@ class WorkspaceTurn:
                 or event.source.chat_id != self.chat or event.message_id != self.turn):
             return DENIED
         try:
-            return await self.adapter.post('workspace', {
+            return await self.post('workspace', {
                 'chat': self.chat, 'turn': self.turn, 'capability': self.capability, 'action': args,
             })
         except ClientResponseError as exc:

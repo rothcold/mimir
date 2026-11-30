@@ -1,6 +1,6 @@
 # Thread 历史：先显示最新消息，再向上加载
 
-状态：第二阶段设计，尚未开发。第一阶段只为 Rust 服务端的 WebSocket 连接开启 `TCP_NODELAY`。当前客户端仍使用 [Noise v1 契约](noise-client-contract.md) 从旧到新分页，并逐轮读取更新。本文不是已上线的接口说明。
+状态：第二阶段共享协议已固定（见下方），服务端和客户端验收另计。第一阶段只为 Rust 服务端的 WebSocket 连接开启 `TCP_NODELAY`。未声明新能力的实例仍使用 [Noise v1 契约](noise-client-contract.md) 从旧到新分页，并逐轮读取更新。
 
 ## 打开、滚动和发送
 
@@ -16,6 +16,21 @@
 4. 一次最新页请求给出渲染所需的 turn 投影，包含状态、已提交的 final 和附件描述，不内联附件字节。不要对没有更新的 turn 逐项发 `TurnUpdates` 才肯显示首屏。需要时再补取更新；当前待审批和 `unknown` 恢复操作必须从受权的最新状态获得，不能由缓存推断。
 5. 向前翻页的 `older` 不兼作刷新游标。前台刷新只合并新增或变更的 turn；服务端须能报告旧 turn 的状态变化，包括迟到的 final，而不只是新插入的 UUID。变更位置不可继续时，明确要求重新获取最新页并使旧缓存失效。新动作优先于尚未发出的预取；已经发出的请求仍遵守 Noise 的串行与撤权规则。
 
+## 共享 Wire（Noise v1 加法扩展）
+
+验证 Noise responder 后从 `status` 的可选 `capabilities` 列表读取 `history_window_v1`；只有两种新读取都可用才声明。省略或空列表表示没有新能力，不能靠试发请求探测。旧 `history`、`History.after` 和 `TurnUpdates` 不改名、不改行为。
+
+| 控制请求的 JSON | 成功结果的 JSON |
+|---|---|
+| `{"type":"latest_history","chat":"…"}`，更早一页附 `"older":"…"`；`older:null` 等同于省略 | `{"type":"latest_history","page":{"items":[…],"older":null,"since":"…"}}`；有上一页时 `older` 为字符串 |
+| `{"type":"history_changes","chat":"…","since":"…"}` | `{"type":"history_changes","items":[…],"since":"…","more":false}`，或 `{"type":"history_reset"}` |
+
+两种 `items` 都使用扁平的 `WindowTurn`：旧 `Turn` 的 `id,text,state,answer,attachments` 加上 `order_seq`（固定的插入位置，正的规范十进制字符串，例如 `"9007199254740993"`，不是 JS `number`）和必填布尔 `has_updates`。仅新接口带这两个字段。客户端按原 UUID 合并，按 `order_seq` 排列；迟到的 final 不改变其位置。`has_updates` 只提示是否有进度/审批记录，不证明当前存在可执行审批。两个读取都必须重新检查设备授权（包括走缓存增量前）。
+
+每个结果最多 20 项且完整编码后不超过 512 KiB，两个限制同时适用。`older` 与 `since` 是不同查询、限定当前工作区及 Thread 的服务端不透明值；不能比较、生成或跨作用域复用。初次最新页的 `since` 是该快照的变更水位，**不要**用向上翻页的 `since` 覆盖它。增量响应更新 `since`；若 `more:true` 用返回的新水位继续，不因字节边界跳过项。`history_reset` 表示有效增量水位已经无法延续，丢弃该 Thread 的已缓存页和水位，重新取最新页；无效或越界的游标不授予读取能力。空 Thread 仍返回可用于后续刷新的一枚水位。
+
+[共享 Rust 类型](../server/noise-protocol/src/v1.rs)与 [JSON 向量](../server/noise-protocol/vectors/host-v1.json)供 Web 与 Mac/Swift 交接。这些是 Noise 控制载荷或结果重组后的 JSON，不是 HTTP、原始密文或真实设备凭据。向量覆盖首屏与更早页、空页、迟到的 final、增量分页及重置、超 JS 安全整数顺序，以及不变的 v1 历史形状。
+
 ## Web 与 iOS：先做会话内缓存
 
 - 首版只缓存内存中的有限页，不落盘保存正文、附件字节、审批权限或令牌。缓存键包含所选端点、已验证的 responder pin、设备授权范围和稳定 Thread ID；Web 还要区分 backend 映射。每端设置总页数和字节预算，淘汰最久未使用的页。
@@ -29,4 +44,4 @@
 2. Web 验收。 记录打开到最新消息可见、按 Enter 到自己的消息可见、首屏业务请求数，以及缓存命中后的刷新数；区分首次握手和复用连接。48/128 轮的首屏不能随总轮数逐轮发请求；在无更新、无附件的样例中，历史正文应由一次最新页读取提供。用 Chromium 验证滚动锚点、跨设备更新、请求竞态、未读、工作区隔离和撤权。使用同一环境与第一阶段对照；不把本机毫秒数写成跨设备承诺。
 3. 交给 Mac 端。 服务端与 Web 通过后，在本文补上协议提交、能力标识、样例请求/回应及共用测试向量；登记实测结果后再通知 iOS 开发。iOS 从锁定的共享 Rust 类型更新 UniFFI/Swift 绑定，不照抄 Web 代码或另猜接口。按 [iPhone 手册](noise-ios.md) 在 Mac 上跑 `script/test-ios`、`script/ios-build` 和 Web/iPhone 联测；在真机补验快速切 Thread、向上翻页、后台恢复、撤权和滚动位置。
 
-交接状态：服务端待开发；Web 待开发；iOS 等待前两项验收。本次不修改 Swift、绑定或 iOS 构建设置。
+交接状态：共享类型和向量已提交；以服务端声明能力、实际语义测试和 Web 验收为下一道门。iOS 等待上述验收后才进入 Mac 构建与真机验证；本次不修改 Swift、绑定或 iOS 构建设置。

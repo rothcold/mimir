@@ -1,4 +1,6 @@
 //! Black-box smoke against the normal executable and disposable synthetic workspaces.
+#[cfg(target_os = "linux")]
+mod hosted_runtime;
 mod noise_fixture_client;
 
 use futures_util::{SinkExt, StreamExt};
@@ -484,8 +486,23 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
     let mut client = Client::connect(native, server_pin).unwrap();
     assert!(matches!(
         result(&mut client, Request::Status),
-        Outcome::Status { version: 1, .. }
+        Outcome::Status { version: 1, capabilities, .. } if capabilities.is_empty()
     ));
+    denied(
+        &mut client,
+        Request::LoginNativePassword {
+            pin: server_pin,
+            username: "fixture-owner".into(),
+            password: "vector-placeholder".into(),
+            name: "Wrong mode".into(),
+        },
+        ErrorCode::Unauthorized,
+    );
+    denied(
+        &mut client,
+        Request::IssueIntegration,
+        ErrorCode::Unauthorized,
+    );
     denied(
         &mut client,
         Request::Categories {
@@ -503,6 +520,21 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
         ErrorCode::Unauthorized,
     );
     let (credential, device) = login(&mut client, OWNER);
+    for unsupported in [
+        Request::IntegrationStatus,
+        Request::IssueIntegration,
+        Request::RevokeIntegration,
+        Request::LatestHistory {
+            chat: Uuid::new_v4().to_string(),
+            older: None,
+        },
+        Request::HistoryChanges {
+            chat: Uuid::new_v4().to_string(),
+            since: "opaque-fixture".to_string().into(),
+        },
+    ] {
+        denied(&mut client, unsupported, ErrorCode::Invalid);
+    }
     let forbidden_pin = Request::ResumeNative {
         pin: [0x89; 32],
         credential,
