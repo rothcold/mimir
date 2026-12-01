@@ -4,19 +4,23 @@ import { createServer, request } from "node:http";
 import { request as tlsRequest } from "node:https";
 import { deployment } from "./deployment.mjs";
 
-const config = JSON.parse(
-	await readFile(
-		process.env.ROTHCOLD_WEB_CONFIG ??
-			new URL("./default-web-config.json", import.meta.url),
-		"utf8",
-	),
+const configText = await readFile(
+	process.env.ROTHCOLD_WEB_CONFIG ??
+		new URL("./default-web-config.json", import.meta.url),
+	"utf8",
 );
+let config;
+try {
+	config = JSON.parse(configText);
+} catch {
+	throw new Error("Invalid Web configuration JSON");
+}
 const port = Number(process.env.ROTHCOLD_WEB_PORT ?? 8765);
 const publicOrigin =
 	process.env.ROTHCOLD_WEB_ORIGIN ?? `https://127.0.0.1:${port}`;
-const origin = new URL(publicOrigin);
+const origin = URL.parse(publicOrigin);
 if (
-	origin.protocol !== "https:" ||
+	origin?.protocol !== "https:" ||
 	origin.origin !== publicOrigin ||
 	!Number.isInteger(port) ||
 	port < 1 ||

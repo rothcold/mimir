@@ -2,21 +2,29 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-const { packages } = JSON.parse(
-	execFileSync(
-		"cargo",
-		[
-			"metadata",
-			"--locked",
-			"--format-version=1",
-			"--filter-platform",
-			"wasm32-unknown-unknown",
-			"--manifest-path",
-			"noise-codec/Cargo.toml",
-		],
-		{ maxBuffer: 8 * 1024 * 1024 },
-	),
+const metadata = execFileSync(
+	"cargo",
+	[
+		"metadata",
+		"--locked",
+		"--format-version=1",
+		"--filter-platform",
+		"wasm32-unknown-unknown",
+		"--manifest-path",
+		"noise-codec/Cargo.toml",
+	],
+	{ maxBuffer: 8 * 1024 * 1024, encoding: "utf8" },
 );
+let packages;
+try {
+	packages = JSON.parse(metadata)?.packages;
+} catch {
+	throw new Error("Invalid JSON in Cargo metadata for the browser Noise codec");
+}
+if (!Array.isArray(packages))
+	throw new Error(
+		"Missing package list in Cargo metadata for the browser Noise codec",
+	);
 const notices = ["\n## Browser Noise codec (transpiled Rust dependencies)\n"];
 for (const pkg of packages
 	.filter(({ source }) => source)

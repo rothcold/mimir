@@ -51,9 +51,9 @@ export function deployment(config, port) {
 				backend.host !== undefined
 			)
 				throw new Error("Only the official backend may use a remote upstream");
-			const url = new URL(backend.upstream);
+			const url = URL.parse(backend.upstream);
 			if (
-				url.protocol !== "https:" ||
+				url?.protocol !== "https:" ||
 				backend.upstream !== `${url.origin}/noise`
 			)
 				throw new Error("Expected an exact HTTPS Noise upstream URL");

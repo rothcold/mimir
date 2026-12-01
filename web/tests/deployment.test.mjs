@@ -41,6 +41,7 @@ test("official deployment publishes a versioned pin and opaque address scope, no
 
 test("deployment rejects insecure, ambiguous and non-official upstreams", () => {
 	for (const url of [
+		"not-an-upstream-url",
 		"http://host.test/noise",
 		"https://u:p@host.test/noise",
 		"https://host.test/noise?pin=foo",
