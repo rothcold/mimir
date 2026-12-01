@@ -13,9 +13,9 @@
 		"start": "node server.mjs",
 		"build": "node script/check-esbuild.mjs && node script/build-noise.mjs && vite build && node script/noise-notices.mjs",
 		"typecheck": "tsc --noEmit",
-		"lint": "biome lint *.ts *.tsx *.mjs app.css index.html package.json tsconfig.json public/theme.js script",
-		"format:check": "biome format *.ts *.tsx *.mjs app.css index.html package.json tsconfig.json public/theme.js script",
-		"test": "node --test ./*.test.mjs",
+		"lint": "biome lint src tests *.mjs index.html package.json tsconfig.json public/theme.js script",
+		"format:check": "biome format src tests *.mjs index.html package.json tsconfig.json public/theme.js script",
+		"test": "node --test \"src/**/*.test.mjs\" \"tests/**/*.test.mjs\"",
 		"test:noise-codec": "node script/build-noise.mjs && node --test script/noise-vector.test.mjs"
 	},
 	"dependencies": {

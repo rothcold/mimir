@@ -1,0 +1,217 @@
+import { type ReactNode, useCallback, useRef, useState } from "react";
+import {
+	type ComposerDraftProps,
+	type ComposerEditorHandle,
+	NewThreadComposer,
+} from "../features/composer/index.ts";
+import {
+	type BrowserAlerts,
+	type InboxState,
+	unreadCounts,
+	useBackgroundAlerts,
+	useBrowserAlerts,
+	useWorkspaceInbox,
+} from "../features/inbox/index.ts";
+import { useWorkspaceProfile } from "../features/profile/index.ts";
+import {
+	ArchivePane,
+	activeDirectory,
+	CategoryMenu,
+	CreateCategoryForm,
+	type Directory,
+	useCategoryHistory,
+	useFirstMessageFocus,
+	useThreadFocus,
+	useWorkspaceDirectory,
+	WorkspaceCommandBar,
+	WorkspaceNav,
+	type WorkspaceRoute,
+	workspaceRoute,
+} from "../features/workspace/index.ts";
+import { useSubmit } from "../hooks/use-submit.ts";
+import type { WorkspaceClient } from "../lib/workspace/client.ts";
+import type { Report } from "../utils/report.ts";
+import { CategoryPage } from "./category-page.tsx";
+import { InboxPage } from "./inbox-page.tsx";
+import { SettingsPage } from "./settings-page.tsx";
+import { ThreadPage } from "./thread-page.tsx";
+
+type WorkspaceProps = ComposerDraftProps & {
+	mediaClient: WorkspaceClient;
+	expire: Report;
+	changeServer?: () => void;
+};
+
+function WorkspacePane({
+	config,
+	route,
+	directory,
+	inbox,
+	alerts,
+	obscured,
+	profile,
+	expireWorkspace,
+	category,
+}: {
+	config: WorkspaceProps;
+	route: WorkspaceRoute;
+	directory: Directory;
+	inbox: InboxState;
+	alerts: BrowserAlerts;
+	obscured: boolean;
+	profile: ReturnType<typeof useWorkspaceProfile>;
+	expireWorkspace: Report;
+	category: ReactNode;
+}) {
+	const { server, report, mediaClient, changeServer } = config;
+	if (route.settings)
+		return (
+			<SettingsPage
+				server={server}
+				report={report}
+				logout={expireWorkspace}
+				changeServer={changeServer}
+				profile={profile}
+				mediaClient={mediaClient}
+			/>
+		);
+	if (route.inbox)
+		return (
+			<InboxPage directory={directory} events={inbox.events} alerts={alerts} />
+		);
+	if (route.archive) return <ArchivePane {...directory} />;
+	if (route.chat && route.channel)
+		return (
+			<ThreadPage
+				key={route.chat.id}
+				chat={route.chat}
+				channel={route.channel}
+				directory={directory}
+				inbox={inbox}
+				alerts={alerts}
+				obscured={obscured}
+				profile={profile.profile}
+				config={config}
+			/>
+		);
+	if (route.channel) return category;
+	return (
+		<section className="pane">
+			<div className="pane-head">
+				<h1>
+					{directory.channels.length ? "Not found" : "Opening workspace…"}
+				</h1>
+			</div>
+		</section>
+	);
+}
+
+export function WorkspacePage(config: WorkspaceProps) {
+	const { server, report, expire } = config;
+	const workspace = useRef<HTMLDivElement>(null);
+	const expireWorkspace = useCallback(
+		(message: string) => {
+			if (workspace.current?.isConnected) expire(message);
+		},
+		[expire],
+	);
+	const [drawerOpen, setDrawerOpen] = useState(false);
+	const [searchOpen, setSearchOpen] = useState(false);
+	const obscured = drawerOpen || searchOpen;
+	const firstMessage = useRef<ComposerEditorHandle>(null);
+	const alerts = useBrowserAlerts(report);
+	const directory = useWorkspaceDirectory(server, report);
+	const active = activeDirectory(directory);
+	const history = useCategoryHistory(workspace, report);
+	const route = workspaceRoute(directory, history.selected);
+	const focus = useThreadFocus(
+		workspace,
+		history,
+		route.threadId,
+		route.channel?.id,
+	);
+	useFirstMessageFocus(workspace, history);
+	const inbox = useWorkspaceInbox(server, report, alerts);
+	const profile = useWorkspaceProfile(
+		server,
+		report,
+		route.settings ? "settings" : route.chat ? "thread" : "other",
+	);
+	useBackgroundAlerts(inbox.events, history.selected, obscured, alerts.notify);
+	const { unread, total } = unreadCounts(inbox.events);
+	const submission = useSubmit(report);
+	const category = route.channel && (
+		<CategoryPage
+			key={route.channel.id}
+			channel={route.channel}
+			directory={directory}
+			unread={unread}
+			history={history}
+			focus={focus}
+			menu={
+				<CategoryMenu
+					channel={route.channel}
+					directory={directory}
+					server={server}
+					report={report}
+				/>
+			}
+			compose={
+				<NewThreadComposer
+					{...config}
+					channel={route.channel}
+					submission={submission}
+					navigation={{
+						workspace,
+						navigationRevision: history.navigationRevision,
+						firstMessage,
+					}}
+					recordThread={directory.recordThread}
+				/>
+			}
+		/>
+	);
+	return (
+		<div
+			id="workspace"
+			ref={workspace}
+			data-global-view={route.settings || route.inbox || route.archive}
+		>
+			<WorkspaceCommandBar
+				route={route}
+				directory={directory}
+				setSearchOpen={setSearchOpen}
+				rememberThreadOpener={focus.rememberThreadOpener}
+			/>
+			<WorkspaceNav
+				channels={active.channels}
+				chats={active.chats}
+				unread={unread}
+				total={total}
+				selected={history.selected}
+				category={route.channel?.id}
+				setDrawerOpen={setDrawerOpen}
+				onDesktopCategoryOpen={focus.onDesktopCategoryOpen}
+				onThreadOpen={focus.rememberThreadOpener}
+				startThread={history.startThread}
+			>
+				<CreateCategoryForm
+					server={server}
+					recordCategory={directory.recordCategory}
+					submission={submission}
+				/>
+			</WorkspaceNav>
+			<WorkspacePane
+				config={config}
+				route={route}
+				directory={directory}
+				inbox={inbox}
+				alerts={alerts}
+				obscured={obscured}
+				profile={profile}
+				expireWorkspace={expireWorkspace}
+				category={category}
+			/>
+		</div>
+	);
+}

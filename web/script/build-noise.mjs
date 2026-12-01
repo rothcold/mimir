@@ -5,7 +5,11 @@ import { fileURLToPath } from "node:url";
 const web = fileURLToPath(new URL("../", import.meta.url));
 const out = fileURLToPath(new URL("../../.tools/web-codec/", import.meta.url));
 mkdirSync(out, { recursive: true });
-copyFileSync(`${web}noise-entropy.mjs`, `${out}noise-entropy.mjs`);
+// The generated codec and entropy module import each other as siblings.
+copyFileSync(
+	`${web}src/lib/noise/noise-entropy.mjs`,
+	`${out}noise-entropy.mjs`,
+);
 execFileSync(
 	"cargo",
 	[
