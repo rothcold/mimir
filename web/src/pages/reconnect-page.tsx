@@ -1,4 +1,4 @@
-import type { FormEventHandler } from "react";
+import type { SubmitEventHandler } from "react";
 import type { Backend } from "../lib/workspace/backend.ts";
 export function ReconnectPage({
 	backend,
@@ -8,7 +8,7 @@ export function ReconnectPage({
 }: {
 	backend: Backend;
 	busy: boolean;
-	submit: FormEventHandler<HTMLFormElement>;
+	submit: SubmitEventHandler<HTMLFormElement>;
 	changeServer?: () => void;
 }) {
 	return (

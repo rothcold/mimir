@@ -55,6 +55,66 @@ async function editorPaste(editor, text) {
   }, text);
 }
 
+async function exerciseChromiumComposition(editor, cdp, menu) {
+  await editor.focus();
+  const events = await editor.evaluateHandle(el => {
+    const events = [];
+    for (const type of ['compositionstart', 'keydown', 'compositionend']) {
+      el.addEventListener(type, event => {
+        events.push([type, event.isTrusted, type === 'keydown' ? event.isComposing : event.data]);
+      }, {once:true});
+    }
+    return events;
+  });
+  try {
+    await cdp.send('Input.imeSetComposition', {text:'/',selectionStart:1,selectionEnd:1});
+    await editor.press('Enter');
+    assert.equal(await menu.count(), 0, 'IME Enter must not select or submit');
+    assert.equal(await editorText(editor), '/', 'IME Enter must not insert a paragraph');
+    await cdp.send('Input.imeSetComposition', {text:'中文',selectionStart:2,selectionEnd:2});
+    await cdp.send('Input.insertText', {text:'中文'});
+    const observed = await events.jsonValue();
+    assert.deepEqual(observed.slice(0, 2), [['compositionstart',true,''],['keydown',true,true]]);
+    // CDP commits the text in Chromium; Chromium need not mark the end event trusted.
+    assert.equal(observed[2]?.[0], 'compositionend');
+    assert.equal(observed[2]?.[2], '中文');
+  } finally {
+    await events.dispose();
+  }
+  assert.equal(await editorText(editor), '中文');
+  assert.equal(await menu.count(), 0);
+}
+
+async function pressAfterCompositionEnd(editor, boundary) {
+  // Exercise event ordering in Chromium; this is not a native Safari IME.
+  await editor.evaluate((el, boundary) => {
+    el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+    el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
+    const enter = () => new KeyboardEvent('keydown', {key:'Enter', ctrlKey:boundary === 'Control', bubbles:true, cancelable:true});
+    if (boundary === 'confirm') {
+      let submitted = false;
+      const onSubmit = () => { submitted = true; };
+      const form = el.closest('form');
+      form.addEventListener('submit', onSubmit);
+      try {
+        const before = el.innerHTML;
+        if (el.dispatchEvent(enter())) throw new Error('Confirming Enter was not prevented');
+        if (submitted || el.innerHTML !== before) throw new Error('Confirming Enter submitted or changed the draft');
+      } finally {
+        form.removeEventListener('submit', onSubmit);
+      }
+    } else if (boundary === 'pointerup') {
+      el.dispatchEvent(new PointerEvent('pointerup', {bubbles:true}));
+    } else if (boundary === 'keyup') {
+      el.dispatchEvent(new KeyboardEvent('keyup', {key:'Enter', bubbles:true}));
+    } else if (boundary === 'blur') {
+      el.blur();
+      el.focus();
+    }
+    el.dispatchEvent(enter());
+  }, boundary);
+}
+
 async function exerciseSlashMenu(page, form, mobile, { post, pages }, hash) {
   const editor = form.getByRole('textbox');
   const menu = form.getByRole('listbox', {name:'Gateway suggestions'});
@@ -138,16 +198,7 @@ async function exerciseSlashMenu(page, form, mobile, { post, pages }, hash) {
       assert.equal(await menu.count(), 0);
       assert.equal(await editorText(editor), '/s');
       await editor.clear();
-      await editor.focus();
-      await cdp.send('Input.imeSetComposition', {text:'/',selectionStart:1,selectionEnd:1});
-      await editor.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
-        key:'Enter', keyCode:229, isComposing:true, bubbles:true, cancelable:true,
-      })));
-      assert.equal(await menu.count(), 0, 'IME Enter must not select or submit');
-      await cdp.send('Input.imeSetComposition', {text:'中文',selectionStart:2,selectionEnd:2});
-      await cdp.send('Input.insertText', {text:'中文'});
-      assert.equal(await editorText(editor), '中文');
-      assert.equal(await menu.count(), 0);
+      await exerciseChromiumComposition(editor, cdp, menu);
       await editorPaste(editor, '/s');
       assert.equal(await menu.count(), 0, 'pasting a slash must not open the menu');
       await editor.clear();
@@ -560,7 +611,7 @@ module.exports = async function workspaceBrowserRegressions(page, origin, fixtur
   await page.goto(`${origin}/#channel/general`);
   const composer = page.locator('#create [contenteditable=true]');
   await composer.fill('Mobile composer coverage');
-  await composer.press('Enter');
+  await pressAfterCompositionEnd(composer, 'confirm');
   await page.getByRole('heading', {name:'Mobile composer coverage',exact:true}).waitFor();
   const hash = new URL(page.url()).hash;
   await fixture.complete(hash.slice(1), 'Mobile fixture delivered.\n\n```sh\ngit log -1 --oneline\n```');
@@ -575,7 +626,7 @@ module.exports = async function workspaceBrowserRegressions(page, origin, fixtur
   assert.deepEqual(await fixture.pages({type:'history',chat:hash.slice(1)}), before);
   await box.fill('ab');
   await box.evaluate(el => window.getSelection().collapse(el.querySelector('p').firstChild, 1));
-  await page.keyboard.press('Control+Enter');
+  await pressAfterCompositionEnd(box, 'Control');
   await page.keyboard.type('c');
   await box.press('Shift+Enter');
   await page.keyboard.type('d');
@@ -584,6 +635,22 @@ module.exports = async function workspaceBrowserRegressions(page, origin, fixtur
   const saved = await fixture.eventually(async () => (await fixture.pages({type:'history',chat:hash.slice(1)})).find(row => row.state === 'queued'));
   assert.equal(saved.text, 'a  \nc  \ndb');
   await fixture.complete(saved.id, 'Composer line breaks delivered', undefined, hash.slice(1));
-  console.log('Mobile touch, drawer, search, Inbox receipts, and durable composer Markdown passed');
+  for (const boundary of ['pointerup', 'keyup', 'blur', 'next task']) {
+    const text = `Intentional Enter after ${boundary}`;
+    await box.fill(text);
+    if (boundary === 'next task') {
+      await box.evaluate(el => {
+        el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+        el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
+        return new Promise(resolve => setTimeout(resolve, 0));
+      });
+      await box.press('Enter');
+    } else {
+      await pressAfterCompositionEnd(box, boundary);
+    }
+    const reply = await fixture.eventually(async () => (await fixture.pages({type:'history',chat:hash.slice(1)})).find(row => row.text === text && row.state === 'queued'));
+    await fixture.complete(reply.id, 'Intentional Enter delivered', undefined, hash.slice(1));
+  }
+  console.log('Mobile touch, drawer, search, Inbox receipts, composition-end Enter guards, and durable composer Markdown passed');
   assert.deepEqual(failures, [], 'Browser regression groups that failed');
 };

@@ -336,7 +336,7 @@ function useComposerDocument({
 			slash.onTransaction(editor, transaction);
 			setToolbarRevision((n) => n + 1);
 		},
-		onBlur: slash.close,
+		onBlur: slash.onBlur,
 		onUpdate: ({ editor }) => {
 			const markdown = editor.getMarkdown();
 			setLength(markdown.length);
@@ -351,15 +351,13 @@ function useComposerDocument({
 				...slash.editorAttributes,
 			},
 			handleDOMEvents: {
-				compositionstart: slash.startComposition,
-				compositionend: slash.endComposition,
-				// Leave composition Enter to the browser, not the ProseMirror keymap.
+				compositionstart: slash.onCompositionStart,
+				compositionend: slash.composition.end,
 				keydown: (view, event) =>
-					event.key === "Enter" &&
-					(event.isComposing ||
-						view.composing ||
-						slash.isComposing() ||
-						event.keyCode === 229),
+					slash.composition.guardEnter(view.composing, event),
+				keyup: slash.composition.clearPendingEnd,
+				pointerdown: slash.composition.clearPendingEnd,
+				pointerup: slash.composition.clearPendingEnd,
 			},
 			handleKeyDown: (view, event) =>
 				slash.onKeyDown(editor, event) ||
@@ -368,6 +366,14 @@ function useComposerDocument({
 				composerPaste(editor?.markdown, view, event, keepLiteralDraft),
 		},
 	});
+	const { guardLineBreak } = slash.composition;
+	useLayoutEffect(() => {
+		if (!editor) return;
+		const dom = editor.view.dom;
+		// ProseMirror can end composition before it runs handleDOMEvents.beforeinput.
+		dom.addEventListener("beforeinput", guardLineBreak, true);
+		return () => dom.removeEventListener("beforeinput", guardLineBreak, true);
+	}, [editor, guardLineBreak]);
 	useLayoutEffect(() => {
 		if (editor && editor.isEditable === blocked)
 			editor.setEditable(!blocked, false);

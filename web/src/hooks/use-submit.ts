@@ -1,10 +1,10 @@
-import { type FormEvent, useRef, useState } from "react";
+import { type SubmitEvent, useRef, useState } from "react";
 import { failure, type Report } from "../utils/report.ts";
 export function useSubmit(report: Report) {
 	const [busy, setBusy] = useState(false);
 	const submitting = useRef(false);
 	function submit(action: (form: HTMLFormElement) => Promise<void>) {
-		return async (e: FormEvent<HTMLFormElement>) => {
+		return async (e: SubmitEvent<HTMLFormElement>) => {
 			e.preventDefault();
 			if (submitting.current) return;
 			submitting.current = true;
