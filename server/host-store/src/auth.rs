@@ -8,10 +8,12 @@ use rothcold_noise_protocol::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const DEVICE_LIFETIME: i64 = 30 * 24 * 60 * 60;
 const LOGIN_LIMIT: i32 = 8;
 const LOGIN_WINDOW: i64 = 60;
+const MAX_PASSWORD_BYTES: usize = 512;
 
 pub struct DeviceScope {
     pub(crate) id: Uuid,
@@ -71,20 +73,46 @@ impl Store {
     /// Atomically invalidates all devices, but does not change the authorized Hermes grant.
     pub fn reset_password(&mut self, password: &str) -> Result<()> {
         let (salt, verifier) = new_password(password)?;
-        self.transaction(|tx| {
-            if tx.execute(
-                "UPDATE host_account SET salt=$1,verifier=$2,epoch=epoch+1 WHERE singleton",
-                &[&&salt[..], &&verifier[..]],
-            )? == 0
-            {
-                return Err(Error::Missing);
-            }
-            tx.execute("DELETE FROM host_devices", &[])?;
-            tx.execute(
-                "UPDATE host_workspace SET login_window=0,login_attempts=0 WHERE id",
+        self.transaction(|tx| replace_password(tx, &salt, &verifier[..]))
+    }
+
+    pub fn change_password(
+        &mut self,
+        scope: &DeviceScope,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<()> {
+        let (salt, verifier, epoch) = self.with_device(scope, |tx| {
+            validate_new_password(new_password)?;
+            reserve_password_attempt(tx)?;
+            let row = tx.query_one(
+                "SELECT salt,verifier,epoch FROM host_account WHERE singleton",
                 &[],
             )?;
-            Ok(())
+            Ok((
+                row.try_get::<_, Vec<u8>>("salt")?,
+                Zeroizing::new(row.try_get::<_, Vec<u8>>("verifier")?),
+                row.try_get::<_, i64>("epoch")?,
+            ))
+        })?;
+        if current_password.is_empty()
+            || current_password.len() > MAX_PASSWORD_BYTES
+            || !constant_eq(&password_hash(current_password, &salt)?[..], &verifier[..])
+        {
+            // Invalid credentials are not an invalid device session.
+            return Err(Error::Invalid("Current password is incorrect"));
+        }
+        let salt = random::<16>()?;
+        let verifier = password_hash(new_password, &salt)?;
+        // Reset, revocation and competing changes all use the same workspace lock.
+        self.with_device(scope, |tx| {
+            let current_epoch: i64 = tx
+                .query_one("SELECT epoch FROM host_account WHERE singleton", &[])?
+                .try_get(0)?;
+            if current_epoch != epoch {
+                return Err(Error::Unauthorized);
+            }
+            replace_password(tx, &salt, &verifier[..])
         })
     }
 
@@ -209,29 +237,12 @@ impl Store {
     }
 
     fn verify_password(&mut self, username: &str, password: &str) -> Result<i64> {
-        if !valid_username(username) || password.is_empty() || password.len() > 512 {
+        if !valid_username(username) || password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
             return Err(Error::Unauthorized);
         }
         // Persist rate limits outside the outcome of the login and do not hold the workspace lock during Argon2.
         let account = self.transaction(|tx| {
-            let time = now();
-            let row = tx.query_one(
-                "SELECT login_window,login_attempts FROM host_workspace WHERE id",
-                &[],
-            )?;
-            let (window, attempts): (i64, i32) = (row.get(0), row.get(1));
-            let (window, attempts) = if time - window >= LOGIN_WINDOW {
-                (time, 0)
-            } else {
-                (window, attempts)
-            };
-            if attempts >= LOGIN_LIMIT {
-                return Err(Error::RateLimited);
-            }
-            tx.execute(
-                "UPDATE host_workspace SET login_window=$1,login_attempts=$2 WHERE id",
-                &[&window, &(attempts + 1)],
-            )?;
+            reserve_password_attempt(tx)?;
             Ok(tx.query_opt(
                 "SELECT username,salt,verifier,epoch FROM host_account WHERE singleton",
                 &[],
@@ -248,7 +259,7 @@ impl Store {
             })
             .unwrap_or_else(|| (String::new(), vec![0; 16], vec![0; 32], 0));
         let computed = password_hash(password, &salt)?;
-        let same_password = constant_eq(&computed, &verifier);
+        let same_password = constant_eq(&computed[..], &verifier);
         // Compare fixed-length digests to avoid an early exit on a differing username byte or length.
         let same_user = constant_eq(
             &hash(b"username", &[username.as_bytes()]),
@@ -287,21 +298,64 @@ fn valid_username(username: &str) -> bool {
         && username == username.trim()
         && !username.chars().any(char::is_control)
 }
-fn new_password(password: &str) -> Result<([u8; 16], Key)> {
-    if password.chars().count() < 12 || password.len() > 512 {
+fn replace_password(tx: &mut Transaction<'_>, salt: &[u8], verifier: &[u8]) -> Result<()> {
+    if tx.execute(
+        "UPDATE host_account SET salt=$1,verifier=$2,epoch=epoch+1 WHERE singleton",
+        &[&salt, &verifier],
+    )? == 0
+    {
+        return Err(Error::Missing);
+    }
+    tx.execute("DELETE FROM host_devices", &[])?;
+    tx.execute(
+        "UPDATE host_workspace SET login_window=0,login_attempts=0 WHERE id",
+        &[],
+    )?;
+    Ok(())
+}
+
+fn reserve_password_attempt(tx: &mut Transaction<'_>) -> Result<()> {
+    let time = now();
+    let row = tx.query_one(
+        "SELECT login_window,login_attempts FROM host_workspace WHERE id",
+        &[],
+    )?;
+    let (window, attempts): (i64, i32) = (row.try_get(0)?, row.try_get(1)?);
+    let (window, attempts) = if time - window >= LOGIN_WINDOW {
+        (time, 0)
+    } else {
+        (window, attempts)
+    };
+    if attempts >= LOGIN_LIMIT {
+        return Err(Error::RateLimited);
+    }
+    tx.execute(
+        "UPDATE host_workspace SET login_window=$1,login_attempts=$2 WHERE id",
+        &[&window, &(attempts + 1)],
+    )?;
+    Ok(())
+}
+
+fn validate_new_password(password: &str) -> Result<()> {
+    if password.len() > MAX_PASSWORD_BYTES || password.chars().count() < 12 {
         return Err(Error::Invalid(
             "Password must contain at least 12 characters and at most 512 bytes",
         ));
     }
+    Ok(())
+}
+
+fn new_password(password: &str) -> Result<([u8; 16], Zeroizing<Key>)> {
+    validate_new_password(password)?;
     let salt = random()?;
     Ok((salt, password_hash(password, &salt)?))
 }
-fn password_hash(password: &str, salt: &[u8]) -> Result<Key> {
+fn password_hash(password: &str, salt: &[u8]) -> Result<Zeroizing<Key>> {
     // Argon2id: 64 MiB, three passes, one lane (no unbounded enrollment parallelism).
     let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|_| Error::Storage)?;
-    let mut output = [0; 32];
+    let mut output = Zeroizing::new([0; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), salt, &mut output)
+        .hash_password_into(password.as_bytes(), salt, &mut output[..])
         .map_err(|_| Error::Storage)?;
     Ok(output)
 }

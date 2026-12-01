@@ -56,6 +56,7 @@ pub(super) async fn serve(
                     Capability::HostedAccountV1,
                     Capability::HermesIntegrationV1,
                     Capability::HistoryWindowV1,
+                    Capability::ChangePasswordV1,
                 ],
             }),
             Request::LoginNativePassword { .. }
@@ -96,7 +97,10 @@ pub(super) async fn serve(
                     request => host.run(move |host| execute(host, &session, request)).await,
                 };
                 if is_logout && outcome.is_ok()
-                    || matches!(&outcome, Ok(Outcome::Revoked { current: true }))
+                    || matches!(
+                        &outcome,
+                        Ok(Outcome::Revoked { current: true } | Outcome::PasswordChanged)
+                    )
                 {
                     device = None;
                 }
@@ -302,6 +306,13 @@ fn execute(
         Request::Me => Outcome::Device {
             device: store.check_device(scope)?,
         },
+        Request::ChangePassword {
+            current_password,
+            new_password,
+        } => {
+            store.change_password(scope, current_password.as_str(), new_password.as_str())?;
+            Outcome::PasswordChanged
+        }
         Request::Logout => {
             store.logout(scope)?;
             Outcome::Ok

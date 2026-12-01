@@ -27,9 +27,9 @@ async function screenshots(page, name, timeSelector) {
 	await page.setViewportSize({ width: 1100, height: 820 });
 }
 
-async function signIn(page, name) {
+async function signIn(page, name, passphrase = password) {
 	await page.getByLabel("Username", { exact: true }).fill(username);
-	await page.getByLabel("Password", { exact: true }).fill(password);
+	await page.getByLabel("Password", { exact: true }).fill(passphrase);
 	await page.getByLabel("Device name (optional)").fill(name);
 	await page.getByRole("button", { name: "Open workspace" }).click();
 	await settingsLink(page).waitFor();
@@ -52,8 +52,8 @@ async function checkDeniedPassword(page) {
 	await waitForLogin(page);
 }
 
-async function checkStoredProof(page) {
-	const browserState = await page.evaluate(async () => {
+async function browserState(page) {
+	return page.evaluate(async () => {
 		const devices = await new Promise((resolve, reject) => {
 			const req = indexedDB.open("rothcold-noise-devices", 1);
 			req.onerror = () => reject(req.error);
@@ -73,8 +73,12 @@ async function checkStoredProof(page) {
 		});
 		return { devices, preferences: JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.cookie };
 	});
-	assert.deepEqual(browserState.devices, [{ extractable: false, keyType: "private", fields: ["id", "publicKey"] }]);
-	assert.ok(!browserState.preferences.includes(password), "password is not persisted");
+}
+
+async function checkStoredProof(page) {
+	const state = await browserState(page);
+	assert.deepEqual(state.devices, [{ extractable: false, keyType: "private", fields: ["id", "publicKey"] }]);
+	assert.ok(!state.preferences.includes(password), "password is not persisted");
 }
 
 async function checkIntegration(page) {
@@ -353,6 +357,100 @@ async function checkLateFinal(primary, reader, fixture, cert) {
 	console.log("Hosted late final: authenticated FIFO claim, original turn restored after reconnect, unread until actually visible, old connector denied after revoke");
 }
 
+function passwordForm(page) {
+	const section = page.getByRole("region", { name: "Change password" });
+	const fields = ["Current password", "New password", "Confirm new password"].map((label) => section.getByLabel(label, { exact: true }));
+	return {
+		section, fields,
+		async submit(current, next, confirmation = next) {
+			await fields[0].fill(current);
+			await fields[1].fill(next);
+			await fields[2].fill(confirmation);
+			await section.getByRole("button", { name: "Change password", exact: true }).click();
+		},
+	};
+}
+
+async function checkPasswordChange(primary, observer, fixture) {
+	const next = `fixture-password-change-${randomUUID()}`;
+	await signIn(observer, "Password change observer");
+	await settingsLink(primary).click();
+	const form = passwordForm(primary);
+	for (const [index, field] of form.fields.entries()) {
+		assert.equal(await field.getAttribute("type"), "password");
+		assert.equal(await field.getAttribute("autocomplete"), index ? "new-password" : "current-password");
+	}
+	await form.submit(password, next, `${next}-mismatch`);
+	await form.section.getByRole("alert").getByText("New passwords do not match.").waitFor();
+	for (const field of form.fields) assert.equal((await field.inputValue()).length, 0);
+	await form.submit(`wrong-${nonce}`, next);
+	await form.section.getByRole("alert").getByText("Current password is incorrect").waitFor();
+	for (const field of form.fields) assert.equal((await field.inputValue()).length, 0);
+	await settingsLink(primary).waitFor();
+	for (const width of [1100, 375]) {
+		await primary.setViewportSize({ width, height: 820 });
+		await form.section.evaluate((el) => el.scrollIntoView({ block: "start" }));
+		await form.fields[0].focus();
+		await themeScreens(primary, "official-settings-password", [
+			[".settings-password h2"],
+			["#password-policy"],
+			[".settings-password input", "border-top-color", "parent"],
+			[".settings-password input:focus-visible", "outline-color", "parent"],
+			[".password-error"],
+			[".settings-password .primary-action"],
+		]);
+	}
+	await primary.setViewportSize({ width: 1100, height: 820 });
+	await form.submit(password, next);
+	await waitForLogin(primary);
+	await primary.getByRole("status").getByText("Password changed. Sign in with your new password.").waitFor();
+	assert.equal((await browserState(primary)).devices.length, 0, "initiating browser removes its device key");
+	await waitForLogin(observer);
+	assert.equal(await turns(observer).count(), 0, "every revoked browser clears private content");
+	await primary.getByLabel("Username", { exact: true }).fill(username);
+	await primary.getByLabel("Password", { exact: true }).fill(password);
+	await primary.getByRole("button", { name: "Open workspace" }).click();
+	await primary.getByRole("status").getByText("Sign-in denied. Check your username and password.").waitFor();
+	await signIn(primary, "New password session", next);
+	await openHash(primary, fixture.chat);
+	await primary.locator("#turns").getByText(fixture.label(fixture.count), { exact: true }).waitFor();
+	assert.ok(!(await browserState(primary)).preferences.includes(next), "new password is not persisted");
+	return next;
+}
+
+async function checkLostPasswordReceipt(primary, observer, current) {
+	const next = `fixture-password-receipt-${randomUUID()}`;
+	await signIn(observer, "Password receipt observer", current);
+	const packetLength = 17 + Buffer.byteLength(JSON.stringify({ type: "change_password", current_password: current, new_password: next }));
+	let forwarded = 0;
+	let drop;
+	await primary.routeWebSocket(/\/noise\/[a-z0-9-]+$/, (socket) => {
+		const server = socket.connectToServer();
+		let suppress = false;
+		socket.onMessage((packet) => {
+			if (Buffer.isBuffer(packet) && packet.length === packetLength) {
+				forwarded++;
+				suppress = true;
+				drop = () => socket.close({ code: 1000, reason: "Disposable lost receipt" });
+			}
+			server.send(packet);
+		});
+		server.onMessage((packet) => { if (!suppress) socket.send(packet); });
+	});
+	await primary.reload();
+	await settingsLink(primary).click();
+	await passwordForm(primary).submit(current, next);
+	// Wait for an independent device to observe revocation before dropping the receipt.
+	await waitForLogin(observer);
+	assert.ok(drop, "the encrypted mutation was forwarded through the fixture tunnel");
+	drop();
+	await waitForLogin(primary);
+	await primary.getByRole("status").getByText(/not confirmed and was not retried. Try your new password first/).waitFor();
+	assert.equal((await browserState(primary)).devices.length, 0);
+	assert.equal(forwarded, 1, "the password mutation is never replayed");
+	await signIn(primary, "Lost receipt recovery session", next);
+}
+
 async function main() {
 	assert.ok(checkpoint === "full" || checkpoint === "account-history", "unknown hosted browser checkpoint");
 	assert.match(origin || "", /^https:\/\/127\.0\.0\.1:[0-9]+$/, "requires a disposable official loopback HTTPS fixture");
@@ -423,6 +521,11 @@ async function main() {
 		await primary.getByRole("button", { name: `Revoke Hosted reader ${nonce}` }).click();
 		await waitForLogin(page);
 		assert.equal(await turns(page).count(), 0, "revoked session leaves no private history in the DOM");
+		if (checkpoint === "full") {
+			const next = await checkPasswordChange(primary, page, second);
+			await checkLostPasswordReceipt(primary, page, next);
+			console.log("Hosted password Settings: masked fields, mismatch and wrong-password feedback, all-device revocation, new sign-in, lost receipt with no replay");
+		}
 		console.log(`Hosted Chromium (${checkpoint}) passed: verified sign-in and proof restore, 48/128-turn history with warm reopen and prepend anchor, device revocation${checkpoint === "full" ? ", one-time integration rotate/revoke" : ""}`);
 	} finally {
 		await browser.close();

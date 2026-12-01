@@ -8,7 +8,7 @@ use ring::{
 };
 use rothcold_noise_protocol::{
     Key,
-    v1::{self, Capability, ErrorCode, Outcome, Record, Reply, Request},
+    v1::{self, Capability, ErrorCode, Outcome, PasswordChangeSecret, Record, Reply, Request},
 };
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +24,7 @@ use uuid::Uuid;
 const USERNAME: &str = "fixture-owner";
 const PASSWORD: &str = "a synthetic fixture password (before reset)";
 const REPLACEMENT: &str = "a synthetic fixture password (after reset)";
+const CHANGED: &str = "a synthetic fixture password (after self-service)";
 const INTEGRATION_HOST: &str = "hermes.fixture.example:8443";
 
 struct Workspace {
@@ -109,6 +110,47 @@ fn denied(client: &mut Client, req: Request, code: ErrorCode) -> io::Result<()> 
         matches!(client.exchange(&req)?, Err(Reply::Error { code: received, .. }) if received == code),
         "expected {code:?}"
     );
+    Ok(())
+}
+
+fn change_password(current: &str, next: &str) -> Request {
+    Request::ChangePassword {
+        current_password: PasswordChangeSecret::new(current.into()),
+        new_password: PasswordChangeSecret::new(next.into()),
+    }
+}
+
+#[test]
+fn change_password_wire_has_no_target_or_mixed_credential_scope() -> io::Result<()> {
+    let mut wire = serde_json::to_value(change_password(PASSWORD, CHANGED))?;
+    assert_eq!(
+        wire.get("type").and_then(Value::as_str),
+        Some("change_password")
+    );
+    assert!(matches!(
+        serde_json::from_value::<Request>(wire.clone())?,
+        Request::ChangePassword { .. }
+    ));
+    for key in [
+        "owner_token",
+        "token",
+        "credential",
+        "username",
+        "pin",
+        "id",
+        "confirm_password",
+    ] {
+        wire[key] = json!("synthetic extra credential field");
+        assert!(
+            serde_json::from_value::<Request>(wire.clone()).is_err(),
+            "unexpected accepted field: {key}"
+        );
+        wire.as_object_mut()
+            .ok_or_else(|| io::Error::other("expected request object"))?
+            .remove(key);
+    }
+    let receipt = serde_json::to_value(Outcome::PasswordChanged)?;
+    assert_eq!(receipt, json!({"type": "password_changed"}));
     Ok(())
 }
 
@@ -621,6 +663,12 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     assert!(capabilities.contains(&Capability::HostedAccountV1));
     assert!(capabilities.contains(&Capability::HermesIntegrationV1));
     assert!(capabilities.contains(&Capability::HistoryWindowV1));
+    assert!(capabilities.contains(&Capability::ChangePasswordV1));
+    denied(
+        &mut anonymous,
+        change_password(PASSWORD, CHANGED),
+        ErrorCode::Unauthorized,
+    )?;
     denied(
         &mut anonymous,
         Request::IntegrationStatus,
@@ -745,7 +793,29 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
         ErrorCode::Unauthorized,
     )?;
 
-    workspace.administer(&["reset-password"], REPLACEMENT)?;
+    denied(
+        &mut second,
+        change_password(PASSWORD, CHANGED),
+        ErrorCode::Unauthorized,
+    )?;
+    denied(
+        &mut first,
+        change_password(&token, CHANGED),
+        ErrorCode::Invalid,
+    )?;
+    denied(
+        &mut first,
+        change_password(PASSWORD, "short"),
+        ErrorCode::Invalid,
+    )?;
+    assert!(matches!(
+        request(&mut first, Request::Me)?,
+        Outcome::Device { .. }
+    ));
+    assert!(matches!(
+        request(&mut first, change_password(PASSWORD, CHANGED))?,
+        Outcome::PasswordChanged
+    ));
     events.block_on(browser_reset(browser, browser_addr, pin));
     denied(&mut first, Request::Me, ErrorCode::Unauthorized)?;
     denied(
@@ -756,6 +826,35 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     denied(
         &mut Client::connect(addr, pin)?,
         password_login(pin, PASSWORD),
+        ErrorCode::Unauthorized,
+    )?;
+    let (mut changed, changed_credential, _) = login(addr, pin, CHANGED)?;
+    assert!(matches!(
+        request(&mut changed, Request::IntegrationStatus)?,
+        Outcome::IntegrationStatus {
+            bound: true,
+            last_seen: Some(_)
+        }
+    ));
+    assert_eq!(
+        integration(
+            ingress,
+            "claim",
+            &token,
+            Some(&connection),
+            json!({"backend":"hermes"})
+        )?
+        .0,
+        200
+    );
+    workspace.administer(&["reset-password"], REPLACEMENT)?;
+    denied(&mut changed, Request::Me, ErrorCode::Unauthorized)?;
+    denied(
+        &mut Client::connect(addr, pin)?,
+        Request::ResumeNative {
+            pin,
+            credential: changed_credential,
+        },
         ErrorCode::Unauthorized,
     )?;
     let (mut replacement, replacement_credential, _) = login(addr, pin, REPLACEMENT)?;

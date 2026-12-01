@@ -24,8 +24,10 @@ export class NoiseError extends Error {
 	}
 }
 export class SessionExpired extends Error {
-	constructor() {
-		super("This device session expired or was revoked. Sign in again.");
+	constructor(
+		message = "This device session expired or was revoked. Sign in again.",
+	) {
+		super(message);
 	}
 }
 export type Attachment = {

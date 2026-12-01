@@ -11,7 +11,7 @@ use ring::{
 };
 use rothcold_noise_protocol::{
     Key,
-    v1::{self, ErrorCode, Initiator, Outcome, Record, Reply, Request},
+    v1::{self, ErrorCode, Initiator, Outcome, PasswordChangeSecret, Record, Reply, Request},
 };
 use serde_json::{Value, json};
 use std::{
@@ -521,6 +521,10 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
     );
     let (credential, device) = login(&mut client, OWNER);
     for unsupported in [
+        Request::ChangePassword {
+            current_password: PasswordChangeSecret::new(OWNER.into()),
+            new_password: PasswordChangeSecret::new("synthetic client unsupported password".into()),
+        },
         Request::IntegrationStatus,
         Request::IssueIntegration,
         Request::RevokeIntegration,
