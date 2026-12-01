@@ -1,1 +1,1 @@
-export { Conversation } from "./conversation.tsx";
+export { Conversation } from "./components/conversation.tsx";

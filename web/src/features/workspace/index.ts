@@ -1,20 +1,20 @@
-export { CategoryMenu } from "./category-menu.tsx";
-export { CreateCategoryForm } from "./create-category-form.tsx";
-export { directoryThreads } from "./directory-threads.ts";
-export type { Directory } from "./use-workspace-directory.ts";
-export { useWorkspaceDirectory } from "./use-workspace-directory.ts";
-export type { CategoryHistory } from "./use-workspace-navigation.ts";
-export {
-	useCategoryHistory,
-	useFirstMessageFocus,
-	useThreadFocus,
-} from "./use-workspace-navigation.ts";
+export { CategoryMenu } from "./components/category-menu.tsx";
+export { CreateCategoryForm } from "./components/create-category-form.tsx";
 export {
 	ArchivePane,
 	activeDirectory,
 	archivedThreadReason,
-} from "./workspace-archive.tsx";
-export { WorkspaceCommandBar } from "./workspace-command-bar.tsx";
-export { WorkspaceNav } from "./workspace-nav.tsx";
-export type { WorkspaceRoute } from "./workspace-route.ts";
-export { workspaceRoute } from "./workspace-route.ts";
+} from "./components/workspace-archive.tsx";
+export { WorkspaceCommandBar } from "./components/workspace-command-bar.tsx";
+export { WorkspaceNav } from "./components/workspace-nav.tsx";
+export type { Directory } from "./hooks/use-workspace-directory.ts";
+export { useWorkspaceDirectory } from "./hooks/use-workspace-directory.ts";
+export type { CategoryHistory } from "./hooks/use-workspace-navigation.ts";
+export {
+	useCategoryHistory,
+	useFirstMessageFocus,
+	useThreadFocus,
+} from "./hooks/use-workspace-navigation.ts";
+export { directoryThreads } from "./model/directory-threads.ts";
+export type { WorkspaceRoute } from "./model/workspace-route.ts";
+export { workspaceRoute } from "./model/workspace-route.ts";

@@ -1,1 +1,1 @@
-export { DeviceSettings } from "./device-settings.tsx";
+export { DeviceSettings } from "./components/device-settings.tsx";

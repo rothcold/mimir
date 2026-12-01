@@ -1,0 +1,44 @@
+import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
+import type { useSubmit } from "../../../hooks/use-submit.ts";
+import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
+import type { Directory } from "../hooks/use-workspace-directory.ts";
+
+type WorkspaceSubmit = ReturnType<typeof useSubmit>;
+export function CreateCategoryForm({
+	server,
+	recordCategory,
+	submission,
+}: {
+	server: WorkspaceClient;
+	recordCategory: Directory["recordCategory"];
+	submission: WorkspaceSubmit;
+}) {
+	const { busy, submit } = submission;
+	return (
+		<details className="create-category">
+			<summary>
+				<WorkspaceIcon name="plus" /> New category
+			</summary>
+			<form
+				method="post"
+				onSubmit={submit(async (form) => {
+					const name = String(new FormData(form).get("name") ?? "").trim();
+					const { id } = await server.call("create_category", {
+						name,
+					});
+					if (!form.isConnected) return;
+					recordCategory({ id, name });
+					form.reset();
+					form.closest("details")?.removeAttribute("open");
+					location.hash = `channel/${id}`;
+				})}
+			>
+				<label htmlFor="channel-name">Category name</label>
+				<input id="channel-name" name="name" maxLength={80} required />
+				<button type="submit" disabled={busy}>
+					Create category
+				</button>
+			</form>
+		</details>
+	);
+}

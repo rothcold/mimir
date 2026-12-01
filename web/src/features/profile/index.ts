@@ -1,2 +1,6 @@
-export { fallbackName, IdentityAvatar, ProfileSettings } from "./profile.tsx";
-export { useWorkspaceProfile } from "./use-workspace-profile.ts";
+export {
+	fallbackName,
+	IdentityAvatar,
+	ProfileSettings,
+} from "./components/profile.tsx";
+export { useWorkspaceProfile } from "./hooks/use-workspace-profile.ts";

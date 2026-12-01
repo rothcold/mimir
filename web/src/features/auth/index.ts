@@ -1,1 +1,1 @@
-export { useWorkspaceSession } from "./use-workspace-session.ts";
+export { useWorkspaceSession } from "./hooks/use-workspace-session.ts";

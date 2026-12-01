@@ -41025,7 +41025,7 @@
               "fill": "#4B5D66",
               "textGrowth": "fixed-width",
               "width": 1310,
-              "content": "对照  /  web/src/assets/app.css  ·  web/src/features/workspace/workspace-nav.tsx  ·  tests/browser*.cjs     |     图像引用  /  references/web/",
+              "content": "对照  /  web/src/assets/app.css  ·  web/src/features/workspace/components/workspace-nav.tsx  ·  tests/browser*.cjs     |     图像引用  /  references/web/",
               "fontFamily": "Noto Sans SC",
               "fontSize": 16,
               "fontWeight": "normal"

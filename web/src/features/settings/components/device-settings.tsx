@@ -1,0 +1,156 @@
+import { type ReactNode, useEffect, useState } from "react";
+import { useSubmit } from "../../../hooks/use-submit.ts";
+import type { Device, WorkspaceClient } from "../../../lib/workspace/client.ts";
+import { failure, type Report } from "../../../utils/report.ts";
+import { AppearanceSettings } from "./appearance-settings.tsx";
+import { IntegrationSettings } from "./integration-settings.tsx";
+import { PasswordSettings } from "./password-settings.tsx";
+
+type Devices = { current: string; devices: Device[] };
+export function DeviceSettings({
+	server,
+	report,
+	logout,
+	changeServer,
+	children,
+}: {
+	server: WorkspaceClient;
+	report: Report;
+	logout: Report;
+	changeServer?: () => void;
+	children: ReactNode;
+}) {
+	const [devices, setDevices] = useState<Devices>();
+	const { busy, submit } = useSubmit(report);
+	const integration =
+		server.selection.official && server.supports("hermes_integration_v1");
+	const passwordChange =
+		server.selection.official && server.supports("change_password_v1");
+	useEffect(() => {
+		let active = true;
+		void server.devices().then(
+			(list) => {
+				if (active) setDevices(list);
+			},
+			(e) => {
+				if (active) report(failure(e));
+			},
+		);
+		return () => {
+			active = false;
+		};
+	}, [server, report]);
+	return (
+		<section className="pane settings-pane">
+			<div className="pane-head">
+				<p className="eyebrow">Workspace / Configuration</p>
+				<h1>Settings</h1>
+			</div>
+			<div className="pane-scroll">
+				<nav className="settings-index" aria-label="Settings sections">
+					<p className="eyebrow">Section index</p>
+					{[
+						["connection", "Connection"],
+						["appearance", "Appearance"],
+						["profile-heading", "Profile"],
+						...(integration ? [["integration-heading", "Integration"]] : []),
+						...(passwordChange ? [["password-heading", "Password"]] : []),
+						["device-list", "Device sessions"],
+					].map(([id, name], i) => (
+						<button
+							key={id}
+							type="button"
+							onClick={() =>
+								document.getElementById(id)?.scrollIntoView({ block: "start" })
+							}
+						>
+							<small>0{i + 1}</small>
+							{name}
+						</button>
+					))}
+				</nav>
+				<div className="settings-connection" id="connection">
+					<p className="eyebrow">01 / Connection</p>
+					<p>
+						Connected to <strong>{server.selection.backend.label}</strong>
+					</p>
+					<div className="settings-actions">
+						{changeServer && (
+							<button
+								type="button"
+								className="quiet"
+								onClick={changeServer}
+								disabled={busy}
+							>
+								Change server
+							</button>
+						)}
+						<form
+							method="post"
+							onSubmit={submit(async () => {
+								await server.call("logout", {});
+								await server.forget().catch(() => {});
+								logout("");
+							})}
+						>
+							<button type="submit" disabled={busy}>
+								Sign out this device
+							</button>
+						</form>
+					</div>
+				</div>
+				<AppearanceSettings />
+				{children}
+				{integration && <IntegrationSettings server={server} report={report} />}
+				{passwordChange && (
+					<PasswordSettings server={server} signedOut={logout} />
+				)}
+				<h2 id="device-list">Device sessions</h2>
+				{devices && (
+					<ul className="items">
+						{devices.devices.map(({ id, name, created_at, expires_at }) => (
+							<li key={id} className="device-row">
+								<div>
+									<p>
+										{name}
+										{id === devices.current ? " (this device)" : ""}
+									</p>
+									<small>
+										Signed in {new Date(created_at * 1000).toLocaleString()} ·
+										Expires {new Date(expires_at * 1000).toLocaleString()}
+									</small>
+								</div>
+								{id !== devices.current && (
+									<form
+										method="post"
+										onSubmit={submit(async () => {
+											await server.call("revoke_device", { id });
+											setDevices(
+												(list) =>
+													list && {
+														...list,
+														devices: list.devices.filter(
+															(device) => device.id !== id,
+														),
+													},
+											);
+										})}
+									>
+										<button
+											type="submit"
+											disabled={busy}
+											className="danger-action"
+											aria-label={`Revoke ${name}`}
+										>
+											Revoke
+										</button>
+									</form>
+								)}
+							</li>
+						))}
+					</ul>
+				)}
+			</div>
+		</section>
+	);
+}
