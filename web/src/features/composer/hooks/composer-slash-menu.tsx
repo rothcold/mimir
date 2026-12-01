@@ -102,6 +102,71 @@ function slashMatches(
 	return matches;
 }
 
+function useCompositionEnterGuard() {
+	const composing = useRef(false);
+	const pendingEnd = useRef<ReturnType<typeof setTimeout> | undefined>(
+		undefined,
+	);
+	const clearPendingEnd = useCallback(() => {
+		clearTimeout(pendingEnd.current);
+		pendingEnd.current = undefined;
+	}, []);
+	const guardLineBreak = useCallback((event: InputEvent) => {
+		// Cancel a native line break, not the IME's composition text or commit.
+		if (
+			composing.current &&
+			(event.inputType === "insertParagraph" ||
+				event.inputType === "insertLineBreak")
+		) {
+			event.preventDefault();
+		}
+	}, []);
+	useLayoutEffect(() => clearPendingEnd, [clearPendingEnd]);
+	return {
+		isComposing: () => composing.current,
+		clearPendingEnd,
+		guardLineBreak,
+		start() {
+			clearPendingEnd();
+			composing.current = true;
+		},
+		end() {
+			if (!composing.current) return;
+			composing.current = false;
+			// Safari can dispatch the confirming Enter after compositionend with
+			// isComposing already false. Only guard the immediate, unmodified Enter.
+			pendingEnd.current = setTimeout(clearPendingEnd, 0);
+		},
+		reset() {
+			composing.current = false;
+			clearPendingEnd();
+		},
+		guardEnter(viewComposing: boolean, event: KeyboardEvent) {
+			// While composing, leave Enter to the browser, not the editor keymap.
+			if (
+				event.key === "Enter" &&
+				(event.isComposing || viewComposing || composing.current)
+			) {
+				return true;
+			}
+			const justEnded = pendingEnd.current !== undefined;
+			clearPendingEnd();
+			if (
+				!justEnded ||
+				event.key !== "Enter" ||
+				event.shiftKey ||
+				event.ctrlKey ||
+				event.altKey ||
+				event.metaKey
+			) {
+				return false;
+			}
+			event.preventDefault();
+			return true;
+		},
+	};
+}
+
 export function useComposerSlashMenu(
 	id: string,
 	server: WorkspaceClient,
@@ -111,7 +176,7 @@ export function useComposerSlashMenu(
 	const [query, setQuery] = useState<string | null>(null);
 	const activeQuery = useRef<string | null>(null);
 	const [highlighted, setHighlighted] = useState<string | null>(null);
-	const composing = useRef(false);
+	const composition = useCompositionEnterGuard();
 	const open = query !== null && !blocked;
 	const catalog = useSlashCatalog(server, open);
 	const menuId = `${id}-slash-options`;
@@ -131,7 +196,11 @@ export function useComposerSlashMenu(
 	}, []);
 
 	function select(editor: Editor | null, name: string) {
-		if (!editor?.isEditable || editor.view.composing || composing.current)
+		if (
+			!editor?.isEditable ||
+			editor.view.composing ||
+			composition.isComposing()
+		)
 			return;
 		const query = activeQuery.current;
 		if (
@@ -151,7 +220,7 @@ export function useComposerSlashMenu(
 	function onTransaction(editor: Editor, transaction: Transaction) {
 		if (
 			!editor.isEditable ||
-			composing.current ||
+			composition.isComposing() ||
 			transaction.getMeta("composition") !== undefined
 		) {
 			change(null);
@@ -173,7 +242,7 @@ export function useComposerSlashMenu(
 		if (
 			activeQuery.current === null ||
 			!editor?.isEditable ||
-			composing.current ||
+			composition.isComposing() ||
 			editor.view.composing
 		)
 			return false;
@@ -220,16 +289,14 @@ export function useComposerSlashMenu(
 			: {},
 		onTransaction,
 		onKeyDown,
-		isComposing: () => composing.current,
-		close: () => change(null),
-		startComposition() {
-			composing.current = true;
+		composition,
+		onBlur() {
+			composition.reset();
 			change(null);
-			return false;
 		},
-		endComposition() {
-			composing.current = false;
-			return false;
+		onCompositionStart() {
+			composition.start();
+			change(null);
 		},
 		render(editor: Editor | null) {
 			if (!open) return null;
