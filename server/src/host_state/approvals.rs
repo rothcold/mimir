@@ -173,6 +173,7 @@ impl Approvals {
                     kind: UpdateKind::Progress,
                     text: card.update.text.clone(),
                     choices: card.update.choices.clone(),
+                    recorded_at: card.update.recorded_at,
                 })
                 .collect()),
             Err(Error::Unauthorized) => Ok(Vec::new()),

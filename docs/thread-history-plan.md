@@ -45,3 +45,5 @@
 3. 交给 Mac 端。 服务端与 Web 通过后，在本文补上协议提交、能力标识、样例请求/回应及共用测试向量；登记实测结果后再通知 iOS 开发。iOS 从锁定的共享 Rust 类型更新 UniFFI/Swift 绑定，不照抄 Web 代码或另猜接口。按 [iPhone 手册](noise-ios.md) 在 Mac 上跑 `script/test-ios`、`script/ios-build` 和 Web/iPhone 联测；在真机补验快速切 Thread、向上翻页、后台恢复、撤权和滚动位置。
 
 Mac 交接基线：`855184a`。Hosted 正常二进制已声明 `history_window_v1`；Linux 上 PostgreSQL、真实 Chromium 和 Native 驱动已验证最新页、迟到 final、独立设备撤权及 48/128 轮读取，详见[验收台账](host-m0-m2-progress.md)。现在可以在 Mac 上对照同一提交的类型和向量接入；SwiftUI、新账号登录的 Keychain 流程和物理 iPhone 仍待验证。本次未修改 Swift、绑定或 iOS 构建设置。
+
+Mac 接手注意：消息时间是 v1 的可选增量字段。请按 [冻结的消息时间契约](noise-client-contract.md#message-and-activity-times-additive-v1-fields) 解码和显示；时间不参与顺序或游标。

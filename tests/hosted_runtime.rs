@@ -261,6 +261,7 @@ fn persistent_history(client: &mut Client, attachment: &str) -> io::Result<(Stri
         title,
         channel,
         fresh: true,
+        sent_at: Some(opening_sent_at),
     } = request(
         client,
         Request::StartThread {
@@ -269,7 +270,7 @@ fn persistent_history(client: &mut Client, attachment: &str) -> io::Result<(Stri
         },
     )?
     else {
-        panic!("expected transactional thread receipt")
+        return Err(io::Error::other("expected timestamped thread receipt"));
     };
     assert!(!title.is_empty());
     assert_eq!(channel, "general");
@@ -283,6 +284,20 @@ fn persistent_history(client: &mut Client, attachment: &str) -> io::Result<(Stri
     assert_eq!(page.items.len(), 1);
     assert!(page.older.is_none());
     assert_eq!(page.items[0].turn.id, opening_id);
+    assert_eq!(page.items[0].turn.sent_at, Some(opening_sent_at));
+    assert_eq!(page.items[0].turn.answered_at, None);
+    let Outcome::History { page: full } = request(
+        client,
+        Request::History {
+            chat: chat.clone(),
+            after: None,
+        },
+    )?
+    else {
+        return Err(io::Error::other("expected full history"));
+    };
+    assert_eq!(full.items[0].sent_at, Some(opening_sent_at));
+    assert_eq!(full.items[0].answered_at, None);
     assert_eq!(page.items[0].turn.attachments[0].id, attachment);
     assert!(!page.items[0].has_updates);
     assert!(matches!(page.items[0].turn.state, v1::TurnState::Queued));
@@ -290,7 +305,11 @@ fn persistent_history(client: &mut Client, attachment: &str) -> io::Result<(Stri
     for index in 1..128 {
         let message = message(format!("synthetic turn {index}"), vec![]);
         let expected_id = message.id.clone();
-        let Outcome::TurnSent { id, fresh: true } = request(
+        let Outcome::TurnSent {
+            id,
+            fresh: true,
+            sent_at: Some(sent_at),
+        } = request(
             client,
             Request::SendTurn {
                 chat: chat.clone(),
@@ -298,9 +317,10 @@ fn persistent_history(client: &mut Client, attachment: &str) -> io::Result<(Stri
             },
         )?
         else {
-            panic!("enqueue receipt")
+            return Err(io::Error::other("expected timestamped enqueue receipt"));
         };
         assert_eq!(id, expected_id);
+        assert!(sent_at >= opening_sent_at);
         if index == 47 || index == 127 {
             let Outcome::LatestHistory { page } = request(client, latest(&chat))? else {
                 panic!("latest page")
@@ -327,6 +347,11 @@ fn persistent_history(client: &mut Client, attachment: &str) -> io::Result<(Stri
     };
     assert_eq!(items.len(), 20);
     assert_eq!(items[0].turn.text, "synthetic turn 1");
+    assert!(
+        items
+            .iter()
+            .all(|item| item.turn.sent_at.is_some() && item.turn.answered_at.is_none())
+    );
     let Outcome::HistoryReset = request(
         client,
         Request::HistoryChanges {
@@ -449,6 +474,9 @@ fn delivered_final(
         panic!("approval on the current update")
     };
     assert_eq!(open.items[0].id, update);
+    let recorded_at = open.items[0]
+        .recorded_at
+        .ok_or_else(|| io::Error::other("missing persisted activity time"))?;
     assert_eq!(
         serde_json::to_value(&open.items[0].choices)?,
         json!(["once", "deny"])
@@ -501,10 +529,23 @@ fn delivered_final(
     assert_eq!(items[0].turn.id, turn);
     assert!(matches!(items[0].turn.state, v1::TurnState::Answered));
     assert_eq!(items[0].turn.answer.as_deref(), Some("synthetic final"));
+    assert!(
+        items[0]
+            .turn
+            .sent_at
+            .is_some_and(|sent_at| sent_at <= recorded_at)
+    );
+    assert!(
+        items[0]
+            .turn
+            .answered_at
+            .is_some_and(|answered_at| recorded_at <= answered_at)
+    );
     let Outcome::TurnUpdates { page } = request(client, updates())? else {
         panic!("lazy update history")
     };
     assert_eq!(page.items[0].id, update);
+    assert_eq!(page.items[0].recorded_at, Some(recorded_at));
     assert!(page.items[0].choices.is_empty());
     denied(
         client,

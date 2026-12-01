@@ -757,6 +757,13 @@ summary {
 	gap: 6px;
 	color: var(--strong);
 }
+.message-time {
+	color: var(--muted);
+	font-size: var(--small);
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
 .avatar {
 	position: absolute;
 	inset: 0 auto auto 0;
@@ -797,6 +804,7 @@ summary {
 }
 .interim-label {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--s-2);
 }

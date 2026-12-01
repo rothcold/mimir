@@ -63,7 +63,7 @@ pub fn init(db: &mut Connection) -> Result<()> {
         0 | 1 => {
             tx.execute(INTERRUPT, [])?;
         }
-        2..=7 => (),
+        2..=8 => (),
         _ => return Err(Error::Conflict("Unsupported history database version")),
     }
     if version < 3 {
@@ -92,6 +92,14 @@ pub fn init(db: &mut Connection) -> Result<()> {
     if version < 7 {
         archive::migrate(&tx)?;
         tx.pragma_update(None, "user_version", 7)?;
+    }
+    if version < 8 {
+        tx.execute_batch(
+            "ALTER TABLE turns ADD COLUMN sent_at INTEGER;
+            ALTER TABLE turns ADD COLUMN answered_at INTEGER;
+            ALTER TABLE turn_updates ADD COLUMN recorded_at INTEGER;",
+        )?;
+        tx.pragma_update(None, "user_version", 8)?;
     }
     // Old clients queued slash replies without the prompt ID. Never deliver those after an upgrade.
     for row in rows(&tx, "SELECT id,text FROM turns WHERE state='queued'", [])? {
@@ -194,7 +202,7 @@ pub fn record_update(
             return Err(Error::Conflict("Update limit reached"));
         }
         tx.execute(
-            "INSERT INTO turn_updates(id,turn,kind,text) VALUES (?,?,?,?)",
+            "INSERT INTO turn_updates(id,turn,kind,text,recorded_at) VALUES (?,?,?,?,unixepoch())",
             [id, turn_id.as_str(), kind, text],
         )?;
     }
@@ -234,7 +242,7 @@ pub fn push(db: &mut Connection, chat: &str, id: &str, text: &str) -> Result<()>
         return Err(Error::Conflict("Chat is full. Start a new chat."));
     }
     tx.execute(
-        "INSERT INTO turns VALUES(?,?,'','answered',?)",
+        "INSERT INTO turns(id,chat,text,state,answer,answered_at) VALUES(?,?,'','answered',?,unixepoch())",
         params![id, chat, text],
     )?;
     inbox::record(&tx, id, text)?;
@@ -253,7 +261,7 @@ pub fn finish(db: &mut Connection, chat: &str, id: &str, text: &str) -> Result<(
     match answer {
         Some(None) => {
             tx.execute(
-                "UPDATE turns SET answer=?,state=CASE WHEN state='released' THEN 'released' ELSE 'answered' END WHERE id=?",
+                "UPDATE turns SET answer=?,answered_at=unixepoch(),state=CASE WHEN state='released' THEN 'released' ELSE 'answered' END WHERE id=?",
                 [text, id],
             )?;
             inbox::record(&tx, id, text)?;
@@ -454,7 +462,7 @@ pub fn enqueue(
             }
         }
         tx.execute(
-            "INSERT INTO turns VALUES(?,?,?,'queued',NULL)",
+            "INSERT INTO turns(id,chat,text,state,sent_at) VALUES(?,?,?,'queued',unixepoch())",
             params![id, chat, text],
         )?;
         if category.is_some() && !text.trim().is_empty() {
@@ -470,15 +478,17 @@ pub fn enqueue(
             }
         }
     }
+    let sent_at: Option<i64> =
+        tx.query_row("SELECT sent_at FROM turns WHERE id=?", [id], |r| r.get(0))?;
     let receipt = match category {
         Some(_) => {
             let channel: String =
                 tx.query_row("SELECT channel FROM placement WHERE chat=?", [chat], |r| {
                     r.get(0)
                 })?;
-            json!({"id":chat,"title":title(&tx,chat)?,"channel":channel})
+            json!({"id":chat,"title":title(&tx,chat)?,"channel":channel,"sent_at":sent_at})
         }
-        None => json!({"id":id}),
+        None => json!({"id":id,"sent_at":sent_at}),
     };
     tx.commit()?;
     Ok((fresh, receipt))

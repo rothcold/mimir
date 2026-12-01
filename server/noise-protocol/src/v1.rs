@@ -437,6 +437,8 @@ pub enum Outcome {
         title: String,
         channel: String,
         fresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_at: Option<i64>,
     },
     ThreadRenamed {
         title: String,
@@ -463,6 +465,8 @@ pub enum Outcome {
     TurnSent {
         id: String,
         fresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_at: Option<i64>,
     },
     Inbox {
         page: Page<Notification>,
@@ -557,6 +561,10 @@ pub struct Turn {
     pub text: String,
     pub state: TurnState,
     pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<i64>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
 }
@@ -628,6 +636,8 @@ pub struct TurnUpdate {
     pub id: String,
     pub kind: UpdateKind,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_at: Option<i64>,
     #[serde(default)]
     pub choices: Vec<ApprovalChoice>,
 }

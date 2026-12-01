@@ -13,6 +13,7 @@ import zlib
 from contextlib import asynccontextmanager, closing, suppress
 from io import BytesIO
 from pathlib import Path
+from time import time
 from uuid import UUID, uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -515,6 +516,8 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual([first.pop('fresh'), replay.pop('fresh')], [False, True])
         self.assertEqual(first, replay)
         chat = first['id']
+        sent_at = first['sent_at']
+        self.assertIs(type(sent_at), int)
         await self.send_turn(chat, dict(req,text='Other'), error='conflict')
         async with asyncio.timeout(5):
             while not calls:
@@ -522,19 +525,27 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.adapter.send(chat, 'status', reply_to=req['id'], metadata={'notify':True})).success)
         progress = await self.adapter.send(chat, '💻 terminal\ncargo test')
         self.assertTrue(progress.success and progress.message_id)
+        progress_at = (await self.history(chat))[0]['updates'][0]['recorded_at']
+        self.assertIs(type(progress_at), int)
+        self.assertGreaterEqual(progress_at, sent_at)
         edited = await self.adapter.edit_message(chat, progress.message_id, '💻 terminal\ncargo test\n📖 Reading src/main.rs')
         self.assertTrue(edited.success)
         commentary = await self.adapter.send(
             chat, 'Tests passed.', metadata={'_interim_send': True, 'reply_to_message_id': req['id']})
         self.assertTrue(commentary.success and commentary.message_id)
+        actual_updates = (await self.history(chat))[0]['updates']
+        commentary_at = actual_updates[1]['recorded_at']
+        self.assertIs(type(commentary_at), int)
+        self.assertGreaterEqual(commentary_at, progress_at)
         expected_updates = [
-            {'id': progress.message_id, 'kind': 'progress', 'text': '💻 terminal\ncargo test\n📖 Reading src/main.rs', 'choices': []},
-            {'id': commentary.message_id, 'kind': 'commentary', 'text': 'Tests passed.', 'choices': []},
+            {'id': progress.message_id, 'kind': 'progress', 'text': '💻 terminal\ncargo test\n📖 Reading src/main.rs', 'choices': [], 'recorded_at': progress_at},
+            {'id': commentary.message_id, 'kind': 'commentary', 'text': 'Tests passed.', 'choices': [], 'recorded_at': commentary_at},
         ]
-        self.assertEqual((await self.history(chat))[0]['updates'], expected_updates)
+        self.assertEqual(actual_updates, expected_updates)
         self.assertEqual([row for row in await self.pages('inbox') if row['chat'] == chat], [])
         self.device.close()
         duplicate.close()
+        before_final = int(time())
         release.set()
         await asyncio.wait_for(asyncio.gather(*self.adapter._background_tasks), 5)
         self.assertEqual(len(calls), 1)
@@ -543,9 +554,14 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
                           event.source.user_id), (req['id'],req['id'],None,chat,'owner'))
         self.device = self.connect_noise()
         await self.resume(session)
+        answered_at = (await self.history(chat))[0]['answered_at']
+        self.assertIs(type(answered_at), int)
+        self.assertLessEqual(before_final, answered_at)
+        self.assertLessEqual(answered_at, int(time()))
         for _ in range(2):
             rows = await self.history(chat)
-            self.assertEqual(rows,[dict(req,state='answered',answer='One plain-text answer.',updates=expected_updates)])
+            self.assertEqual(rows,[dict(req,state='answered',answer='One plain-text answer.',updates=expected_updates,
+                                        sent_at=sent_at, answered_at=answered_at)])
             result, _ = await self.adapter.send_final_ledgered(event, 'key', rows[0]['answer'], {}, reply_to=req['id'])
             self.assertEqual(result.message_id,'reply:'+req['id'])
         self.assertFalse((await self.adapter.edit_message(chat, progress.message_id, 'late edit')).success)
@@ -688,7 +704,7 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         req = {'id':chat, 'text':'Uncertain admission'}
         await self.adapter.disconnect()
         await self.login()
-        await self.start_thread(req)
+        receipt = await self.start_thread(req)
         claimed = await self.client.post(ORIGIN+'/adapter/claim', headers=self.bridge, json={})
         self.assertEqual((await claimed.json())['id'], chat)
         await self.adapter.connect(is_reconnect=True)
@@ -705,7 +721,7 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(5):
             while (rows := await self.history(chat))[0]['state'] == 'reserved':
                 await asyncio.sleep(.05)
-        self.assertEqual(rows, [dict(req, state='unknown', answer=None, updates=[])])
+        self.assertEqual(rows, [dict(req, state='unknown', answer=None, updates=[], sent_at=receipt['sent_at'])])
         self.assertEqual(calls, [])
 
     async def test_rename_offline_thread(self):
@@ -716,7 +732,7 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         await self.request('login_native', owner_token=self.bridge_token, name='Adapter authority', error='unauthorized')
         await self.login()
         await self.request('rename_thread', id=chat, title='Renamed', error='missing')
-        await self.start_thread(message)
+        first = await self.start_thread(message)
         for invalid in (' ', 'a\nb', '📖' * 81):
             await self.request('rename_thread', id=chat, title=invalid, error='invalid')
         for name in ('  Renamed  ', '📖' * 80):
@@ -726,7 +742,9 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.threads(), [receipt])
         response = await self.start_thread(message, fresh=False)
         self.assertEqual({k: response[k] for k in receipt}, receipt)
-        self.assertEqual(await self.history(chat), [dict(message, state='queued', answer=None, updates=[])])
+        self.assertEqual(response['sent_at'], first['sent_at'])
+        self.assertEqual(await self.history(chat), [dict(message, state='queued', answer=None, updates=[],
+                                                         sent_at=first['sent_at'])])
         self.assertEqual(await self.pages('inbox'), [])
 
     async def test_thread_title_adapter_boundary_and_single_use(self):
@@ -734,7 +752,7 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         await self.login()
         chat = str(uuid4())
         opener = {'id': chat, 'text': 'First title prompt'}
-        await self.start_thread(opener)
+        receipt = await self.start_thread(opener)
         claim_path = ORIGIN + '/adapter/title-claim'
         result_path = ORIGIN + '/adapter/title-result'
         self.assertEqual((await self.client.post(claim_path, json={}, headers=self.owner_headers)).status, 401)
@@ -753,7 +771,7 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 200)
         self.assertEqual(await self.threads(), [{'id': chat, 'title': 'Semantic title', 'channel': 'general'}])
         self.assertEqual(await self.history(chat),
-                         [dict(opener, state='queued', answer=None, updates=[])])
+                         [dict(opener, state='queued', answer=None, updates=[], sent_at=receipt['sent_at'])])
         self.assertEqual(await self.pages('inbox'), [])
 
     async def test_channels(self):

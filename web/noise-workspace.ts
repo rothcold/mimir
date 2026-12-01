@@ -140,7 +140,7 @@ type Commands = {
 	start_thread: [
 		{ channel: string; message: Send },
 		"thread_started",
-		Omit<Chat, "archived"> & { fresh: boolean },
+		Omit<Chat, "archived"> & { fresh: boolean; sent_at?: number },
 	];
 	rename_thread: [
 		{ id: string; title: string },
@@ -160,7 +160,7 @@ type Commands = {
 	send_turn: [
 		{ chat: string; message: Send },
 		"turn_sent",
-		{ id: string; fresh: boolean },
+		{ id: string; fresh: boolean; sent_at?: number },
 	];
 	release_turn: [{ chat: string; id: string }, "ok", object];
 	decide_approval: [{ chat: string; id: string; choice: Choice }, "ok", object];
@@ -624,7 +624,7 @@ export class WorkspaceClient {
 		chat: string,
 		draft: Draft,
 		attachments: Attachment[],
-		fresh: boolean,
+		{ fresh, sent_at }: { fresh: boolean; sent_at?: number },
 	) {
 		if (!this.supports("history_window_v1") || !this.authorized) return;
 		this.historyCache.recordReceipt(chat, {
@@ -633,6 +633,7 @@ export class WorkspaceClient {
 			attachments,
 			state: "queued",
 			answer: null,
+			sent_at,
 			fresh,
 		});
 	}
@@ -722,7 +723,7 @@ export class WorkspaceClient {
 			message: message(draft),
 		});
 		if (receipt.id !== draft.id) throw new Error("Invalid Noise send receipt.");
-		this.recordTurnReceipt(chat, draft, attachments, receipt.fresh);
+		this.recordTurnReceipt(chat, draft, attachments, receipt);
 		return "turn";
 	}
 	upload(file: File, purpose: "turn" | "avatar", signal?: AbortSignal) {

@@ -406,6 +406,7 @@ fn execute(
                 title: receipt.title,
                 channel: receipt.channel,
                 fresh: receipt.fresh,
+                sent_at: receipt.sent_at,
             }
         }
         Request::RenameThread { id, title } => {
@@ -497,6 +498,7 @@ fn execute(
             Outcome::TurnSent {
                 id: receipt.id.to_string(),
                 fresh: receipt.fresh,
+                sent_at: receipt.sent_at,
             }
         }
         Request::ReleaseTurn { chat, id } => {

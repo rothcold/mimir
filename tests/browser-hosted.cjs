@@ -18,11 +18,11 @@ const turns = (page) => page.locator("#turns article[data-turn]");
 const reply = (page) => page.locator("#compose [contenteditable=true]");
 const nonce = randomUUID().slice(0, 8);
 
-async function screenshots(page, name) {
+async function screenshots(page, name, timeSelector) {
 	if (!process.env.SHOTS) return;
 	for (const width of [1100, 375]) {
 		await page.setViewportSize({ width, height: 820 });
-		await themeScreens(page, `${name}-${width}`, [["h1"]]);
+		await themeScreens(page, `${name}-${width}`, [["h1"], ...(timeSelector ? [[timeSelector]] : [])]);
 	}
 	await page.setViewportSize({ width: 1100, height: 820 });
 }
@@ -115,6 +115,40 @@ async function sendReply(page, text) {
 	await page.locator("#turns").getByText(text, { exact: true }).waitFor();
 }
 
+async function recordedTime(locator, before) {
+	await locator.waitFor();
+	const iso = await locator.getAttribute("datetime");
+	assert.match(iso, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$/);
+	const expected = await locator.evaluate((time) => new Intl.DateTimeFormat(undefined, {
+		dateStyle: "medium", timeStyle: "short",
+	}).format(new Date(time.dateTime)));
+	assert.equal(await locator.textContent(), expected, "visible label uses this browser's locale and zone");
+	if (before !== undefined) {
+		const recorded = Date.parse(iso);
+		assert.ok(recorded >= Math.floor(before / 1000) * 1000 && recorded <= Date.now(), "real server capture is within the commit interval");
+	}
+	return iso;
+}
+
+const ownerTime = (row) => row.locator(".user-turn .speaker time.message-time");
+const answerTime = (row) => row.locator(".assistant-turn .speaker time.message-time");
+
+async function checkTimeLayout(page, row) {
+	for (const width of [1100, 375]) {
+		await page.setViewportSize({ width, height: 820 });
+		await row.scrollIntoViewIfNeeded();
+		const fits = await row.evaluate((article) => {
+			const history = article.closest("#turns").getBoundingClientRect();
+			return [...article.querySelectorAll("time")].every((time) => {
+				const box = time.getBoundingClientRect();
+				return box.width > 0 && box.left >= history.left && box.right <= history.right;
+			});
+		});
+		assert.ok(fits, `conversation timestamps fit the ${width}px viewport`);
+	}
+	await page.setViewportSize({ width: 1100, height: 820 });
+}
+
 async function createHistory(page, count) {
 	await openHash(page, "channel/general");
 	const create = page.locator("#create [contenteditable=true]");
@@ -124,10 +158,13 @@ async function createHistory(page, count) {
 	await create.press("Enter");
 	await page.locator("#turns").getByText(label(1), { exact: true }).waitFor();
 	const chat = new URL(page.url()).hash.slice(1);
-	const firstTurn = await turns(page).first().getAttribute("data-turn");
+	const firstRow = turns(page).first();
+	const firstTurn = await firstRow.getAttribute("data-turn");
+	const firstSent = await recordedTime(ownerTime(firstRow));
+	assert.equal(await answerTime(firstRow).count(), 0, "pending reply placeholder has no timestamp");
 	assert.match(chat, /^[0-9a-f-]{36}$/);
 	for (let i = 2; i <= count; i++) await sendReply(page, label(i));
-	return { chat, label, count, firstTurn };
+	return { chat, label, count, firstTurn, firstSent };
 }
 
 async function firstVisibleTurn(page) {
@@ -150,6 +187,7 @@ async function verifyLatestPage(page, fixture, requestCount) {
 		return el.scrollHeight - el.clientHeight - el.scrollTop < 48;
 	});
 	assert.equal(await turns(page).count(), 20, `${count}-turn exact cold page size`);
+	assert.equal(await ownerTime(turns(page)).count(), 20, "each projected latest-page owner row has its time");
 	assert.equal(await turns(page).first().getByText(label(count - 19), { exact: true }).count(), 1);
 	assert.equal(await page.locator("#turns").getByText(label(1), { exact: true }).count(), 0, "oldest row was not prefetched");
 	const coldRecords = requestCount() - before;
@@ -170,7 +208,7 @@ async function verifyLatestPage(page, fixture, requestCount) {
 	}, anchor);
 	await page.getByRole("button", { name: "Jump to latest" }).click();
 	await page.locator("#turns").getByText(label(count), { exact: true }).waitFor();
-	await screenshots(page, `official-latest-history-${count}`);
+	await screenshots(page, `official-latest-history-${count}`, ".user-turn time.message-time");
 
 	await settingsLink(page).click();
 	await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
@@ -234,11 +272,36 @@ async function checkLateFinal(primary, reader, fixture, cert) {
 	assert.equal(turn.chat, fixture.chat);
 	await connectorPost(cert, token, "admission", { id: turn.id, accepted: true }, connection);
 	await primary.getByText(/^Authorized\. Last contact /).waitFor();
+	await openHash(primary, fixture.chat);
+	const primaryRow = turns(primary).filter({ hasText: fixture.label(1) });
+	const earlier = primary.getByRole("button", { name: "Load earlier messages", exact: true });
+	await earlier.evaluate((button) => button.click());
+	await primary.waitForFunction(() => document.querySelectorAll("#turns [data-turn]").length === 40);
+	await earlier.evaluate((button) => button.click());
+	await primaryRow.waitFor();
+	const beforeActivity = Date.now();
+	for (const kind of ["progress", "commentary"]) {
+		await connectorPost(cert, token, "update", { chat: turn.chat, turn: turn.id, id: `fixture-${kind}`, kind, text: `Fixture ${kind}` }, connection);
+	}
+	await primaryRow.scrollIntoViewIfNeeded();
+	const activity = primaryRow.locator(".activity-list");
+	await activity.getByText("Fixture progress", { exact: true }).waitFor();
+	await activity.getByText("Fixture commentary", { exact: true }).waitFor();
+	for (const time of await activity.locator("time").all()) await recordedTime(time, beforeActivity);
+	assert.equal(await activity.locator("time").count(), 2);
+	assert.equal(await answerTime(primaryRow).count(), 0, "activity is not a final reply");
+	await screenshots(primary, "official-history-activity-time", ".activity-list time.message-time");
+	const replacement = await connectorPost(cert, token, "connect");
+	await primaryRow.getByText("Stop waiting and continue in this thread", { exact: true }).click();
+	await primaryRow.getByRole("button", { name: "Confirm and continue" }).click();
+	await primaryRow.getByText(/^Stopped waiting/).waitFor();
+	assert.equal(await answerTime(primaryRow).count(), 0, "released turn has no final yet");
 
 	drop();
 	await reader.getByRole("heading", { name: "Connection lost" }).waitFor();
 	assert.equal(await turns(reader).count(), 0, "disconnect purges the private view");
 	const marker = `Hosted ${nonce} late reply to the first turn`;
+	const beforeFinal = Date.now();
 	await connectorPost(cert, token, "final", { chat: turn.chat, id: turn.id, text: marker }, connection);
 	await reader.getByRole("button", { name: "Reconnect", exact: true }).click();
 	await latest.waitFor();
@@ -254,17 +317,35 @@ async function checkLateFinal(primary, reader, fixture, cert) {
 	await older.evaluate((button) => button.click());
 	await reader.waitForFunction(() => document.querySelectorAll("#turns [data-turn]").length === 40);
 	await older.evaluate((button) => button.click());
-	const final = reader.locator(`#turns [data-turn="${turn.id}"]`).getByText(marker, { exact: true });
+	const finalRow = reader.locator(`#turns [data-turn="${turn.id}"]`);
+	const final = finalRow.getByText(marker, { exact: true });
 	await final.waitFor();
+	await finalRow.getByText("Late reply after you stopped waiting", { exact: true }).waitFor();
+	assert.equal(await recordedTime(ownerTime(finalRow)), fixture.firstSent);
+	assert.ok(await recordedTime(answerTime(finalRow), beforeFinal) > fixture.firstSent);
 	assert.equal(await reader.locator("#turns").getByText(marker, { exact: true }).count(), 1, "late final appears on its original turn exactly once");
 	assert.equal(await reader.getByRole("link", { name: "Notifications 1 unread" }).count(), 1, "fetching earlier pages is not a receipt");
 	await reader.bringToFront();
 	await final.scrollIntoViewIfNeeded();
 	await reader.getByRole("link", { name: "Notifications 0 unread" }).waitFor();
-	await screenshots(reader, "official-history-late-final");
+	await checkTimeLayout(reader, finalRow);
+	await screenshots(reader, "official-history-late-final", ".assistant-turn .speaker time.message-time");
 	await reader.getByRole("link", { name: /Notifications [0-9]+ unread/ }).click();
 	await event.getByText(/ · Read$/).waitFor();
 
+	const deliveryId = randomUUID();
+	const delivery = `Hosted ${nonce} unsolicited delivery`;
+	const beforePush = Date.now();
+	await connectorPost(cert, token, "push", { chat: turn.chat, id: deliveryId, text: delivery }, replacement.connection);
+	await openHash(reader, fixture.chat);
+	const deliveryRow = reader.locator(`#turns [data-turn="${deliveryId}"]`);
+	await deliveryRow.getByText(delivery, { exact: true }).waitFor();
+	assert.equal(await deliveryRow.locator(".user-turn").count(), 0, "push has no owner row");
+	await recordedTime(answerTime(deliveryRow), beforePush);
+	await checkTimeLayout(reader, deliveryRow);
+	await screenshots(reader, "official-history-delivery-time", ".assistant-turn .speaker time.message-time");
+
+	await settingsLink(primary).click();
 	await primary.getByRole("region", { name: "Hermes integration" }).getByRole("button", { name: "Revoke", exact: true }).click();
 	await primary.getByRole("button", { name: "Revoke Hermes access" }).click();
 	await primary.getByText("Not authorized.", { exact: true }).waitFor();
@@ -282,7 +363,7 @@ async function main() {
 	if (process.env.SHOTS) await mkdir(process.env.SHOTS, { recursive: true });
 	const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: [`--ignore-certificate-errors-spki-list=${spki}`] });
 	try {
-		const options = { viewport: { width: 1100, height: 820 }, colorScheme: "dark" };
+		const options = { viewport: { width: 1100, height: 820 }, colorScheme: "dark", locale: "en-US", timezoneId: "America/Los_Angeles" };
 		const writer = await browser.newContext(options);
 		const primary = await writer.newPage();
 		await primary.goto(origin);
@@ -303,7 +384,7 @@ async function main() {
 		const first = await createHistory(primary, 48);
 		const second = await createHistory(primary, 128);
 
-		const reader = await browser.newContext(options);
+		const reader = await browser.newContext({ ...options, timezoneId: "Asia/Tokyo" });
 		const page = await reader.newPage();
 		let requests = 0;
 		page.on("websocket", (socket) => socket.on("framesent", () => { requests++; }));
@@ -313,11 +394,29 @@ async function main() {
 		await verifyLatestPage(page, first, () => requests);
 		await verifyLatestPage(page, second, () => requests);
 		const marker = `Hosted ${nonce} cross-device append`;
+		await primary.evaluate((markerText) => {
+			const timeline = document.getElementById("turns");
+			const observer = new MutationObserver(() => {
+				const owner = [...timeline.querySelectorAll(".user-turn")].find((row) => row.querySelector(".message")?.textContent === markerText);
+				if (!owner) return;
+				observer.disconnect();
+				window.fixtureFirstOwnerTime = owner.querySelector("time")?.dateTime ?? null;
+			});
+			observer.observe(timeline, { childList: true, subtree: true });
+		}, marker);
+		const beforeSend = Date.now();
 		const start = performance.now();
 		await sendReply(primary, marker);
 		console.log(`Hosted send to visible owner row: ${Math.round(performance.now() - start)} ms`);
 		await page.locator("#turns").getByText(marker, { exact: true }).waitFor();
 		assert.equal(await page.locator("#turns").getByText(marker, { exact: true }).count(), 1);
+		const writerRow = turns(primary).filter({ hasText: marker });
+		const readerRow = turns(page).filter({ hasText: marker });
+		const persisted = await recordedTime(ownerTime(readerRow), beforeSend);
+		await primary.waitForFunction(() => "fixtureFirstOwnerTime" in window);
+		assert.equal(await primary.evaluate(() => window.fixtureFirstOwnerTime), persisted, "the first visible owner time matches the independent device's persisted history");
+		assert.equal(await recordedTime(ownerTime(writerRow)), persisted, "receipt reconciliation keeps the persisted time");
+		assert.notEqual(await ownerTime(writerRow).textContent(), await ownerTime(readerRow).textContent(), "different browser zones show different labels for the same instant");
 		if (checkpoint === "full") await checkLateFinal(primary, page, first, cert);
 
 		await settingsLink(primary).click();

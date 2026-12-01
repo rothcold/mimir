@@ -27,6 +27,7 @@ pub struct Receipt {
     pub channel: String,
     pub id: Uuid,
     pub fresh: bool,
+    pub sent_at: Option<i64>,
 }
 pub struct Claim {
     pub id: Uuid,
@@ -254,7 +255,7 @@ impl Store {
                 return Err(Error::Conflict("Push identifier has different input"));
             }
             check_thread(tx,chat,false)?;
-            tx.execute("INSERT INTO host_turns(id,chat,text,state,answer,origin) VALUES($1,$2,'','answered',$3,'push')", &[&id,&chat,&text])?;
+            tx.execute("INSERT INTO host_turns(id,chat,text,state,answer,origin,sent_at,answered_at) VALUES($1,$2,'','answered',$3,'push',NULL,floor(extract(epoch FROM clock_timestamp()))::bigint)", &[&id,&chat,&text])?;
             notify(tx,id,text)?;
             Ok(true)
         })
@@ -270,7 +271,15 @@ impl Store {
     ) -> Result<Vec<(i64, TurnUpdate)>> {
         self.with_device(scope,|tx| {
             if tx.query_opt("SELECT 1 FROM host_turns WHERE id=$1 AND chat=$2", &[&turn,&chat])?.is_none() { return Err(Error::Missing); }
-            Ok(tx.query("SELECT seq,id,kind,text FROM host_updates WHERE turn=$1 AND seq>$2 ORDER BY seq LIMIT $3", &[&turn,&after,&limit(amount)])?.into_iter().map(|r| (r.get(0),TurnUpdate { id:r.get(1),kind:if r.get::<_,&str>(2)=="progress" {UpdateKind::Progress} else {UpdateKind::Commentary},text:r.get(3),choices:Vec::new() })).collect())
+            tx.query("SELECT seq,id,kind,text,recorded_at FROM host_updates WHERE turn=$1 AND seq>$2 ORDER BY seq LIMIT $3", &[&turn,&after,&limit(amount)])?.into_iter().map(|r| {
+                Ok((r.get(0), TurnUpdate {
+                    id: r.get(1),
+                    kind: if r.get::<_, &str>(2) == "progress" { UpdateKind::Progress } else { UpdateKind::Commentary },
+                    text: r.get(3),
+                    recorded_at: r.try_get(4)?,
+                    choices: Vec::new(),
+                }))
+            }).collect()
         })
     }
 
@@ -330,9 +339,9 @@ impl Store {
     ) -> Result<Option<(Uuid, TurnUpdate)>> {
         self.inspect_integration(integration, |tx, i| {
             if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) { return Ok(None); }
-            let rows = tx.query("SELECT u.turn,u.id,u.text FROM host_updates u JOIN host_turns t ON t.id=u.turn WHERE u.id=$1 AND u.kind='progress' AND t.chat=$2 AND t.state='accepted' AND t.claim_generation=$3 AND t.claim_epoch=$4 AND t.claim_handle=$5 LIMIT 2", &[&id,&chat,&i.generation,&i.epoch,&&i.connection[..]])?;
+            let rows = tx.query("SELECT u.turn,u.id,u.text,u.recorded_at FROM host_updates u JOIN host_turns t ON t.id=u.turn WHERE u.id=$1 AND u.kind='progress' AND t.chat=$2 AND t.state='accepted' AND t.claim_generation=$3 AND t.claim_epoch=$4 AND t.claim_handle=$5 LIMIT 2", &[&id,&chat,&i.generation,&i.epoch,&&i.connection[..]])?;
             let [row] = rows.as_slice() else { return Ok(None); };
-            Ok(Some((row.get(0),TurnUpdate {id:row.get(1), kind:UpdateKind::Progress,text:row.get(2),choices:Vec::new()})))
+            Ok(Some((row.get(0),TurnUpdate {id:row.get(1), kind:UpdateKind::Progress,text:row.get(2),recorded_at:row.try_get(3)?,choices:Vec::new()})))
         })
     }
 
@@ -535,7 +544,7 @@ fn commit_final(
     ) {
         return Err(Error::Conflict("Claim cannot accept this final"));
     }
-    tx.execute("UPDATE host_turns SET state=CASE WHEN state='released' THEN 'released' ELSE 'answered' END,answer=$1,revision=nextval('host_revision') WHERE id=$2", &[&text,&turn])?;
+    tx.execute("UPDATE host_turns SET state=CASE WHEN state='released' THEN 'released' ELSE 'answered' END,answer=$1,answered_at=floor(extract(epoch FROM clock_timestamp()))::bigint,revision=nextval('host_revision') WHERE id=$2", &[&text,&turn])?;
     notify(tx, turn, text)?;
     Ok(true)
 }
@@ -579,8 +588,8 @@ fn owner_capability(
 
 fn receipt(tx: &mut Transaction<'_>, chat: Uuid, id: Uuid, fresh: bool) -> Result<Receipt> {
     let row = tx.query_one(
-        "SELECT title,channel FROM host_threads WHERE id=$1",
-        &[&chat],
+        "SELECT c.title,c.channel,t.sent_at FROM host_threads c JOIN host_turns t ON t.chat=c.id WHERE t.id=$1",
+        &[&id],
     )?;
     Ok(Receipt {
         chat,
@@ -588,5 +597,6 @@ fn receipt(tx: &mut Transaction<'_>, chat: Uuid, id: Uuid, fresh: bool) -> Resul
         fresh,
         title: row.get(0),
         channel: row.get(1),
+        sent_at: row.try_get(2)?,
     })
 }

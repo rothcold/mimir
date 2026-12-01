@@ -51,7 +51,7 @@ impl Store {
     ) -> Result<Vec<(i64, Turn)>> {
         self.with_device(scope, |tx| {
             check_thread(tx,chat,false)?;
-            let rows = tx.query("SELECT seq,id,text,state,answer FROM host_turns WHERE chat=$1 AND seq>$2 ORDER BY seq LIMIT 2", &[&chat,&after])?;
+            let rows = tx.query("SELECT seq,id,text,state,answer,sent_at,answered_at FROM host_turns WHERE chat=$1 AND seq>$2 ORDER BY seq LIMIT 2", &[&chat,&after])?;
             Ok(project(tx,&rows)?.into_iter().map(|(seq,_,turn)| (seq,turn)).collect())
         })
     }
@@ -69,7 +69,7 @@ impl Store {
             let before = boundary.map(|(seq, _)| seq);
             let head = match boundary { Some((_, head)) => head, None => highwater(tx,chat)? };
             let since = encode(&key,CHANGES,chat,head,0);
-            let rows = tx.query("SELECT seq,id,text,state,answer FROM host_turns WHERE chat=$1 AND ($2::bigint IS NULL OR seq<$2) ORDER BY seq DESC LIMIT 21", &[&chat,&before])?;
+            let rows = tx.query("SELECT seq,id,text,state,answer,sent_at,answered_at FROM host_turns WHERE chat=$1 AND ($2::bigint IS NULL OR seq<$2) ORDER BY seq DESC LIMIT 21", &[&chat,&before])?;
             let updated = updated_turns(tx,&rows)?;
             let mut out = LatestHistory { items: Vec::new(), older: None, since };
             let mut previous = None;
@@ -102,7 +102,7 @@ impl Store {
             let key = cursor_key(tx)?;
             let head = highwater(tx,chat)?;
             let Some((after,_)) = decode(&key,since,CHANGES,chat).filter(|(v,_)| *v <= head) else { return Ok(HistoryChanges::HistoryReset); };
-            let rows = tx.query("SELECT seq,revision,id,text,state,answer FROM host_turns WHERE chat=$1 AND revision>$2 ORDER BY revision LIMIT 21", &[&chat,&after])?;
+            let rows = tx.query("SELECT seq,revision,id,text,state,answer,sent_at,answered_at FROM host_turns WHERE chat=$1 AND revision>$2 ORDER BY revision LIMIT 21", &[&chat,&after])?;
             let updated = updated_turns(tx,&rows)?;
             let mut items = Vec::new();
             let mut more = false;
@@ -235,6 +235,8 @@ fn project(tx: &mut Transaction<'_>, turns: &[Row]) -> Result<Vec<(i64, Uuid, Tu
                     id: id.to_string(),
                     text: row.get("text"),
                     answer: row.get("answer"),
+                    sent_at: row.try_get("sent_at")?,
+                    answered_at: row.try_get("answered_at")?,
                     attachments: files.remove(&id).unwrap_or_default(),
                     state: match row.get::<_, &str>("state") {
                         "queued" => TurnState::Queued,
