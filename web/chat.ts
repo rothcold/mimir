@@ -33,6 +33,7 @@ export type TurnUpdate = {
 	id: string;
 	kind: "progress" | "commentary";
 	choices?: ("once" | "session" | "deny")[];
+	recorded_at?: number;
 	text: string;
 };
 export type Turn = Pick<Draft, "id" | "text"> & {
@@ -45,6 +46,8 @@ export type Turn = Pick<Draft, "id" | "text"> & {
 		| "released"
 		| "answered";
 	answer: string | null;
+	sent_at?: number;
+	answered_at?: number;
 	updates: TurnUpdate[];
 };
 export function requestFor(

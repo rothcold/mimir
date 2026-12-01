@@ -192,3 +192,52 @@ fn password_requests_require_verified_matching_pin_without_advancing_nonce_on_re
     );
     Ok(())
 }
+
+#[test]
+fn message_times_are_optional_v1_epoch_seconds() -> TestResult {
+    let absent = json!({"id":"fixture", "text":"Example", "state":"released", "answer":"Late reply", "attachments":[]});
+    let mut known = absent.clone();
+    known["sent_at"] = json!(1_700_000_000);
+    known["answered_at"] = json!(1_700_000_180);
+    let turn: v1::Turn = serde_json::from_value(known.clone())?;
+    assert_eq!(turn.sent_at, Some(1_700_000_000));
+    assert_eq!(turn.answered_at, Some(1_700_000_180));
+    assert_eq!(serde_json::to_value(turn)?, known);
+    assert_eq!(
+        serde_json::to_value(serde_json::from_value::<v1::Turn>(absent.clone())?)?,
+        absent
+    );
+
+    for mut sample in [
+        json!({"type":"thread_started","id":"fixture","title":"Example","channel":"general","fresh":true}),
+        json!({"type":"turn_sent","id":"fixture","fresh":false}),
+    ] {
+        assert_eq!(
+            serde_json::to_value(serde_json::from_value::<Outcome>(sample.clone())?)?,
+            sample
+        );
+        sample["sent_at"] = json!(1_700_000_000);
+        let decoded: Outcome = serde_json::from_value(sample.clone())?;
+        assert!(matches!(
+            decoded,
+            Outcome::ThreadStarted {
+                sent_at: Some(1_700_000_000),
+                ..
+            } | Outcome::TurnSent {
+                sent_at: Some(1_700_000_000),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(decoded)?, sample);
+    }
+    let mut update = json!({"id":"progress","kind":"progress","text":"Working","choices":[]});
+    assert_eq!(
+        serde_json::to_value(serde_json::from_value::<v1::TurnUpdate>(update.clone())?)?,
+        update
+    );
+    update["recorded_at"] = json!(1_700_000_060);
+    let decoded: v1::TurnUpdate = serde_json::from_value(update.clone())?;
+    assert_eq!(decoded.recorded_at, Some(1_700_000_060));
+    assert_eq!(serde_json::to_value(decoded)?, update);
+    Ok(())
+}

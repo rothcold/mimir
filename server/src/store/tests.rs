@@ -6,7 +6,16 @@ fn empty() -> Result<Connection> {
     Ok(db)
 }
 
+fn drop_message_times(db: &Connection) -> SqlResult<()> {
+    db.execute_batch(
+        "ALTER TABLE turns DROP COLUMN sent_at;
+         ALTER TABLE turns DROP COLUMN answered_at;
+         ALTER TABLE turn_updates DROP COLUMN recorded_at;",
+    )
+}
+
 fn restore_v4_shape(db: &Connection) -> SqlResult<()> {
+    drop_message_times(db)?;
     db.execute_batch(
         "DROP TABLE thread_title_jobs; DROP TABLE backend_profiles; DROP TABLE identities; DROP TABLE attachments;
         ALTER TABLE placement DROP COLUMN original_channel;
@@ -267,7 +276,7 @@ fn version_three_adds_device_sessions_without_touching_workspace() -> Result<()>
          INSERT INTO notifications VALUES ('turn',0);",
     )?;
     init(&mut db)?;
-    assert_eq!(count(&db, "PRAGMA user_version", [])?, 7);
+    assert_eq!(count(&db, "PRAGMA user_version", [])?, 8);
     assert_eq!(count(&db, "SELECT count(*) FROM device_sessions", [])?, 0);
     assert_eq!(
         count(
@@ -310,7 +319,7 @@ fn version_four_migrates_move_and_preserves_original_enqueue_receipt_and_notific
     restore_v4_shape(&db)?;
     init(&mut db)?;
     init(&mut db)?;
-    assert_eq!(count(&db, "PRAGMA user_version", [])?, 7);
+    assert_eq!(count(&db, "PRAGMA user_version", [])?, 8);
     assert!(matches!(
         move_thread(&db, "missing", &to),
         Err(Error::Missing)
@@ -332,7 +341,7 @@ fn version_four_migrates_move_and_preserves_original_enqueue_receipt_and_notific
         receipt,
         (
             false,
-            json!({"id":"chat","title":"Original title","channel":to})
+            json!({"id":"chat","title":"Original title","channel":to,"sent_at":null})
         )
     );
     assert!(enqueue(&mut db, "chat", "chat", "Original title", Some(&to), &[]).is_err());
@@ -366,11 +375,12 @@ fn attachments_link_atomically_and_only_exact_replay_can_reuse_them() -> Result<
     }
     let ids = &["file", "other"];
     let first = enqueue(&mut db, "chat", "chat", "", Some("general"), ids)?;
+    let sent_at = first.1["sent_at"].as_i64().ok_or(Error::Missing)?;
     assert_eq!(
         first,
         (
             true,
-            json!({"id":"chat","title":"A Report.pdf","channel":"general"})
+            json!({"id":"chat","title":"A Report.pdf","channel":"general","sent_at":sent_at})
         )
     );
     assert_eq!(
@@ -431,6 +441,7 @@ fn version_six_adds_independent_archive_flags_and_previews_without_creating_noti
     mark_reply_read(&db, "chat", "chat")?;
     move_thread(&db, "chat", "general")?;
     let before = history(&db, "chat")?;
+    drop_message_times(&db)?;
     db.execute_batch(
         "ALTER TABLE channels DROP COLUMN archived;
         ALTER TABLE chats DROP COLUMN archived;
@@ -439,7 +450,7 @@ fn version_six_adds_independent_archive_flags_and_previews_without_creating_noti
     )?;
 
     init(&mut db)?;
-    assert_eq!(count(&db, "PRAGMA user_version", [])?, 7);
+    assert_eq!(count(&db, "PRAGMA user_version", [])?, 8);
     assert_eq!(history(&db, "chat")?, before);
     let directory = archive::directory(&db)?;
     assert_eq!(
@@ -464,5 +475,108 @@ fn version_six_adds_independent_archive_flags_and_previews_without_creating_noti
     init(&mut db)?;
     assert_eq!(archive::directory(&db)?, archived);
     assert_eq!(history(&db, "chat")?, before);
+    Ok(())
+}
+
+#[test]
+fn message_times_upgrade_v7_without_backfill_and_preserve_first_commit() -> Result<()> {
+    let mut db = empty()?;
+    enqueue(&mut db, "old", "old", "Old question", Some("general"), &[])?;
+    claim(&mut db)?;
+    record_update(
+        &mut db,
+        "old",
+        Some("old"),
+        "old-update",
+        "commentary",
+        "Old note",
+    )?;
+    finish(&mut db, "old", "old", "Old reply")?;
+    drop_message_times(&db)?;
+    db.pragma_update(None, "user_version", 7)?;
+    init(&mut db)?;
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM turns WHERE sent_at IS NOT NULL OR answered_at IS NOT NULL",
+            []
+        )?,
+        0
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM turn_updates WHERE recorded_at IS NOT NULL",
+            []
+        )?,
+        0
+    );
+
+    let (fresh, receipt) = enqueue(&mut db, "old", "new", "New question", None, &[])?;
+    assert!(fresh);
+    let sent_at = receipt["sent_at"].as_i64().ok_or(Error::Missing)?;
+    assert!(sent_at > 0);
+    claim(&mut db)?;
+    admission(&db, "new", true)?;
+    record_update(&mut db, "old", Some("new"), "note", "progress", "New note")?;
+    let recorded_at: i64 = db.query_row(
+        "SELECT recorded_at FROM turn_updates WHERE id='note'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(recorded_at >= sent_at);
+    // Let the clock advance so a retry that rewrites the time would fail this test.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    record_update(
+        &mut db,
+        "old",
+        Some("new"),
+        "note",
+        "progress",
+        "New note edited",
+    )?;
+    let (fresh, retry) = enqueue(&mut db, "old", "new", "New question", None, &[])?;
+    assert!(!fresh);
+    assert_eq!(retry["sent_at"].as_i64(), Some(sent_at));
+    let update = rows(
+        &db,
+        "SELECT recorded_at,text FROM turn_updates WHERE id='note'",
+        [],
+    )?
+    .pop()
+    .ok_or(Error::Missing)?;
+    assert_eq!(
+        update,
+        json!({"recorded_at":recorded_at,"text":"New note edited"})
+    );
+    interrupt(&db)?;
+    stop_waiting(&db, "old", "new")?;
+    finish(&mut db, "old", "new", "Late reply")?;
+    push(&mut db, "old", "push", "Delivery")?;
+    let times = |db: &Connection| {
+        rows(
+            db,
+            "SELECT sent_at,answered_at,state FROM turns WHERE id IN ('new','push') ORDER BY rowid",
+            [],
+        )
+    };
+    let first = times(&db)?;
+    assert_eq!(first[0]["sent_at"].as_i64(), Some(sent_at));
+    assert_eq!(first[0]["state"], "released");
+    assert!(first[0]["answered_at"].as_i64().ok_or(Error::Missing)? > recorded_at);
+    assert!(first[1]["sent_at"].is_null());
+    assert!(first[1]["answered_at"].as_i64().ok_or(Error::Missing)? > recorded_at);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    finish(&mut db, "old", "new", "Late reply")?;
+    push(&mut db, "old", "push", "Delivery")?;
+    assert_eq!(times(&db)?, first);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM notifications WHERE request IN ('new','push')",
+            []
+        )?,
+        2
+    );
     Ok(())
 }

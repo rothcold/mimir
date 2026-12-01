@@ -93,7 +93,7 @@ function connectorIngress(cert, key, integrationPort) {
 	let authority;
 	const ingress = createTlsServer({ cert, key }, (req, res) => {
 		if (req.headers.host !== authority || req.headers.origin || req.method !== "POST" ||
-			!/^\/integration\/v1\/(?:connect|claim|admission|final)$/.test(req.url))
+			!/^\/integration\/v1\/(?:connect|claim|admission|update|final|push)$/.test(req.url))
 			return res.writeHead(403).end();
 		const headers = {
 			Host: `${address}:${integrationPort}`,

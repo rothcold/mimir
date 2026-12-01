@@ -72,6 +72,7 @@ impl Store {
             include_str!("../migrations/003_profile.sql"),
             include_str!("../migrations/004_claim_origin.sql"),
             include_str!("../migrations/005_released_final.sql"),
+            include_str!("../migrations/006_message_times.sql"),
         ];
         if current < 0 || current as usize > migrations.len() {
             return Err(Error::Conflict("Unsupported hosted database schema"));

@@ -37,4 +37,9 @@
 
 - `history_window_v1` 的 JSON 样例见 [host-v1.json](../server/noise-protocol/vectors/host-v1.json)。最新页的 `older` 用于向前翻页；仅首次最新页为增量读取提供起始 `since`，不要用旧页响应覆盖它。两种结果的行都带稳定 `order_seq`（十进制正整数字符串）和 `has_updates`（提示，不代表审批权）。增量按 UUID 合并，`more` 表示继续，`history_reset` 表示丢弃旧窗口重读；未加载旧消息的迟到 final 不得冒充最新消息。
 
+## 消息时间（Web／服务端）
+
+- `sent_at`、`answered_at`、`recorded_at` 为可选、独立的 UTC Unix 秒。历史没有可信时间时保留未知，不影响排序、游标和通知。迟到 final 在原 `released` turn 显示自己的答复时间。Web 将时间按浏览器时区显示，不用客户端时钟补值。见 [Mac 冻结契约](noise-client-contract.md#message-and-activity-times-additive-v1-fields) 与 [迁移 006／回滚](host-handtest.md#upgrade-and-rollback-for-message-times)。本项不修改 Swift 或 iOS UI。
+- `script/test-host-store` 验证 PG 迁移前历史保持未知、写入与重复请求的时间不变；`script/test-host-runtime` 用真实 Noise/TCP 验证视图及回执。`SCREENSHOTS=1 script/test-web-hosted` 在隔离 PG 与 Chromium 验证跨设备回执和时区、进度、迟到答复与主动送达。48 / 128 轮冷读均仍为 20 条和 2 个出站 Noise 记录（单次样本，非 SLA）；桌面／窄屏浅色和深色截图在 `.screenshots/web-hosted/`。
+
 各项记录实际提交、测试命令及结果；只完成子模块不等于通过端到端验收。允许本地回环作为测试默认值，不将地址范围当作授权。人工复测通过前不启动 Android、推送或发布工作。

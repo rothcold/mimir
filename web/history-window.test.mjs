@@ -184,3 +184,29 @@ test("hot page advances its verified cursor in-place and never trims an opaque o
 		"need a fresh latest cursor after growing past the cache page",
 	);
 });
+
+test("receipt times yield to canonical history and late finals keep the owner time", () => {
+	const cache = new HistoryCache();
+	const chat = "chat";
+	const sent_at = 1_700_000_000;
+	const answered_at = 1_700_000_180;
+	const owner = { ...row("owned", 2), sent_at };
+	const receipt = { ...owner, fresh: true };
+	const latest = page([row("earlier", 1)]);
+	cache.put(chat, latest);
+	cache.recordReceipt(chat, receipt);
+	assert.equal(cache.receipts(chat)[0].sent_at, sent_at);
+	const confirmed = delta([owner], "confirmed");
+	cache.advance(chat, latest.since, confirmed);
+	cache.reconcile(chat, confirmed.items);
+	assert.deepEqual(cache.receipts(chat), []);
+	assert.equal(cache.get(chat).rows[1].sent_at, sent_at);
+	const late = {
+		...owner,
+		state: "released",
+		answer: "Late reply",
+		answered_at,
+	};
+	cache.advance(chat, confirmed.since, delta([late], "settled"));
+	assert.deepEqual(cache.get(chat).rows, [latest.items[0], late]);
+});

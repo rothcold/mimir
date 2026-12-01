@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-fn database() -> TestResult<(Config, Store)> {
+fn new_database() -> TestResult<Config> {
     let socket = std::env::var_os("ROTHCOLD_HOST_TEST_PG_SOCKET")
         .ok_or("Run script/test-host-store against its disposable PostgreSQL 17 container")?;
     let mut config = Config::new();
@@ -22,6 +22,11 @@ fn database() -> TestResult<(Config, Store)> {
     let name = format!("fixture_{}", Uuid::new_v4().simple());
     root.batch_execute(&format!("CREATE DATABASE {name}"))?;
     config.dbname(&name);
+    Ok(config)
+}
+
+fn database() -> TestResult<(Config, Store)> {
+    let config = new_database()?;
     let mut store = Store::new(config.connect(NoTls)?);
     store.migrate()?;
     Ok((config, store))
@@ -1170,5 +1175,181 @@ fn admission_acks_exact_retries_and_early_final_without_reopening_claims() -> Te
         store.admit_wire(&integration, first, true),
         Err(Error::Unauthorized)
     );
+    Ok(())
+}
+
+#[test]
+fn message_times_migrate_v5_and_project_distinct_idempotent_commits() -> TestResult {
+    use rothcold_host_store::{Enqueue, HistoryChanges};
+    use v1::{TurnState, UpdateKind};
+
+    let config = new_database()?;
+    let mut db = config.connect(NoTls)?;
+    let mut tx = db.transaction()?;
+    tx.batch_execute("CREATE TABLE host_schema (version integer PRIMARY KEY)")?;
+    for (version, sql) in [
+        include_str!("../server/host-store/migrations/001_identity.sql"),
+        include_str!("../server/host-store/migrations/002_workspace.sql"),
+        include_str!("../server/host-store/migrations/003_profile.sql"),
+        include_str!("../server/host-store/migrations/004_claim_origin.sql"),
+        include_str!("../server/host-store/migrations/005_released_final.sql"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        tx.batch_execute(sql)?;
+        tx.execute(
+            "INSERT INTO host_schema VALUES ($1)",
+            &[&(version as i32 + 1)],
+        )?;
+    }
+    let chat = Uuid::new_v4();
+    let recent = Uuid::new_v4();
+    tx.execute("INSERT INTO host_threads(id,channel,original_channel,title) VALUES($1,'general','general','Legacy thread')", &[&chat])?;
+    tx.execute("INSERT INTO host_turns(id,chat,text,state,answer,origin,origin_channel) VALUES($1,$1,'Earlier question','answered','Earlier answer','start','general')", &[&chat])?;
+    tx.execute("INSERT INTO host_turns(id,chat,text,state,origin) VALUES($1,$2,'Earlier queued question','queued','send')", &[&recent,&chat])?;
+    tx.execute("INSERT INTO host_updates(turn,id,kind,text) VALUES($1,'old-note','commentary','Earlier note')", &[&chat])?;
+    tx.commit()?;
+
+    let mut store = Store::new(config.connect(NoTls)?);
+    store.migrate()?;
+    store.migrate()?;
+    assert_eq!(
+        db.query_one("SELECT max(version) FROM host_schema", &[])?
+            .try_get::<_, i32>(0)?,
+        6
+    );
+    store.create_account(USER, PASSWORD)?;
+    let scope = store.login_native(&PIN, USER, PASSWORD, "observer")?.scope;
+    let legacy = store.history(&scope, chat, 0)?;
+    assert_eq!(legacy.len(), 2);
+    for (_, row) in &legacy {
+        assert_eq!((row.sent_at, row.answered_at), (None, None));
+    }
+    let retry = store.enqueue(
+        &scope,
+        Enqueue::Start { channel: "general" },
+        chat,
+        "Earlier question",
+        &[],
+    )?;
+    assert!(!retry.fresh);
+    assert_eq!(retry.sent_at, None);
+    let updates = store.turn_updates(&scope, chat, chat, 0, 2)?;
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].1.recorded_at, None);
+
+    let token = store.issue_integration(&scope)?;
+    let connection = store.connect_integration(&token, false)?;
+    let integration = store.authenticate_integration(&token, &connection)?;
+    let previously_queued = store
+        .claim(&integration)?
+        .ok_or("missing pre-migration claim")?;
+    assert_eq!(previously_queued.id, recent);
+    assert!(store.final_claim(&token, &connection, chat, recent, "First recorded reply")?);
+    let page = store.latest_history(&scope, chat, None)?;
+    assert_eq!(page.items[1].turn.sent_at, None);
+    assert!(page.items[1].turn.answered_at.is_some());
+
+    let owner = Uuid::new_v4();
+    let push = Uuid::new_v4();
+    let clock_sql = "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint";
+    let before_enqueue: i64 = db.query_one(clock_sql, &[])?.try_get(0)?;
+    let receipt = store.enqueue(&scope, Enqueue::Send { chat }, owner, "New question", &[])?;
+    let sent_at = receipt.sent_at.ok_or("missing enqueue time")?;
+    assert!(receipt.fresh);
+    assert!((before_enqueue..=db.query_one(clock_sql, &[])?.try_get(0)?).contains(&sent_at));
+    let claim = store.claim(&integration)?.ok_or("missing new claim")?;
+    assert_eq!(claim.id, owner);
+    store.admit(&integration, chat, owner, claim.claim_id, true)?;
+    db.query_one("SELECT pg_sleep(1.1)", &[])?;
+    store.record_update(
+        &integration,
+        chat,
+        owner,
+        claim.claim_id,
+        "progress",
+        UpdateKind::Progress,
+        "New progress",
+    )?;
+    let updates = store.turn_updates(&scope, chat, owner, 0, 2)?;
+    let recorded_at = updates[0].1.recorded_at.ok_or("missing progress time")?;
+    assert!(recorded_at > sent_at);
+    db.query_one("SELECT pg_sleep(1.1)", &[])?;
+    store.record_update(
+        &integration,
+        chat,
+        owner,
+        claim.claim_id,
+        "progress",
+        UpdateKind::Progress,
+        "New progress",
+    )?;
+    assert_eq!(
+        store.turn_updates(&scope, chat, owner, 0, 2)?[0]
+            .1
+            .recorded_at,
+        Some(recorded_at)
+    );
+    let new_connection = store.connect_integration(&token, false)?;
+    store.release_turn(&scope, chat, owner)?;
+    let released = store.latest_history(&scope, chat, None)?;
+    assert_eq!(released.items[2].turn.sent_at, Some(sent_at));
+    assert_eq!(released.items[2].turn.answered_at, None);
+    assert!(store.final_claim(&token, &connection, chat, owner, "Late reply")?);
+    let replacement = store.authenticate_integration(&token, &new_connection)?;
+    db.query_one("SELECT pg_sleep(1.1)", &[])?;
+    assert!(store.push(&replacement, chat, push, "New delivery")?);
+    let first = store.latest_history(&scope, chat, None)?;
+    let answered_at = first.items[2]
+        .turn
+        .answered_at
+        .ok_or("missing final time")?;
+    let delivered_at = first.items[3]
+        .turn
+        .answered_at
+        .ok_or("missing delivery time")?;
+    assert!(sent_at < recorded_at && recorded_at < answered_at && answered_at < delivered_at);
+    db.query_one("SELECT pg_sleep(1.1)", &[])?;
+    let retry = store.enqueue(&scope, Enqueue::Send { chat }, owner, "New question", &[])?;
+    assert!(!retry.fresh);
+    assert_eq!(retry.sent_at, Some(sent_at));
+    assert!(!store.final_claim(&token, &connection, chat, owner, "Late reply")?);
+    assert!(!store.push(&replacement, chat, push, "New delivery")?);
+    let latest = store.latest_history(&scope, chat, None)?;
+    assert_eq!(latest.since, first.since);
+    let HistoryChanges::HistoryChanges { items, since, more } =
+        store.history_changes(&scope, chat, &page.since)?
+    else {
+        return Err("expected history changes".into());
+    };
+    assert!(!more);
+    assert_eq!(since, latest.since);
+    let full = store.history(&scope, chat, legacy[1].0)?;
+    assert_eq!(full.len(), 2);
+    for rows in [
+        [&latest.items[2].turn, &latest.items[3].turn],
+        [&items[0].turn, &items[1].turn],
+        [&full[0].1, &full[1].1],
+    ] {
+        assert_eq!(rows[0].id, owner.to_string());
+        assert!(matches!(rows[0].state, TurnState::Released));
+        assert_eq!(
+            (rows[0].sent_at, rows[0].answered_at),
+            (Some(sent_at), Some(answered_at))
+        );
+        assert_eq!(rows[1].id, push.to_string());
+        assert_eq!(
+            (rows[1].sent_at, rows[1].answered_at),
+            (None, Some(delivered_at))
+        );
+    }
+    let inbox: i64 = db
+        .query_one(
+            "SELECT count(*) FROM host_inbox WHERE request IN ($1,$2)",
+            &[&owner, &push],
+        )?
+        .try_get(0)?;
+    assert_eq!(inbox, 2);
     Ok(())
 }

@@ -688,7 +688,7 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
                 message: first
             }
         ),
-        Outcome::ThreadStarted { fresh: true, .. }
+        Outcome::ThreadStarted { fresh: true, sent_at: Some(sent_at), .. } if sent_at > 0
     ));
     let next = message("Second remains queued until recovery");
     let next_id = next.id.clone();
@@ -700,7 +700,7 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
                 message: next
             }
         ),
-        Outcome::TurnSent { fresh: true, .. }
+        Outcome::TurnSent { fresh: true, sent_at: Some(sent_at), .. } if sent_at > 0
     ));
     assert_eq!(adapter("claim", json!({}))["id"], chat);
     adapter("admission", json!({"id":chat,"accepted":true}));
@@ -903,11 +903,11 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
         matches!(result(&mut client, Request::Threads { include_archived: true, after: None }), Outcome::Threads { page } if page.items[0].id == "old")
     );
     assert!(
-        matches!(result(&mut client, Request::History { chat: "old".into(), after: None }), Outcome::History { page } if !page.items.is_empty())
+        matches!(result(&mut client, Request::History { chat: "old".into(), after: None }), Outcome::History { page } if !page.items.is_empty() && page.items.iter().all(|row| row.sent_at.is_none() && row.answered_at.is_none()))
     );
     let db = rusqlite::Connection::open(legacy.join("history.sqlite3")).unwrap();
     let version: u32 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }

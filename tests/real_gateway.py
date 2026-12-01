@@ -89,12 +89,16 @@ with (home/'fixture.log').open('w') as f, (home/'gateway.log').open('w') as g:
         assert client.call('slash_catalog')['catalog'] is None
         channel = client.call('create_category', name='Work')['id']
         msg={'id':str(uuid.uuid4()),'text':TITLE_CASES['opener'][0]}
-        fresh, thread = client.start(msg, channel)
-        assert fresh and thread['title'] == msg['text']
+        first = client.call('start_thread', channel=channel, message=msg)
+        thread = {k: first[k] for k in ('id', 'title', 'channel')}
+        assert first['fresh'] and thread['title'] == msg['text']
         chat=thread['id']
         second={'id':str(uuid.uuid4()),'text':'Can I also use boxes?'}
-        assert client.send(chat, second)
-        queued=[dict(m,state='queued',answer=None,updates=[]) for m in (msg,second)]
+        next_receipt = client.call('send_turn', chat=chat, message=second)
+        assert next_receipt['fresh']
+        assert all(type(receipt['sent_at']) is int for receipt in (first, next_receipt))
+        queued=[dict(m,state='queued',answer=None,updates=[],sent_at=receipt['sent_at'])
+                for m,receipt in zip((msg,second),(first,next_receipt),strict=True)]
         assert client.history(chat)==queued
         client.close()
         active = None
@@ -121,11 +125,15 @@ with (home/'fixture.log').open('w') as f, (home/'gateway.log').open('w') as g:
                                       (msg['id'],)).fetchone())
         client, _ = connect(credential)
         active = client
-        expected=[dict(m,state='answered',answer='Local fixture reply.') for m in (msg,second)]
-        await_(lambda: [{k:r[k] for k in ('id','text','state','answer')} for r in client.history(chat)] == expected)
+        expected=[dict(m,state='answered',answer='Local fixture reply.',sent_at=receipt['sent_at'])
+                  for m,receipt in zip((msg,second),(first,next_receipt),strict=True)]
+        fields = ('id','text','state','answer','sent_at')
+        await_(lambda: [{k:r[k] for k in fields} for r in client.history(chat)] == expected)
+        settled = client.history(chat)
+        assert all(type(r['answered_at']) is int and r['answered_at'] >= r['sent_at'] for r in settled)
         assert client.start(msg, channel) == (False, thread)
         assert not client.send(chat, msg)
-        assert [{k:r[k] for k in ('id','text','state','answer')} for r in client.history(chat)] == expected
+        assert client.history(chat) == settled
         events=[{'request':m['id'],'chat':chat,'channel':channel,'unread':1,
                  'title':msg['text'],'preview':'Local fixture reply.'} for m in (second,msg)]
         for _ in range(2):

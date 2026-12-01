@@ -80,7 +80,7 @@ fn history(db: &Connection, chat: &str, after: Option<v1::Cursor>) -> Result<Pag
     store::title(db, chat)?;
     page(
         db,
-        "SELECT rowid,id,text,state,answer FROM turns WHERE chat=?1 AND (?2 IS NULL OR rowid>?2) ORDER BY rowid LIMIT 2",
+        "SELECT rowid,id,text,state,answer,sent_at,answered_at FROM turns WHERE chat=?1 AND (?2 IS NULL OR rowid>?2) ORDER BY rowid LIMIT 2",
         params![chat, after.map(v1::Cursor::rowid)],
         1,
         |r| {
@@ -92,6 +92,8 @@ fn history(db: &Connection, chat: &str, after: Option<v1::Cursor>) -> Result<Pag
                 text: r.get(2)?,
                 state: decode(json!(state))?,
                 answer: r.get(4)?,
+                sent_at: r.get(5)?,
+                answered_at: r.get(6)?,
             })
         },
     )
@@ -114,7 +116,7 @@ fn updates(
         .ok_or(store::Error::Missing)?;
     page(
         db,
-        "SELECT rowid,id,kind,text FROM turn_updates WHERE turn=?1 AND (?2 IS NULL OR rowid>?2) ORDER BY rowid LIMIT 2",
+        "SELECT rowid,id,kind,text,recorded_at FROM turn_updates WHERE turn=?1 AND (?2 IS NULL OR rowid>?2) ORDER BY rowid LIMIT 2",
         params![turn, after.map(v1::Cursor::rowid)],
         1,
         |r| {
@@ -139,6 +141,7 @@ fn updates(
                 id,
                 kind: decode(json!(kind))?,
                 text: r.get(3)?,
+                recorded_at: r.get(4)?,
                 choices,
             })
         },
@@ -323,6 +326,7 @@ pub async fn execute(app: &App, hash: &Authorization, request: Request) -> Resul
                 channel: decode(item["channel"].clone())?,
                 title: decode(item["title"].clone())?,
                 fresh,
+                sent_at: item["sent_at"].as_i64(),
             }
         }
         Request::RenameThread { id, title } => {
@@ -354,7 +358,7 @@ pub async fn execute(app: &App, hash: &Authorization, request: Request) -> Resul
         },
         Request::SendTurn { chat, message: msg } => {
             let attachments = message(&msg)?;
-            let (fresh, _) = store::enqueue(
+            let (fresh, item) = store::enqueue(
                 &mut lock(&app.db),
                 workspace_id(&chat)?,
                 &msg.id,
@@ -362,7 +366,11 @@ pub async fn execute(app: &App, hash: &Authorization, request: Request) -> Resul
                 None,
                 &attachments,
             )?;
-            Outcome::TurnSent { id: msg.id, fresh }
+            Outcome::TurnSent {
+                id: msg.id,
+                fresh,
+                sent_at: item["sent_at"].as_i64(),
+            }
         }
         Request::ReleaseTurn { chat, id } => {
             store::stop_waiting(&lock(&app.db), workspace_id(&chat)?, workspace_id(&id)?)?;

@@ -54,6 +54,7 @@ import {
 	type SetAttachmentDrafts,
 } from "./turn-media.tsx";
 import { useHistoryWindow, type WindowTurn } from "./use-history-window.ts";
+import { formatMessageTime } from "./message-time.ts";
 import {
 	ArchivePane,
 	activeDirectory,
@@ -169,6 +170,16 @@ function Recovery({
 		</details>
 	);
 }
+function MessageTime({ seconds }: { seconds?: number }) {
+	const time = formatMessageTime(seconds);
+	return time ? (
+		<time className="message-time" dateTime={time.iso}>
+			{time.label}
+		</time>
+	) : (
+		<span className="message-time">Time not recorded</span>
+	);
+}
 function ActivityList({
 	updates,
 	agentName,
@@ -188,6 +199,7 @@ function ActivityList({
 				if (u.kind === "progress" || u.choices?.length)
 					return (
 						<div key={u.id}>
+							<MessageTime seconds={u.recorded_at} />
 							<pre
 								className={
 									u.choices?.length
@@ -227,7 +239,8 @@ function ActivityList({
 								id={agentAvatar}
 								base={mediaClient}
 							/>
-							{agentName} · update
+							<span>{agentName} · update</span>
+							<MessageTime seconds={u.recorded_at} />
 						</p>
 						<Markdown text={u.text} />
 					</div>
@@ -933,6 +946,7 @@ function OwnerTurn({
 				<span className="turn-index">
 					Message{sequence && ` / ${sequence}`}
 				</span>
+				<MessageTime seconds={turn.sent_at} />
 			</p>
 			{turn.text && <p className="message">{turn.text}</p>}
 			{turn.attachments && (
@@ -1010,6 +1024,7 @@ function TurnArticle({
 						{delivered ? "Delivery" : "Reply"}
 						{sequence && ` / ${sequence}`}
 					</span>
+					{answered && <MessageTime seconds={turn.answered_at} />}
 					{answered && turn.state === "released" && (
 						<span className="push-tag">
 							Late reply after you stopped waiting
@@ -1976,7 +1991,7 @@ function NewThreadComposer({
 					thread.id,
 					draft,
 					firstFiles.entries.flatMap(({ item }) => (item ? [item] : [])),
-					thread.fresh,
+					thread,
 				);
 				if (drafts.get(key) !== draft) return;
 				drafts.delete(key);
