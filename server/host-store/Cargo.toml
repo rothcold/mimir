@@ -6,7 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-argon2 = "0.5"
+argon2 = { version = "0.5", features = ["zeroize"] }
 postgres = { version = "0.19", features = ["with-uuid-1"] }
 ring = "0.17"
 rothcold-noise-protocol = { path = "../noise-protocol" }
@@ -17,6 +17,7 @@ unicode-segmentation = "1"
 subtle = "2"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
 
 [[test]]
 name = "host-store-pg"

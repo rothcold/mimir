@@ -285,7 +285,7 @@ export class WorkspaceClient {
 	#waiting = 0;
 	#onExpired?: (error: SessionExpired) => void;
 	#onLost?: (loss: ConnectionLoss) => void;
-	#mutating = false;
+	#mutating: boolean | "change_password" = false;
 	#capabilities = new Set<string>();
 	constructor(readonly selection: Selection) {
 		if (!/^[0-9a-f]{64}$/.test(selection.pin))
@@ -321,6 +321,18 @@ export class WorkspaceClient {
 	}
 	#lost() {
 		if (this.signal.aborted || !this.#device) return;
+		if (this.#mutating === "change_password") {
+			void this.forget()
+				.catch(() => {})
+				.then(() => {
+					this.#onExpired?.(
+						new SessionExpired(
+							"The password change was not confirmed and was not retried. Try your new password first. If sign-in denies it, try your previous password.",
+						),
+					);
+				});
+			return;
+		}
 		const uncertain = this.#mutating;
 		this.close();
 		this.#onLost?.({ uncertain });
@@ -371,9 +383,10 @@ export class WorkspaceClient {
 			throw error;
 		}
 	}
-	async check() {
+	async check({ restore = true } = {}) {
 		try {
 			const link = await this.#verifyService();
+			if (!restore) return;
 			const device = await loadDevice(this.key);
 			if (device) {
 				try {
@@ -489,7 +502,7 @@ export class WorkspaceClient {
 	#run<T>(
 		work: (link: NoiseLink) => Promise<T>,
 		signal?: AbortSignal,
-		mutation = false,
+		mutation: boolean | "change_password" = false,
 	): Promise<T> {
 		if (this.signal.aborted) return Promise.reject(this.signal.reason);
 		if (this.#waiting >= 64)
@@ -543,6 +556,54 @@ export class WorkspaceClient {
 				.then(resolve, reject)
 				.finally(() => this.signal.removeEventListener("abort", abandon));
 		});
+	}
+
+	async changePassword(fields: {
+		current_password: string;
+		new_password: string;
+	}) {
+		const clear = () => {
+			fields.current_password = "";
+			fields.new_password = "";
+		};
+		try {
+			if (!this.selection.official || !this.supports("change_password_v1"))
+				throw new Error("This server does not support password changes.");
+			const encoder = new TextEncoder();
+			for (const password of [fields.current_password, fields.new_password]) {
+				const bytes = encoder.encode(password);
+				const length = bytes.length;
+				bytes.fill(0);
+				if (length > 512)
+					throw new Error("Passwords must be at most 512 bytes.");
+			}
+			await this.#run(
+				async (link) => {
+					const receipt = link.outcome(
+						Object.assign(fields, { type: "change_password" }),
+						"password_changed",
+					);
+					clear();
+					try {
+						await receipt;
+					} catch (error) {
+						// A database commit can succeed even when its acknowledgement is lost.
+						if (error instanceof NoiseError && error.code === "storage")
+							this.#lost();
+						throw error;
+					}
+					const id = this.#device?.id;
+					this.#device = undefined;
+					this.historyCache.clear();
+					link.close();
+					if (id) await removeDevice(this.key, id).catch(() => {});
+				},
+				undefined,
+				"change_password",
+			);
+		} finally {
+			clear();
+		}
 	}
 
 	call<K extends keyof Commands>(

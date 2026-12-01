@@ -1170,15 +1170,29 @@ summary {
 }
 .settings-connection,
 .settings-integration,
+.settings-password,
 .settings-appearance {
 	padding-block: 0 16px;
 	margin-bottom: 16px;
 	border-bottom: 1px solid var(--line);
 }
 .settings-integration,
+.settings-password,
 .settings-appearance {
 	display: grid;
 	gap: var(--s-2);
+}
+.settings-password form {
+	max-inline-size: 26rem;
+}
+.settings-password #password-policy {
+	color: var(--muted);
+	font-size: var(--small);
+}
+.password-error {
+	color: var(--warning);
+	background: var(--warning-surface);
+	padding: var(--s-2);
 }
 .integration-reveal {
 	display: grid;
@@ -2396,6 +2410,7 @@ header {
 }
 .settings-connection,
 .settings-integration,
+.settings-password,
 .settings-appearance,
 .profile-identity,
 .profile-backend {

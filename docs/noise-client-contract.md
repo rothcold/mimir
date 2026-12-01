@@ -39,7 +39,7 @@ Directory reads use `Categories` and `Threads`; request both with `include_archi
 
 ## Optional v1 capabilities
 
-The exact v1 baseline above remains when the verified `status` response omits `capabilities` or returns an empty list. No blind probing or HTTP fallback. See the [Host M0 runbook](host-m0-runbook.md#授权与能力协商) for the account and integration extensions and [Thread history](thread-history-plan.md) for the separately negotiated history window; only advertise operations that are available on the current service. The Rust types and JSON vectors are shared with native clients.
+The exact v1 baseline above remains when the verified `status` response omits `capabilities` or returns an empty list. No blind probing or HTTP fallback. See the [Host M0 runbook](host-m0-runbook.md#授权与能力协商) for the account and integration extensions and [Thread history](thread-history-plan.md) and [Hosted password change](host-password-change.md) for their separately negotiated operations; only advertise operations that are available on the current service. The Rust types and JSON vectors are shared with native clients.
 
 ## Operator runbook and disposable validation
 

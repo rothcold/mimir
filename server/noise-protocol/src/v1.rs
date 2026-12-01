@@ -3,6 +3,7 @@
 use crate::{Key, TAG_BYTES};
 use serde::{Deserialize, Serialize};
 use snow::{Builder, HandshakeState, TransportState};
+use zeroize::Zeroize;
 
 pub use crate::{Attachment, CHUNK_BYTES, HANDSHAKE_PACKET, InvalidRecord, Record, seal_chunk};
 
@@ -133,6 +134,27 @@ pub fn open<T: serde::de::DeserializeOwned>(
     crate::open_bounded(state, packet, MAX_PACKET)
 }
 
+/// Owned password-change fields are erased even when a request is rejected before dispatch.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PasswordChangeSecret(String);
+
+impl PasswordChangeSecret {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for PasswordChangeSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -173,6 +195,10 @@ pub enum Request {
         signature: Vec<u8>,
     },
     Me,
+    ChangePassword {
+        current_password: PasswordChangeSecret,
+        new_password: PasswordChangeSecret,
+    },
     Logout,
     Devices {
         #[serde(default)]
@@ -372,6 +398,7 @@ pub enum Capability {
     HostedAccountV1,
     HermesIntegrationV1,
     HistoryWindowV1,
+    ChangePasswordV1,
     #[serde(other)]
     Unknown,
 }
@@ -401,6 +428,7 @@ pub enum Outcome {
     Revoked {
         current: bool,
     },
+    PasswordChanged,
     IntegrationStatus {
         bound: bool,
         last_seen: Option<i64>,

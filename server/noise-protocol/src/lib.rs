@@ -139,12 +139,11 @@ fn open_bounded<T: DeserializeOwned>(
     if !(TAG_BYTES + 1..=limit).contains(&packet.len()) {
         return Err(InvalidRecord);
     }
-    let mut plain = vec![0; packet.len() - TAG_BYTES];
+    let mut plain = Zeroizing::new(vec![0; packet.len() - TAG_BYTES]);
     let len = state
         .read_message(packet, &mut plain)
         .map_err(|_| InvalidRecord)?;
-    plain.truncate(len);
-    match plain.as_slice() {
+    match &plain[..len] {
         [0, json @ ..] => serde_json::from_slice(json)
             .map(Record::Control)
             .map_err(|_| InvalidRecord),

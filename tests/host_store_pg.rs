@@ -32,6 +32,130 @@ const PASSWORD: &str = "fixture passphrase one";
 const PIN: [u8; 32] = [13; 32];
 
 #[test]
+fn password_change_rate_limit_and_policy_leave_live_scopes_untouched() -> TestResult {
+    let (_config, mut store) = database()?;
+    let replacement = "fixture passphrase replacement";
+    store.create_account(USER, PASSWORD)?;
+    let owner = store.login_native(&PIN, USER, PASSWORD, "owner")?;
+    let other = store.login_native(&[14; 32], USER, PASSWORD, "other responder")?;
+    let token = store.issue_integration(&owner.scope)?;
+    let connection = store.connect_integration(&token, false)?;
+    let grant = store.authenticate_integration(&token, &connection)?;
+    for invalid in ["short", &"é".repeat(257)] {
+        assert!(matches!(
+            store.change_password(&owner.scope, PASSWORD, invalid),
+            Err(Error::Invalid(_))
+        ));
+    }
+    // Two logins plus six current-password checks consume the account-wide budget.
+    let oversized_current = "é".repeat(257);
+    for attempt in 0..6 {
+        let scope = if attempt % 2 == 0 {
+            &owner.scope
+        } else {
+            &other.scope
+        };
+        let current = if attempt == 0 {
+            &oversized_current
+        } else {
+            "wrong fixture password"
+        };
+        assert_eq!(
+            store.change_password(scope, current, replacement),
+            Err(Error::Invalid("Current password is incorrect"))
+        );
+    }
+    assert_eq!(
+        store.change_password(&owner.scope, PASSWORD, replacement),
+        Err(Error::RateLimited)
+    );
+    assert!(matches!(
+        store.login_native(&PIN, USER, PASSWORD, "limited"),
+        Err(Error::RateLimited)
+    ));
+    store.check_device(&owner.scope)?;
+    store.check_device(&other.scope)?;
+    store.check_integration(&grant)?;
+    Ok(())
+}
+
+#[test]
+fn password_change_loses_to_reset_or_revocation_after_verifier_snapshot() -> TestResult {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    for reset in [false, true] {
+        let (config, mut store) = database()?;
+        let admin_password = "fixture passphrase from recovery";
+        let requested_password = "fixture passphrase from change";
+        store.create_account(USER, PASSWORD)?;
+        let owner = store.login_native(&PIN, USER, PASSWORD, "requester")?;
+        let other = store.login_native(&PIN, USER, PASSWORD, "other device")?;
+        let revoked_id = owner.device.id.parse()?;
+        let mut guard_client = config.connect(NoTls)?;
+        let mut observe = config.connect(NoTls)?;
+        let mut change_client = config.connect(NoTls)?;
+        let change_pid: i32 = change_client
+            .query_one("SELECT pg_backend_pid()", &[])?
+            .try_get(0)?;
+        let mut admin_client = config.connect(NoTls)?;
+        let admin_pid: i32 = admin_client
+            .query_one("SELECT pg_backend_pid()", &[])?
+            .try_get(0)?;
+        let mut guard = guard_client.transaction()?;
+        guard.query_one("SELECT id FROM host_workspace WHERE id FOR UPDATE", &[])?;
+        let mut wait_for_lock = |pid: i32| -> TestResult {
+            let until = Instant::now() + Duration::from_secs(15);
+            loop {
+                let blocked: bool = observe
+                    .query_one("SELECT cardinality(pg_blocking_pids($1)) > 0", &[&pid])?
+                    .try_get(0)?;
+                if blocked {
+                    return Ok(());
+                }
+                if Instant::now() >= until {
+                    return Err("expected a queued workspace lock".into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let change = thread::spawn(move || {
+            Store::new(change_client).change_password(&owner.scope, PASSWORD, requested_password)
+        });
+        wait_for_lock(change_pid)?;
+        let admin = thread::spawn(move || {
+            let mut admin = Store::new(admin_client);
+            if reset {
+                admin.reset_password(admin_password)
+            } else {
+                admin.revoke_device(&other.scope, revoked_id)
+            }
+        });
+        wait_for_lock(admin_pid)?;
+        // The snapshot queues first, then recovery/revocation, then the change's commit check.
+        guard.commit()?;
+        admin.join().map_err(|_| "admin worker panicked")??;
+        assert_eq!(
+            change.join().map_err(|_| "change worker panicked")?,
+            Err(Error::Unauthorized)
+        );
+        assert!(matches!(
+            store.login_native(&PIN, USER, requested_password, "not committed"),
+            Err(Error::Unauthorized)
+        ));
+        store.login_native(
+            &PIN,
+            USER,
+            if reset { admin_password } else { PASSWORD },
+            "still current",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn hosted_account_device_proofs_and_connector_revocation_are_independent() -> TestResult {
     let (_config, mut store) = database()?;
     store.migrate()?;

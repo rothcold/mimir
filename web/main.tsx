@@ -2318,7 +2318,7 @@ function WorkspacePane({
 			<DeviceSettings
 				server={server}
 				report={report}
-				logout={() => expireWorkspace("")}
+				logout={expireWorkspace}
 				changeServer={changeServer}
 			>
 				<ProfileSettings
@@ -2661,6 +2661,95 @@ function IntegrationSettings({
 	);
 }
 
+function PasswordSettings({
+	server,
+	signedOut,
+}: {
+	server: WorkspaceClient;
+	signedOut: Report;
+}) {
+	const [error, setError] = useState("");
+	const { busy, submit } = useSubmit(setError);
+	return (
+		<section className="settings-password" aria-labelledby="password-heading">
+			<h2 id="password-heading">Change password</h2>
+			<p>
+				Changing your password signs out every device. Workspace data and Hermes
+				authorization are unchanged.
+			</p>
+			<form
+				method="post"
+				noValidate
+				onSubmit={submit(async (form) => {
+					const data = new FormData(form);
+					const fields = {
+						current_password: String(data.get("current_password") ?? ""),
+						new_password: String(data.get("new_password") ?? ""),
+					};
+					const matches = fields.new_password === data.get("confirm_password");
+					for (const key of [
+						"current_password",
+						"new_password",
+						"confirm_password",
+					])
+						data.delete(key);
+					form.reset();
+					if (!fields.current_password)
+						throw new Error("Enter your current password.");
+					if (!matches) throw new Error("New passwords do not match.");
+					await server.changePassword(fields);
+					signedOut("Password changed. Sign in with your new password.");
+				})}
+			>
+				<label className="gate-field">
+					Current password
+					<input
+						name="current_password"
+						type="password"
+						autoComplete="current-password"
+						required
+						disabled={busy}
+					/>
+				</label>
+				<label className="gate-field">
+					New password
+					<input
+						name="new_password"
+						type="password"
+						autoComplete="new-password"
+						aria-describedby="password-policy"
+						required
+						disabled={busy}
+					/>
+				</label>
+				<p id="password-policy">
+					At least 12 characters and at most 512 bytes.
+				</p>
+				<label className="gate-field">
+					Confirm new password
+					<input
+						name="confirm_password"
+						type="password"
+						autoComplete="new-password"
+						required
+						disabled={busy}
+					/>
+				</label>
+				{error && (
+					<p className="password-error" role="alert">
+						{error}
+					</p>
+				)}
+				<div className="settings-actions">
+					<button type="submit" className="primary-action" disabled={busy}>
+						Change password
+					</button>
+				</div>
+			</form>
+		</section>
+	);
+}
+
 function DeviceSettings({
 	server,
 	report,
@@ -2670,7 +2759,7 @@ function DeviceSettings({
 }: {
 	server: WorkspaceClient;
 	report: Report;
-	logout: () => void;
+	logout: Report;
 	changeServer?: () => void;
 	children: ReactNode;
 }) {
@@ -2678,6 +2767,8 @@ function DeviceSettings({
 	const { busy, submit } = useSubmit(report);
 	const integration =
 		server.selection.official && server.supports("hermes_integration_v1");
+	const passwordChange =
+		server.selection.official && server.supports("change_password_v1");
 	useEffect(() => {
 		let active = true;
 		void server.devices().then(
@@ -2706,6 +2797,7 @@ function DeviceSettings({
 						["appearance", "Appearance"],
 						["profile-heading", "Profile"],
 						...(integration ? [["integration-heading", "Integration"]] : []),
+						...(passwordChange ? [["password-heading", "Password"]] : []),
 						["device-list", "Device sessions"],
 					].map(([id, name], i) => (
 						<button
@@ -2741,7 +2833,7 @@ function DeviceSettings({
 							onSubmit={submit(async () => {
 								await server.call("logout", {});
 								await server.forget().catch(() => {});
-								logout();
+								logout("");
 							})}
 						>
 							<button type="submit" disabled={busy}>
@@ -2753,6 +2845,9 @@ function DeviceSettings({
 				<AppearanceSettings />
 				{children}
 				{integration && <IntegrationSettings server={server} report={report} />}
+				{passwordChange && (
+					<PasswordSettings server={server} signedOut={logout} />
+				)}
 				<h2 id="device-list">Device sessions</h2>
 				{devices && (
 					<ul className="items">
@@ -3089,18 +3184,15 @@ function App() {
 				return;
 			}
 			setGate({ page: "loading" });
-			void next.check().then(
+			void next.check({ restore: false }).then(
 				() => {
 					if (clientRef.current === next && !next.signal.aborted)
-						setGate({
-							page: next.authorized ? "workspace" : "login",
-							client: next,
-						});
+						setGate({ page: "login", client: next });
 				},
 				(error) => {
 					if (clientRef.current !== next) return;
-					report(failure(error));
-					setGate({ page: "reconnect", client: next });
+					report([detail, failure(error)].filter(Boolean).join(" "));
+					setGate({ page: "login", client: next });
 				},
 			);
 		},
