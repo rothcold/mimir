@@ -281,7 +281,7 @@ export class WorkspaceClient {
 		return this.#capabilities.has(capability);
 	}
 	get authorized() {
-		return !!this.#device;
+		return Boolean(this.#device);
 	}
 	onExpired(listener?: (error: SessionExpired) => void) {
 		this.#onExpired = listener;
@@ -411,7 +411,7 @@ export class WorkspaceClient {
 		};
 		let link: NoiseLink | undefined;
 		try {
-			if (passwordLogin !== !!this.selection.official)
+			if (passwordLogin !== Boolean(this.selection.official))
 				throw new Error(
 					"The selected server does not accept this sign-in method.",
 				);
@@ -728,15 +728,10 @@ export class WorkspaceClient {
 			input instanceof File
 				? { avatar: (await this.upload(input, "avatar")).id }
 				: input;
-		const patch: IdentityPatch = {
-			name,
-			avatar:
-				avatar === undefined
-					? undefined
-					: avatar === null
-						? { type: "clear" }
-						: { type: "set", id: avatar },
-		};
+		let avatarPatch: IdentityPatch["avatar"];
+		if (avatar === null) avatarPatch = { type: "clear" };
+		else if (avatar !== undefined) avatarPatch = { type: "set", id: avatar };
+		const patch: IdentityPatch = { name, avatar: avatarPatch };
 		return this.profile(
 			(await this.call("update_profile", { [role]: patch })).profile,
 		);

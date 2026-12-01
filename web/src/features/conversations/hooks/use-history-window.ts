@@ -60,7 +60,7 @@ function historyEffect(
 			publish({
 				window,
 				verified,
-				loadingOlder: !!beforePrepend,
+				loadingOlder: beforePrepend !== undefined,
 				receipts: cache.receipts(chat),
 			});
 	};
@@ -209,13 +209,9 @@ function useActivity(
 		const { signal } = interest;
 		let timer: ReturnType<typeof setTimeout>;
 		const active = () => !signal.aborted && !server.signal.aborted;
-		const requested = live
-			? detail && detail !== live
-				? [live, detail]
-				: [live]
-			: detail
-				? [detail]
-				: [];
+		const requested: HistoryTurn[] = [];
+		if (live) requested.push(live);
+		if (detail && detail !== live) requested.push(detail);
 		const retained = new Map<string, Activity>();
 		for (const row of requested) {
 			const existing = last.current.get(row.id);
@@ -293,32 +289,27 @@ export function useHistoryWindow(
 	const rows = view.window?.rows ?? emptyRows;
 	const showReceipts = !view.window || view.window.includesLatest;
 	const confirmed = new Set(rows.map(({ id }) => id));
-	const turns: WindowTurn[] | null =
-		!view.window && !view.receipts.length
-			? null
-			: [
-					...rows.map((row) => {
-						const details = activity.get(row.id);
-						return {
-							...row,
-							updates:
-								view.verified &&
-								details?.row === row &&
-								(!liveTurn(row) || details.generation === activityGeneration)
-									? details.updates
-									: [],
-						};
-					}),
-					...(showReceipts
-						? view.receipts
-								.filter(({ id }) => !confirmed.has(id))
-								.map(({ fresh, ...row }) => ({
-									...row,
-									updates: [],
-									receipt: fresh,
-								}))
-						: []),
-				];
+	let turns: WindowTurn[] | null = null;
+	if (view.window || view.receipts.length) {
+		turns = rows.map((row) => {
+			const details = activity.get(row.id);
+			return {
+				...row,
+				updates:
+					view.verified &&
+					details?.row === row &&
+					(!liveTurn(row) || details.generation === activityGeneration)
+						? details.updates
+						: [],
+			};
+		});
+		if (showReceipts) {
+			for (const { fresh, ...row } of view.receipts) {
+				if (!confirmed.has(row.id))
+					turns.push({ ...row, updates: [], receipt: fresh });
+			}
+		}
+	}
 	const observeVisible = useCallback(
 		(ids: string[]) =>
 			setVisible((previous) =>
@@ -333,7 +324,7 @@ export function useHistoryWindow(
 	return {
 		turns,
 		verified: view.verified,
-		hasOlder: !!view.window?.older,
+		hasOlder: Boolean(view.window?.older),
 		atLatest: view.window?.includesLatest ?? true,
 		loadingOlder: view.loadingOlder,
 		loadOlder: (before: () => void) => reader.current?.loadOlder(before),

@@ -153,18 +153,16 @@ test("settled activity has a bounded recent tail without dropping a live approva
 		text: "Choose",
 		choices: ["once"],
 	};
-	const updates = [
+	const progress = Array.from({ length: 30 }, (_, i) => ({
+		id: String(i),
+		kind: "progress",
+		text: "progress",
+	}));
+	const updates = Object.freeze([approval, ...progress]);
+	assert.deepEqual(retainLiveActivity(updates), [
 		approval,
-		...Array.from({ length: 30 }, (_, i) => ({
-			id: String(i),
-			kind: "progress",
-			text: "progress",
-		})),
-	];
-	const visible = retainLiveActivity(updates);
-	assert.equal(visible.length, 24);
-	assert.equal(visible[0], approval);
-	assert.equal(visible.at(-1).id, "29");
+		...progress.slice(-23),
+	]);
 });
 
 test("hot page advances its verified cursor in-place and never trims an opaque older boundary", () => {

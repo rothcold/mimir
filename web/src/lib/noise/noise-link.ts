@@ -188,20 +188,21 @@ export class NoiseLink {
 		const plain = exchange(bytes, (n) => codec.response(this.#id, n));
 		switch (plain[0]) {
 			case 0:
-				return {
-					kind: "control",
-					value: JSON.parse(decoder.decode(plain.subarray(1))),
-				};
+			case 2: {
+				const kind = plain[0] === 0 ? "control" : "result";
+				try {
+					const value = JSON.parse(decoder.decode(plain.subarray(1)));
+					return { kind, value };
+				} catch {
+					// A decoder error can quote the decrypted payload.
+					throw new Error(`Invalid Noise ${kind} reply.`);
+				}
+			}
 			case 1:
 				return {
 					kind: "chunk",
 					sequence: new DataView(plain.buffer, 1, 4).getUint32(0),
 					bytes: plain.slice(5),
-				};
-			case 2:
-				return {
-					kind: "result",
-					value: JSON.parse(decoder.decode(plain.subarray(1))),
 				};
 			case 3:
 				return { kind: "part" };

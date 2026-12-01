@@ -5,8 +5,8 @@ export type BrowserDevice = {
 };
 
 function usable(value: BrowserDevice | undefined): value is BrowserDevice {
+	if (!value) return false;
 	return (
-		!!value &&
 		/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value.id) &&
 		Array.isArray(value.publicKey) &&
 		value.publicKey.length === 65 &&

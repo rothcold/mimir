@@ -35,7 +35,10 @@ const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 
 // The server's insertion order can exceed JS's exact integer range.
 function compareSequence(a: string, b: string) {
-	return a.length - b.length || (a === b ? 0 : a < b ? -1 : 1);
+	const lengthDifference = a.length - b.length;
+	if (lengthDifference !== 0) return lengthDifference;
+	if (a === b) return 0;
+	return a < b ? -1 : 1;
 }
 function validateItems(items: HistoryTurn[]) {
 	if (
@@ -220,12 +223,10 @@ export function retainLiveActivity(updates: TurnUpdate[]) {
 	// Preserve live approval choices while retaining only a bounded recent activity tail.
 	const keep = new Set<TurnUpdate>();
 	let size = 0;
-	const newestFirst = [...updates].reverse();
-	for (const list of [
-		newestFirst.filter(({ choices }) => choices?.length),
-		newestFirst,
-	]) {
-		for (const update of list) {
+	for (const choicesOnly of [true, false]) {
+		for (let index = updates.length - 1; index >= 0; index--) {
+			const update = updates[index];
+			if (choicesOnly && !update.choices?.length) continue;
 			if (keep.has(update)) continue;
 			const itemBytes = bytes(update);
 			if (keep.size >= 24 || size + itemBytes > 256 * KiB) break;
