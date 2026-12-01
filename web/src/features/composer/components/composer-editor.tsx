@@ -1,4 +1,4 @@
-import type { Editor, JSONContent } from "@tiptap/core";
+import { Editor, type EditorOptions, type JSONContent } from "@tiptap/core";
 import { Placeholder } from "@tiptap/extensions";
 import { Markdown, type MarkdownManager } from "@tiptap/markdown";
 import {
@@ -7,7 +7,6 @@ import {
 	Slice,
 } from "@tiptap/pm/model";
 import type { EditorView } from "@tiptap/pm/view";
-import { EditorContent, useEditor } from "@tiptap/react";
 import { StarterKit } from "@tiptap/starter-kit";
 import {
 	type ReactNode,
@@ -321,7 +320,9 @@ function useComposerDocument({
 	const tooLong = length > composerLimit;
 	const errorId = `${id}-limit`;
 	const keepLiteralDraft = useRef(Boolean(initialLiteralContent));
-	const editor: Editor | null = useEditor({
+	const editorHost = useRef<HTMLDivElement>(null);
+	const [editor, setEditor] = useState<Editor | null>(null);
+	const options = {
 		injectCSS: false,
 		editable: !blocked,
 		content: initialLiteralContent ?? initialMarkdown,
@@ -367,11 +368,31 @@ function useComposerDocument({
 			handlePaste: (view, event) =>
 				composerPaste(editor?.markdown, view, event, keepLiteralDraft),
 		},
+	} satisfies Partial<EditorOptions>;
+	const committedOptions = useRef(options);
+	useLayoutEffect(() => {
+		committedOptions.current = options;
+		if (editor && !editor.isDestroyed) {
+			editor.setOptions({
+				editable: options.editable,
+				editorProps: options.editorProps,
+			});
+		}
 	});
 	useLayoutEffect(() => {
-		if (editor && editor.isEditable === blocked)
-			editor.setEditable(!blocked, false);
-	}, [editor, blocked]);
+		const element = editorHost.current;
+		if (!element) return;
+		// Keep the document/selection across renders; handlers read the latest committed props.
+		const instance = new Editor({
+			...committedOptions.current,
+			element,
+			onTransaction: (event) => committedOptions.current.onTransaction(event),
+			onBlur: () => committedOptions.current.onBlur(),
+			onUpdate: (event) => committedOptions.current.onUpdate(event),
+		});
+		setEditor(instance);
+		return () => instance.destroy();
+	}, []);
 	useImperativeHandle(
 		ref,
 		() => ({
@@ -383,7 +404,13 @@ function useComposerDocument({
 		}),
 		[editor],
 	);
-	return { editor, tooLong, errorId, slashMenu: slash.render(editor) };
+	return {
+		editor,
+		editorHost,
+		tooLong,
+		errorId,
+		slashMenu: slash.render(editor),
+	};
 }
 
 function ComposerToolbar({
@@ -425,7 +452,7 @@ function ComposerToolbar({
 }
 
 export function ComposerEditor({ actions, ...documentProps }: ComposerProps) {
-	const { editor, tooLong, errorId, slashMenu } =
+	const { editor, editorHost, tooLong, errorId, slashMenu } =
 		useComposerDocument(documentProps);
 	const [showFormatting, setShowFormatting] = useState(false);
 	const toggleLabel = showFormatting ? "Hide formatting" : "Show formatting";
@@ -435,7 +462,7 @@ export function ComposerEditor({ actions, ...documentProps }: ComposerProps) {
 			{showFormatting && (
 				<ComposerToolbar editor={editor} blocked={documentProps.blocked} />
 			)}
-			<EditorContent className="composer-editor-wrap" editor={editor} />
+			<div className="composer-editor-wrap" ref={editorHost} />
 			{actions(
 				tooLong && (
 					<p className="composer-limit" id={errorId} role="alert">

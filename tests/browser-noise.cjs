@@ -367,12 +367,30 @@ async function main() {
 		assert.match(await composer.innerText(), /^\/synthetic-skill\s*$/);
 		assert.equal(new URL(page.url()).hash, "#channel/general", "choosing a command must only change the draft");
 		await composer.fill("Noise browser fixture message");
+		const mountedEditor = await composer.elementHandle();
+		await composer.press("End");
+		await composer.press("Shift+Home");
+		await page.getByRole("button", { name: "Show formatting" }).click();
+		assert(
+			await mountedEditor.evaluate((element) => element === document.activeElement),
+			"toolbar render preserves editor focus and DOM identity",
+		);
+		assert.equal(
+			await page.evaluate(() => window.getSelection()?.toString()),
+			"Noise browser fixture message",
+			"toolbar render preserves the selection",
+		);
 		const content = Buffer.concat([Buffer.from("<script>throw new Error('inline HTML')</script>"), randomBytes(2 * 32768 + 19)]);
 		await page.getByLabel("Choose attachments").setInputFiles({ name: "fixture.html", mimeType: "text/html", buffer: content });
 		await page.getByRole("list", { name: "Pending attachments" }).getByText("fixture.html", { exact: true }).waitFor();
 		await composer.press("Enter");
 		await page.waitForURL(/#[a-f0-9-]{36}$/);
 		await page.locator(".user-turn .message").getByText("Noise browser fixture message", { exact: true }).waitFor();
+		assert(
+			await mountedEditor.evaluate((element) => element.parentNode === null),
+			"route unmount tears down the TipTap view",
+		);
+		await mountedEditor.dispose();
 		const thread = new URL(page.url()).hash.slice(1);
 		assert.match(thread, /^[a-f0-9-]{36}$/);
 		const files = page.getByRole("list", { name: "Message attachments" });
