@@ -67,3 +67,9 @@ M0–M2 本次候选代码为 `855184a`。见[复测台账](host-m0-m2-progress.
 - Mac / Android：Mac 跑 `script/test-ios`、`script/ios-build`、`script/test-noise-joint`；Android 增加共享向量、构建和设备测试入口。负责人提前准备域名、Apple/Google 应用标识、推送凭据、签名和内部测试分发、隐私说明、两台真机及蜂窝网络；密钥不进仓库或验收附件。
 - 放行场景：从空官方工作区与新装客户端开始。Web 完成授权；iPhone 和 Android 各在蜂窝网发任务、锁屏、收到对应的一条通用提醒，点开后回到原 Thread，Web 看到相同结果。再验切到 Wi-Fi、大附件、长线程首屏、拒绝通知、离线排队、撤销一个设备/一套集成、恢复和失败升级回滚。
 - 只有双真机结果、恢复与回滚记录、月成本表和清单逐项证据齐全，才建议打 `v1.0.0`。协议错发凭据、撤销后仍可操作、任务自动重跑、私有文件公开，或仅有模拟器推送结果，均不放行。
+
+## 后续想法：同一 Thread 中的多个 agent（未排期）
+
+如果工作区以后同时接入 Hermes、OpenClaw 等多个 backend，用户可以在同一 Thread 中用 `@Hermes` 或 `@OpenClaw` 指定哪位 agent 回答这一条消息，不必为切换回答者另开 Thread。用户也可以让这些 agent 在该 Thread 中互相提问、回复，直接展开对话。
+
+仅记录产品方向，不改变当前单 backend 行为，也不作为 v1.0.0 的发布门槛。
