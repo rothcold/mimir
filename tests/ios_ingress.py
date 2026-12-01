@@ -23,6 +23,9 @@ UI_TRANSFER = f"{UI_SUITE}/testVerifiedWorkspaceRestoreAndFilePreview"
 UI_REVOCATION = f"{UI_SUITE}/testVerifiedWorkspaceRevocationAndReconnect"
 UI_TIMELINE = f"{UI_SUITE}/testThreadTimelineViewport"
 UI_CATEGORY = f"{UI_SUITE}/testCategoryDirectoryAndComposer"
+UI_HOSTED = f"{UI_SUITE}/testHostedOfficialAccountIntegrationHistoryAndPasswordChange"
+HOSTED_USERNAME = "fixture-owner"
+HOSTED_SIGN_IN = " fixture password "  # Accepted only by the disposable loopback fixture.
 
 
 @contextlib.contextmanager
@@ -52,13 +55,17 @@ def server(binary):
                 assert address.startswith("127.0.0.1:")
                 yield {"IOS_NOISE_TEST_ADDRESS": address, "IOS_NOISE_TEST_PIN": pin, "IOS_NOISE_TEST_OWNER": owner}, adapter, workspace
             finally:
-                if process.poll() is None:
-                    process.terminate()
-                try:
-                    process.wait(5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                stop_process(process)
+
+
+def stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 def adapter_call(token, operation, **fields):
@@ -301,6 +308,38 @@ def check_category(binary, driver, simulator, output, payload):
     print("iPhone 27.2 UI: scrollable category, fixed keyboard-aware composer, scoped drafts, archive and attachment-only start passed.")
 
 
+def check_hosted(harness, driver, simulator, output):
+    output.mkdir()
+    fixture = Path(harness).parent / "debug" / "examples" / "hosted-ios-fixture"
+    with subprocess.Popen([fixture], stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert process.stdout is not None and select.select([process.stdout], [], [], 5)[0], "hosted fixture did not start"
+            startup = json.loads(process.stdout.readline())
+            address, pin, control = (startup[key] for key in ("address", "pin", "control"))
+            assert address.startswith("127.0.0.1:") and control.startswith("127.0.0.1:")
+            peer = NoiseFixture(driver, address, pin)
+            try:
+                receipt = peer.call("login_native_password", pin=list(bytes.fromhex(pin)), username=HOSTED_USERNAME,
+                                    password=HOSTED_SIGN_IN, name="Fixture peer")
+                assert receipt["type"] == "native_login"
+                device = receipt["device"]["id"]
+            finally:
+                peer.close()
+            simulator_test(simulator, {
+                "ROTHCOLD_IOS_TEST_OFFICIAL_ENDPOINT": address,
+                "ROTHCOLD_IOS_TEST_OFFICIAL_PIN": pin,
+                "IOS_HOSTED_TEST_CONTROL": f"http://{control}",
+                "IOS_HOSTED_TEST_USERNAME": HOSTED_USERNAME,
+                "IOS_HOSTED_TEST_PASSWORD": HOSTED_SIGN_IN,
+                "IOS_HOSTED_TEST_NEW_PASSWORD": secrets.token_hex(12),
+                "IOS_HOSTED_TEST_FINAL_PASSWORD": secrets.token_hex(12),
+                "IOS_HOSTED_TEST_PEER": device,
+            }, output, only_testing=UI_HOSTED)
+        finally:
+            stop_process(process)
+    print("iPhone 27.2 hosted UI fixture: verified account and Keychain restore, Hermes lifecycle, history paging, times, and password change receipts passed.")
+
+
 def simulator_test(simulator, env, output, only_testing=None):
     simulator_data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "-j"]))
     matches = [device for runtime, devices in simulator_data["devices"].items() for device in devices
@@ -309,6 +348,8 @@ def simulator_test(simulator, env, output, only_testing=None):
     assert matches[0]["state"] == "Booted", "boot the dedicated simulator first"
     subprocess.run(["xcrun", "simctl", "uninstall", simulator, "org.rothcold.agent.ios"],
                    capture_output=True, check=False)
+    if only_testing == UI_HOSTED:
+        subprocess.run(["xcrun", "simctl", "ui", simulator, "appearance", "light"], check=True)
     derived = output / "xcode"
     base = ["xcodebuild", "-project", "mobile/ios/Rothcold.xcodeproj", "-scheme", "Rothcold", "-configuration", "Debug",
             "-destination", f"platform=iOS Simulator,id={simulator}", "-derivedDataPath", str(derived),
@@ -323,9 +364,15 @@ def simulator_test(simulator, env, output, only_testing=None):
             result = subprocess.run([*base, *selection, "-resultBundlePath", str(xcresult), "test"],
                                     env={**os.environ, **runner_env}, stdout=log, stderr=subprocess.STDOUT, timeout=360)
         log_text = raw_log.read_text(errors="replace")
-        owner = env["IOS_NOISE_TEST_OWNER"]
-        for size in range(len(owner), 7, -1):
-            log_text = log_text.replace(owner[:size], "[synthetic credential redacted]")
+        for name in ("IOS_NOISE_TEST_OWNER", "IOS_HOSTED_TEST_PASSWORD", "IOS_HOSTED_TEST_NEW_PASSWORD",
+                     "IOS_HOSTED_TEST_FINAL_PASSWORD"):
+            credential = env.get(name, "")
+            variants = [credential]
+            if credential.strip() != credential:
+                variants.append(credential.strip())
+            for text in variants:
+                for size in range(len(text), 7, -1):
+                    log_text = log_text.replace(text[:size], "[synthetic credential redacted]")
         (output / "ios-ui.log").write_text(log_text)
         if xcresult.exists():
             export_screenshots(xcresult, scratch, output)
@@ -393,6 +440,7 @@ def main(binary, harness, driver, artifacts, simulator=None):
         print("iPhone 27.2 UI: live revocation, protected preview dismissal, cold sign-in, swapped pin/endpoint scope, and explicit receipt recovery passed.")
         check_timeline(binary, driver, simulator, artifacts / "timeline")
         check_category(binary, driver, simulator, artifacts / "category", (artifacts / "ios-cross-client.bin").read_bytes())
+        check_hosted(harness, driver, simulator, artifacts / "hosted")
     print(f"Evidence: {artifacts}")
 
 

@@ -1,4 +1,8 @@
 import SwiftUI
+import UIKit
+#if DEBUG && targetEnvironment(simulator)
+import CoreFoundation
+#endif
 
 @main
 struct RothcoldApp: App {
@@ -9,6 +13,172 @@ struct RothcoldApp: App {
         WindowGroup {
             WorkspaceView(workspace: workspace)
                 .preferredColorScheme(appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil)
+#if DEBUG && targetEnvironment(simulator)
+                .modifier(WorkspacePrivacyTestPhase())
+#endif
+        }
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+// XCUITest cannot query the app's presentation while iOS suspends it.
+private struct WorkspacePrivacyTestPhase: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var inactive = false
+    @State private var observer = NSObject()
+    private static let toggle = Notification.Name("org.rothcold.agent.ios.test.togglePrivacy")
+    private var enabled: Bool { ProcessInfo.processInfo.environment["ROTHCOLD_TEST_PRIVACY_PHASE"] == "1" }
+
+    func body(content: Content) -> some View {
+        if enabled {
+            let center = CFNotificationCenterGetDarwinNotifyCenter()
+            let key = Unmanaged.passUnretained(observer).toOpaque()
+            content
+                .environment(\.scenePhase, inactive && scenePhase == .active ? .inactive : scenePhase)
+                .onAppear {
+                    CFNotificationCenterAddObserver(center, key, { _, _, name, _, _ in
+                        guard let name else { return }
+                        NotificationCenter.default.post(name: Notification.Name(name.rawValue as String), object: nil)
+                    }, Self.toggle.rawValue as CFString, nil, .deliverImmediately)
+                }
+                .onDisappear { CFNotificationCenterRemoveEveryObserver(center, key) }
+                .onReceive(NotificationCenter.default.publisher(for: Self.toggle)) { _ in inactive.toggle() }
+        } else {
+            content
+        }
+    }
+}
+#endif
+
+enum WorkspaceBackGesture {
+    case drag(CGFloat), cancel, commit
+}
+
+struct WorkspaceEdgeBack: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isEnabled) private var isEnabled
+    let workspace: Workspace
+    let panel: Workspace.Panel
+    let blocked: Bool
+    let gesture: (WorkspaceBackGesture) -> Void
+
+    private var canGoBack: Bool {
+        isEnabled && scenePhase == .active && !blocked && !workspace.busy && workspace.file == nil &&
+            workspace.screen == .workspace && workspace.panel == panel
+    }
+
+    func body(content: Content) -> some View {
+        content.background {
+            EdgeBackAttachment(enabled: canGoBack, gesture: gesture)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .onChange(of: canGoBack) { _, enabled in
+            if !enabled { gesture(.cancel) }
+        }
+    }
+}
+
+private struct EdgeBackAttachment: UIViewRepresentable {
+    let enabled: Bool
+    let gesture: (WorkspaceBackGesture) -> Void
+
+    func makeUIView(context: Context) -> AttachmentView { AttachmentView() }
+
+    func updateUIView(_ view: AttachmentView, context: Context) {
+        view.gesture = enabled ? gesture : nil
+        view.pan.isEnabled = enabled
+    }
+
+    static func dismantleUIView(_ view: AttachmentView, coordinator: ()) { view.detach() }
+
+    final class AttachmentView: UIView, UIGestureRecognizerDelegate {
+        var gesture: ((WorkspaceBackGesture) -> Void)?
+        lazy var pan: UIScreenEdgePanGestureRecognizer = {
+            let pan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handle(_:)))
+            pan.edges = .left
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+            return pan
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detach()
+            guard window != nil else { return }
+            // Attach to the hosting view; the background marker never receives touches.
+            var responder = next
+            while let current = responder {
+                if let controller = current as? UIViewController {
+                    controller.view.addGestureRecognizer(pan)
+                    break
+                }
+                responder = current.next
+            }
+        }
+
+        func detach() { pan.view?.removeGestureRecognizer(pan) }
+
+        @objc private func handle(_ pan: UIScreenEdgePanGestureRecognizer) {
+            let distance = pan.translation(in: window)
+            let rightward = distance.x > 1.5 * abs(distance.y)
+            switch pan.state {
+            case .began, .changed: gesture?(.drag(rightward ? distance.x : 0))
+            case .ended: gesture?(rightward && distance.x >= 60 ? .commit : .cancel)
+            case .cancelled, .failed: gesture?(.cancel)
+            default: break
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            // A vertical scroll beginning at the edge must still reach the scroll view.
+            (other.view as? UIScrollView)?.panGestureRecognizer === other
+        }
+    }
+}
+
+private struct WorkspacePaneHost<Pane: View>: UIViewControllerRepresentable {
+    let acceptsInput: Bool
+    let accessibilityVisible: Bool
+    let pane: Pane
+
+    func makeUIViewController(context: Context) -> Controller { Controller(pane) }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        // Keep native controls in the live preview out of the accessibility tree.
+        controller.view.accessibilityElementsHidden = !accessibilityVisible
+        controller.view.accessibilityElements = accessibilityVisible ? nil : []
+        controller.view.isUserInteractionEnabled = acceptsInput
+        controller.host.rootView = pane
+    }
+
+    final class Controller: UIViewController {
+        let host: UIHostingController<Pane>
+
+        init(_ pane: Pane) {
+            host = UIHostingController(rootView: pane)
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        required init?(coder: NSCoder) { return nil }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            addChild(host)
+            host.safeAreaRegions = []
+            host.view.backgroundColor = .clear
+            host.view.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(host.view)
+            NSLayoutConstraint.activate([
+                host.view.topAnchor.constraint(equalTo: view.topAnchor),
+                host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            ])
+            host.didMove(toParent: self)
         }
     }
 }
@@ -17,54 +187,67 @@ private struct WorkspaceView: View {
     let workspace: Workspace
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var address = ""
     @State private var pin = ""
     @State private var owner = ""
+    @State private var username = ""
+    @State private var password = ""
     @State private var deviceName = "iPhone"
     @State private var categoryReturns: [String: CategoryViewPosition] = [:]
+    @State private var backDrag: (panel: Workspace.Panel, distance: CGFloat)?
+    @State private var settlingBack = false
+    @State private var departure: Departure?
+    @State private var settledPanel: Workspace.Panel?
     @FocusState private var focus: Field?
-    private enum Field: Hashable { case address, pin, owner, label }
+    private enum Field: Hashable { case address, pin, owner, username, password, label }
+    private struct Departure: Equatable {
+        let panel: Workspace.Panel
+        let id = UUID()
+    }
     private var palette: Palette { Palette(dark: colorScheme == .dark) }
+    private static let paneDuration = 0.24
+    private var paneMotion: Animation { .easeOut(duration: Self.paneDuration) }
+    private var slidesPanes: Bool { !reduceMotion && scenePhase == .active && workspace.file == nil }
+    private var previewPanel: Workspace.Panel? {
+        // Settings may contain a one-time grant and is never a motion underlay.
+        guard let parent = workspace.parentPanel, parent != .settings else { return nil }
+        return parent
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
-            if workspace.screen == .workspace, case .thread(let chat) = workspace.panel {
-                ConversationView(workspace: workspace, palette: palette, chat: chat,
-                                 foreground: scenePhase == .active && workspace.file == nil) {
-                    feedback
-                }
-                .id(chat)
-            } else if workspace.screen == .workspace, case .category(let id) = workspace.panel {
-                CategoryView(workspace: workspace, palette: palette, id: id,
-                             returnPosition: categoryReturns[id], rememberPosition: { categoryReturns[id] = $0 }) {
-                    feedback
-                }
-                .id(id)
+            topBar.disabled(departure != nil || backDrag != nil)
+            if workspace.screen == .workspace {
+                workspacePanes
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if workspace.screen != .reconnect { feedback }
-                        switch workspace.screen {
-                        case .connect: connectForm
-                        case .signIn: signInForm
-                        case .workspace: workspacePanel
-                        case .reconnect: reconnectForm
-                        }
+                scrollingPane {
+                    if workspace.screen != .reconnect { feedback }
+                    switch workspace.screen {
+                    case .connect: connectForm
+                    case .signIn: signInForm
+                    case .workspace: EmptyView()
+                    case .reconnect: reconnectForm
                     }
-                    .padding()
-                    .frame(maxWidth: 560)
-                    .frame(maxWidth: .infinity)
-                    .id(workspace.panel)
                 }
-                .scrollDismissesKeyboard(.interactively)
             }
         }
         .onChange(of: workspace.screen) { _, screen in
+            resetBackMotion()
             if screen == .connect || screen == .signIn { categoryReturns = [:] }
+        }
+        .onChange(of: workspace.panel) { resetBackMotion() }
+        .onChange(of: slidesPanes) { if !slidesPanes { resetBackMotion() } }
+        .task(id: workspace.panel) {
+            let current = workspace.panel
+            if let parent = previewPanel, settledPanel == parent, slidesPanes {
+                do { try await Task.sleep(for: .seconds(Self.paneDuration)) } catch { return }
+            }
+            settledPanel = current
         }
         .foregroundStyle(palette.body)
         .background(palette.canvas.ignoresSafeArea())
+        .modifier(WorkspacePrivacyCover(palette: palette, protects: workspace.screen == .workspace))
         .tint(palette.accent)
         .task {
             address = workspace.lastAddress
@@ -74,7 +257,7 @@ private struct WorkspaceView: View {
         .task(id: scenePhase) {
             guard scenePhase == .active else {
                 if scenePhase == .background {
-                    owner = ""
+                    clearSignIn()
                     workspace.suspendForBackground()
                 }
                 else { workspace.suspendReadReceipts() }
@@ -134,6 +317,14 @@ private struct WorkspaceView: View {
         Group {
             WorkspaceHeading("Connect to a server", palette: palette, section: "01 / Trusted server")
             OrbitalPlate(palette: palette, label: "Meridian / Endpoint", count: 3)
+            if workspace.officialSelection != nil {
+                Button("Open official workspace") {
+                    focus = nil
+                    clearSignIn()
+                    Task { await workspace.connectOfficial() }
+                }
+                .buttonStyle(ActionStyle(palette: palette, primary: true))
+            }
             Text("Use a private LAN or VPN address. Get the Noise public pin from your operator through a separate, trusted channel.")
                 .foregroundStyle(palette.secondary)
             fieldLabel("Server address")
@@ -175,12 +366,48 @@ private struct WorkspaceView: View {
 
     private var signInForm: some View {
         Group {
-            WorkspaceHeading("Sign in", palette: palette, section: "02 / Verified server")
+            WorkspaceHeading("Sign in", palette: palette,
+                             section: workspace.isOfficialSession ? "02 / Official account" : "02 / Verified server")
             selectionLabel(verified: true)
-            fieldLabel("Device name")
-            TextField("Device name", text: $deviceName)
-                .focused($focus, equals: .label)
-                .modifier(InputStyle(palette: palette, focused: focus == .label))
+            if workspace.isOfficialSession { officialSignIn } else { selfHostedSignIn }
+            changeServer
+        }
+        .disabled(workspace.busy)
+    }
+
+    private var officialSignIn: some View {
+        Group {
+            fieldLabel("Username")
+            TextField("Username", text: $username, prompt: Text("Username").foregroundStyle(palette.secondary))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textContentType(.username)
+                .focused($focus, equals: .username)
+                .modifier(InputStyle(palette: palette, focused: focus == .username))
+                .accessibilityIdentifier("accountUsername")
+            fieldLabel("Password")
+            SecureField("Password", text: $password, prompt: Text("Password").foregroundStyle(palette.secondary))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focus, equals: .password)
+                .modifier(InputStyle(palette: palette, focused: focus == .password))
+                .accessibilityIdentifier("accountPassword")
+            deviceNameField
+            Button("Sign in") {
+                focus = nil
+                let submitted = password
+                password = ""
+                Task { await workspace.signInPassword(username: username, password: submitted, name: deviceName) }
+            }
+            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty ||
+                      deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private var selfHostedSignIn: some View {
+        Group {
+            deviceNameField
             fieldLabel("Owner token")
             SecureField("Owner token", text: $owner, prompt: Text("Owner token").foregroundStyle(palette.secondary))
                 .textInputAutocapitalization(.never)
@@ -195,9 +422,16 @@ private struct WorkspaceView: View {
             }
             .buttonStyle(ActionStyle(palette: palette, primary: true))
             .disabled(owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || deviceName.isEmpty)
-            changeServer
         }
-        .disabled(workspace.busy)
+    }
+
+    private var deviceNameField: some View {
+        Group {
+            fieldLabel("Device name")
+            TextField("Device name", text: $deviceName)
+                .focused($focus, equals: .label)
+                .modifier(InputStyle(palette: palette, focused: focus == .label))
+        }
     }
 
     private var reconnectForm: some View {
@@ -215,23 +449,23 @@ private struct WorkspaceView: View {
     }
 
     private var changeServer: some View {
-        Button("Change server") {
+        Button(workspace.isOfficialSession ? "Use self-hosted server" : "Change server") {
             focus = nil
-            owner = ""
+            clearSignIn()
             address = workspace.lastAddress
             pin = workspace.lastPin
-            Task { await workspace.changeServer() }
+            Task {
+                if workspace.isOfficialSession { await workspace.useSelfHostedServer() }
+                else { await workspace.changeServer() }
+            }
         }
         .buttonStyle(ActionStyle(palette: palette))
     }
 
-    @ViewBuilder private var workspacePanel: some View {
-        switch workspace.panel {
-        case .directory: DirectoryView(workspace: workspace, palette: palette)
-        case .category, .thread: EmptyView() // These panels own their scroll viewports.
-        case .inbox: InboxView(workspace: workspace, palette: palette)
-        case .settings: SettingsView(workspace: workspace, palette: palette, changeServer: changeServer)
-        }
+    private func clearSignIn() {
+        username = ""
+        password = ""
+        owner = ""
     }
 
     @ViewBuilder private var feedback: some View {
@@ -263,6 +497,118 @@ private struct WorkspaceView: View {
                 .font(.callout.monospaced()).foregroundStyle(palette.secondary)
         }
         if verified { Text("Noise server identity verified.").foregroundStyle(palette.secondary) }
+    }
+}
+
+private extension WorkspaceView {
+    private var workspacePanes: some View {
+        GeometryReader { geometry in
+            let current = workspace.panel
+            let width = geometry.size.width
+            let revealsParent = slidesPanes && (settledPanel != current || backDrag != nil || settlingBack || departure != nil)
+            let underlay = revealsParent ? previewPanel : nil
+            ZStack(alignment: .top) {
+                ForEach(underlay.map { [$0, current] } ?? [current], id: \.self) { panel in
+                    let isCurrent = panel == current
+                    let leaving = departure?.panel == panel
+                    let drag = backDrag?.panel == panel ? backDrag?.distance ?? 0 : 0
+                    let interactive = isCurrent && !leaving && drag == 0 && !settlingBack
+                    WorkspacePaneHost(acceptsInput: isCurrent && scenePhase == .active,
+                                      accessibilityVisible: interactive && scenePhase == .active,
+                                      pane: workspacePane(panel, isCurrent: isCurrent, interactive: interactive)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                        .environment(\.scenePhase, scenePhase)
+                                        .environment(\.colorScheme, colorScheme)
+                                        .foregroundStyle(palette.body)
+                                        .tint(palette.accent))
+                        .background(palette.canvas)
+                        .allowsHitTesting(isCurrent && !leaving)
+                        .accessibilityHidden(!interactive)
+                        .offset(x: slidesPanes ? (leaving ? width : min(drag, width)) : 0)
+                        .zIndex(isCurrent ? 1 : 0)
+                        .transition(.asymmetric(
+                            insertion: slidesPanes && isCurrent && previewPanel != nil ? .offset(x: width) : .identity,
+                            removal: .identity
+                        ))
+                }
+            }
+            .animation(slidesPanes && departure == nil ? paneMotion : nil, value: current)
+        }
+    }
+
+    @ViewBuilder private func workspacePane(_ panel: Workspace.Panel, isCurrent: Bool, interactive: Bool) -> some View {
+        switch panel {
+        case .thread(let chat):
+            ConversationView(workspace: workspace, palette: palette, chat: chat,
+                             foreground: interactive && scenePhase == .active && workspace.file == nil,
+                             back: { goBack(from: panel) }, edgeBack: { trackBack($0, from: panel) }) { feedback }
+        case .category(let id):
+            CategoryView(workspace: workspace, palette: palette, id: id, isCurrent: isCurrent,
+                         returnPosition: categoryReturns[id], rememberPosition: { categoryReturns[id] = $0 },
+                         back: { goBack(from: panel) }, edgeBack: { trackBack($0, from: panel) }) { feedback }
+        case .directory, .inbox, .settings:
+            scrollingPane {
+                feedback
+                switch panel {
+                case .directory: DirectoryView(workspace: workspace, palette: palette, isCurrent: isCurrent)
+                case .inbox: InboxView(workspace: workspace, palette: palette)
+                case .settings: SettingsView(workspace: workspace, palette: palette, changeServer: changeServer)
+                default: EmptyView()
+                }
+            }
+        }
+    }
+
+    private func scrollingPane<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16, content: content)
+                .padding()
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func trackBack(_ gesture: WorkspaceBackGesture, from panel: Workspace.Panel) {
+        switch gesture {
+        case .drag(let distance):
+            guard workspace.panel == panel, slidesPanes, departure == nil, previewPanel != nil else { return }
+            backDrag = distance > 0 ? (panel, distance) : nil
+        case .cancel:
+            guard backDrag?.panel == panel else { return }
+            guard slidesPanes else { resetBackMotion(); return }
+            settlingBack = true
+            withAnimation(paneMotion) { backDrag = nil } completion: { settlingBack = false }
+        case .commit:
+            goBack(from: panel)
+        }
+    }
+
+    private func goBack(from panel: Workspace.Panel) {
+        guard scenePhase == .active, workspace.screen == .workspace, workspace.panel == panel,
+              !workspace.busy, workspace.file == nil, departure == nil, let parent = workspace.parentPanel else { return }
+        guard slidesPanes, previewPanel != nil else {
+            Task { await workspace.navigate(parent) }
+            return
+        }
+        let exiting = Departure(panel: panel)
+        withAnimation(paneMotion) {
+            departure = exiting
+            backDrag = nil
+        } completion: {
+            Task { @MainActor in
+                guard departure == exiting, scenePhase == .active, workspace.screen == .workspace,
+                      workspace.panel == panel, workspace.file == nil else { return }
+                await workspace.navigate(parent)
+                if departure == exiting { resetBackMotion() }
+            }
+        }
+    }
+
+    private func resetBackMotion() {
+        departure = nil
+        backDrag = nil
+        settlingBack = false
     }
 }
 

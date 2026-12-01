@@ -1,3 +1,4 @@
+import CoreFoundation
 import CoreGraphics
 import XCTest
 
@@ -29,6 +30,8 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["finalReply"].waitForExistence(timeout: 10))
         verifyIdentityImages(app, agent: "Kite Fixture", customOwner: true)
         capture("04-conversation", app: app)
+        XCTAssertTrue(app.staticTexts["ownerMessageTime"].exists)
+        XCTAssertTrue(app.staticTexts["agentMessageTime"].exists)
         verifyProfileEdits(app)
 
         let svg = app.buttons["Open download-only.svg"]
@@ -156,6 +159,9 @@ final class IOSWorkspaceUITests: XCTestCase {
         try await Task.sleep(for: .seconds(5.8))
         XCTAssertEqual(afterInbox.frame.minY, afterInboxY, accuracy: 3, "Poll must not reapply the Inbox jump")
 
+        swipeBackFromLeftEdge(in: app)
+        XCTAssertTrue(app.staticTexts["Inbox"].waitForExistence(timeout: 10), "Back returns to the opening Inbox")
+        XCTAssertFalse(app.staticTexts["threadHeading"].exists)
         tap(app.buttons["Workspace directory"], in: app)
         let search = app.textFields["directorySearch"]
         tap(search, in: app)
@@ -187,12 +193,14 @@ final class IOSWorkspaceUITests: XCTestCase {
         let control = try XCTUnwrap(env["IOS_NOISE_TEST_CATEGORY"].flatMap(URL.init(string:)))
         let app = XCUIApplication()
         app.launchArguments = ["-appearance", "Light"]
+        app.launchEnvironment["ROTHCOLD_TEST_PRIVACY_PHASE"] = "1"
         app.launch()
         selectServer(app, address: try XCTUnwrap(env["IOS_NOISE_TEST_ADDRESS"]), pin: try XCTUnwrap(env["IOS_NOISE_TEST_PIN"]))
         enroll(app, owner: try XCTUnwrap(env["IOS_NOISE_TEST_OWNER"]), label: "Simulator Category")
 
-        tap(app.buttons["General"], in: app)
-        tap(app.buttons["Category file source"], in: app)
+        XCTContext.runActivity(named: "Workspace navigation on synthetic category and thread") { _ in
+            checkWorkspaceBackMotion(in: app)
+        }
         let filename = "category-first-file.bin"
         saveBinary(app, filename: filename, screenshot: nil)
         openCategory("Project notes", in: app)
@@ -232,13 +240,18 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertFalse(files.exists)
         tap(editor, in: app)
         editor.typeText("Leave this reply in its own thread.")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        swipeBackFromLeftEdge(in: app)
+        XCTAssertTrue(keyboard.exists, "An edge pan while editing must not leave the thread")
         tap(app.buttons["Dismiss keyboard"], in: app)
-        tap(app.buttons["Back"], in: app)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+
+        checkCategoryEdgeBack(in: app, row: row, rowY: rowY)
+        tap(app.buttons["Project notes"], in: app)
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, "/status ")
         XCTAssertEqual(files.label, "Attached files: 1")
-        XCTAssertTrue(row.isHittable)
-        XCTAssertEqual(row.frame.minY, rowY, accuracy: 8, "Back restores the category reading position")
         tap(editor, in: app)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.30)).tap()
@@ -268,6 +281,139 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10))
         openCategory("Project notes", in: app)
         checkCategoryViewport(app, theme: "dark")
+    }
+
+    func testHostedOfficialAccountIntegrationHistoryAndPasswordChange() async throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["IOS_HOSTED_TEST_CONTROL"] != nil, "Requires the disposable hosted fixture")
+        let control = try XCTUnwrap(env["IOS_HOSTED_TEST_CONTROL"].flatMap(URL.init(string:)))
+        let username = try XCTUnwrap(env["IOS_HOSTED_TEST_USERNAME"])
+        let password = try XCTUnwrap(env["IOS_HOSTED_TEST_PASSWORD"])
+        let newPassword = try XCTUnwrap(env["IOS_HOSTED_TEST_NEW_PASSWORD"])
+        let finalPassword = try XCTUnwrap(env["IOS_HOSTED_TEST_FINAL_PASSWORD"])
+        let peerID = try XCTUnwrap(env["IOS_HOSTED_TEST_PEER"])
+        let seeded = try await fixture(control, "seed/48/timed-first")
+        let chat = try XCTUnwrap(JSONDecoder().decode([String: String].self, from: seeded)["chat"])
+        let app = XCUIApplication()
+        for key in ["ROTHCOLD_IOS_TEST_OFFICIAL_ENDPOINT", "ROTHCOLD_IOS_TEST_OFFICIAL_PIN"] {
+            app.launchEnvironment[key] = try XCTUnwrap(env[key])
+        }
+        app.launch()
+        let account = app.textFields["accountUsername"]
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Noise server identity verified."].exists)
+        XCTAssertFalse(app.textFields["serverAddress"].exists)
+        XCTAssertFalse(app.textViews["serverPin"].exists)
+        XCTAssertFalse(app.textFields["serverPin"].exists)
+        XCTAssertFalse(app.secureTextFields["Owner token"].exists)
+        XCTAssertTrue(app.buttons["Use self-hosted server"].exists)
+        capture("40-hosted-signin-light", app: app)
+
+        // Trimming the fixture password must fail; using exactly the original bytes must work.
+        hostedSignIn(app, username: username, password: password.trimmingCharacters(in: .whitespacesAndNewlines))
+        assertHostedMessage("Sign-in denied", in: app)
+        hostedSignIn(app, username: username, password: password)
+        XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10))
+        let signedIn = try await hostedStats(control)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10), "Restore the official device from Keychain")
+        let restored = try await hostedStats(control)
+        XCTAssertEqual(restored["password_logins"], signedIn["password_logins"])
+        XCTAssertEqual(restored["owner_logins"], 0)
+
+        try await hostedIntegration(app, control: control)
+        try await hostedHistory(app, control: control, chat: chat)
+        try await hostedPasswordChanges(app, control: control, peerID: peerID, username: username,
+                                        password: password, newPassword: newPassword, finalPassword: finalPassword)
+    }
+
+    private func checkWorkspaceBackMotion(in app: XCUIApplication) {
+        let topBarHome = app.buttons["workspaceHome"]
+        let homeFrame = topBarHome.frame
+        let search = app.textFields["directorySearch"]
+        let general = app.buttons["General"]
+        let categoryBack = app.buttons["categoryBack"]
+        let row = app.buttons["Category file source"]
+        let heading = app.staticTexts["threadHeading"]
+        let editor = app.textViews["messageEditor"]
+
+        tap(general, in: app)
+        XCTAssertTrue(categoryBack.waitForExistence(timeout: 5))
+        XCTAssertFalse(search.exists, "The underlying directory must not be accessible")
+        tap(categoryBack, in: app)
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertEqual(topBarHome.frame, homeFrame)
+
+        tap(general, in: app)
+        tap(row, in: app)
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        let rest = heading.frame
+        edgeBackDrag(in: app, byX: 42, hold: 0.22)
+        XCTAssertEqual(heading.frame, rest, "A short edge drag settles at the same position without leaving")
+        XCTAssertFalse(row.exists, "A cancelled preview must not expose the previous pane to accessibility")
+        XCTAssertEqual(app.textViews.matching(identifier: "messageEditor").count, 1)
+        XCTAssertEqual(topBarHome.frame, homeFrame)
+
+        tap(app.buttons["Back"], in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Button Back reveals the opening category")
+        XCTAssertFalse(heading.exists)
+        XCTAssertEqual(editor.label, "First message")
+        tap(row, in: app)
+        swipeBackFromLeftEdge(in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Edge Back reveals the same category as the button")
+        XCTAssertFalse(heading.exists)
+        XCTAssertEqual(topBarHome.frame, homeFrame)
+        tap(row, in: app)
+    }
+
+    private func checkCategoryEdgeBack(in app: XCUIApplication, row: XCUIElement, rowY: CGFloat) {
+        let heading = app.staticTexts["threadHeading"]
+        edgeBackDrag(in: app, fromX: 100, byX: 180)
+        XCTAssertEqual(heading.label, "Project note 08", "A center swipe is not Back")
+        edgeBackDrag(in: app, byX: 24)
+        XCTAssertEqual(heading.label, "Project note 08", "A short edge drag is not Back")
+
+        tap(app.buttons["Manage thread"], in: app)
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        swipeBackFromLeftEdge(in: app)
+        if done.isHittable { tap(done, in: app) }
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(heading.label, "Project note 08", "A sheet must block Back even from the dimmed area")
+        swipeBackFromLeftEdge(in: app)
+        let start = app.buttons["Start thread"]
+        let editor = app.textViews["messageEditor"]
+        let files = app.buttons["draftAttachments"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "Back returns to the opening category")
+        XCTAssertEqual(editor.value as? String, "/status ")
+        XCTAssertEqual(files.label, "Attached files: 1")
+        XCTAssertTrue(row.isHittable)
+        XCTAssertEqual(row.frame.minY, rowY, accuracy: 8, "Back restores the category reading position")
+
+        edgeBackDrag(in: app, byX: 0, byY: 145)
+        XCTAssertTrue(start.exists, "A vertical pan from the edge must stay in the category")
+        XCTAssertGreaterThan(row.frame.minY, rowY + 35, "The vertical edge pan still scrolls the category")
+        swipeBackFromLeftEdge(in: app)
+        let search = app.textFields["directorySearch"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10), "Back from a category opens the directory")
+        let rootFrame = search.frame
+        swipeBackFromLeftEdge(in: app)
+        XCTAssertTrue(search.isHittable, "The root directory has no Back gesture")
+        XCTAssertEqual(search.frame, rootFrame, "An edge drag at root does not shift content")
+    }
+
+    private func swipeBackFromLeftEdge(in app: XCUIApplication) {
+        edgeBackDrag(in: app, byX: 185)
+    }
+
+    private func edgeBackDrag(in app: XCUIApplication, fromX: CGFloat = 2, byX: CGFloat, byY: CGFloat = 0,
+                              hold: TimeInterval = 0) {
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.37))
+        let start = left.withOffset(CGVector(dx: fromX, dy: 0))
+        let end = left.withOffset(CGVector(dx: fromX + byX, dy: byY))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: hold)
     }
 
     private func openCategory(_ title: String, in app: XCUIApplication) {
@@ -348,7 +494,16 @@ final class IOSWorkspaceUITests: XCTestCase {
         let manage = app.buttons["Manage thread"]
         tap(manage, in: app)
         tap(app.buttons["Move thread"], in: app)
-        tap(app.buttons["Planning"], in: app)
+        let privateCategory = app.buttons["Planning"]
+        XCTAssertTrue(privateCategory.waitForExistence(timeout: 5))
+        XCTAssertTrue(privateCategory.isHittable, "The fixture category is exposed in the active Move sheet")
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        let toggle = CFNotificationName("org.rothcold.agent.ios.test.togglePrivacy" as CFString)
+        CFNotificationCenterPostNotification(center, toggle, nil, nil, true)
+        XCTAssertTrue(privateCategory.waitForNonExistence(timeout: 5), "The inactive Move sheet must hide private category names")
+        CFNotificationCenterPostNotification(center, toggle, nil, nil, true)
+        XCTAssertTrue(privateCategory.waitForExistence(timeout: 5), "The same Move sheet is visible again when active")
+        tap(privateCategory, in: app)
         let breadcrumb = app.staticTexts["threadCategory"]
         let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "PLANNING"), object: breadcrumb)
         XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed, "Move updates the category breadcrumb")
@@ -410,6 +565,11 @@ final class IOSWorkspaceUITests: XCTestCase {
         let timeline = app.scrollViews["threadTimeline"]
         XCTAssertLessThan(reply.frame.minY, timeline.frame.midY, "Short history starts below the header, not at the bottom")
         capture(theme == "light" ? "21-thread-light" : "23-thread-dark", app: app)
+        XCTAssertTrue(app.staticTexts["ownerMessageTime"].exists)
+        XCTAssertTrue(app.staticTexts["agentMessageTime"].exists)
+        tap(app.buttons["Activity (1)"], in: app)
+        XCTAssertTrue(app.staticTexts["activityTime"].waitForExistence(timeout: 5))
+        tap(app.buttons["Activity (1)"], in: app)
         let editor = app.textViews["messageEditor"]
         tap(editor, in: app)
         editor.typeText("Thanks for the update.\nI will review the next step.")
@@ -552,14 +712,18 @@ final class IOSWorkspaceUITests: XCTestCase {
         }
         let connect = app.buttons["Verify and connect"]
         let keyboard = app.keyboards.firstMatch
-        if !connect.isHittable && keyboard.exists {
-            // The keyboard's accessibility frame excludes its suggestions bar.
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            let y = keyboard.frame.minY - 80
-            origin.withOffset(CGVector(dx: 10, dy: y)).press(forDuration: 0.05,
-                thenDragTo: origin.withOffset(CGVector(dx: 10, dy: y - 180)))
-        }
+        if !connect.isHittable && keyboard.exists { scrollAboveKeyboard(in: app) }
         tap(connect, in: app)
+    }
+
+    private func scrollAboveKeyboard(in app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        // The keyboard’s accessibility frame excludes its suggestions bar.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let startY = keyboard.frame.minY - app.frame.minY - 80
+        origin.withOffset(CGVector(dx: 10, dy: startY)).press(forDuration: 0.05,
+            thenDragTo: origin.withOffset(CGVector(dx: 10, dy: startY - 180)))
     }
 
     private func replace(_ field: XCUIElement, with value: String) {
@@ -715,5 +879,260 @@ final class IOSWorkspaceUITests: XCTestCase {
             if index > 1 { app.swipeUp(velocity: .slow) }
         }
         XCTAssertTrue(element.isHittable && element.isEnabled, "Control was not tappable: \(element)", file: file, line: line)
+    }
+}
+private extension IOSWorkspaceUITests {
+    func hostedSignIn(_ app: XCUIApplication, username: String, password: String) {
+        let account = app.textFields["accountUsername"]
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+        replace(account, with: username)
+        let field = app.secureTextFields["accountPassword"]
+        assertPasswordCleared(field)
+        tap(field, in: app)
+        field.typeText(password)
+        tapHostedFormControl(app.buttons["Sign in"], in: app)
+    }
+    func assertHostedMessage(_ prefix: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.staticTexts.matching(identifier: "workspaceMessage")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textFields["accountUsername"].exists)
+        XCTAssertFalse(app.buttons["Settings"].exists)
+        assertPasswordCleared(app.secureTextFields["accountPassword"])
+    }
+    func assertPasswordCleared(_ field: XCUIElement) {
+        XCTAssertTrue(field.exists)
+        let value = field.value as? String
+        XCTAssertTrue(value == nil || value == "" || value == field.placeholderValue, "Password field was not cleared")
+    }
+    func hostedStats(_ control: URL) async throws -> [String: Int] {
+        let (bytes, response) = try await URLSession.shared.data(from: control.appending(path: "stats"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode([String: Int].self, from: bytes)
+    }
+    func hostedIntegration(_ app: XCUIApplication, control: URL) async throws {
+        tap(app.buttons["Settings"], in: app)
+        let status = app.staticTexts["integrationStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertEqual(status.label, "Not authorized.")
+        tap(app.buttons["Connect Hermes"], in: app)
+        let token = app.staticTexts["integrationToken"]
+        XCTAssertTrue(token.waitForExistence(timeout: 10))
+        let firstToken = token.label
+        XCTAssertTrue(firstToken.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil)
+        XCTAssertEqual(status.label, "Authorized. Hermes has not contacted Host yet.")
+        tap(app.buttons["Hide token"], in: app)
+        XCTAssertTrue(token.waitForNonExistence(timeout: 5))
+        _ = try await fixture(control, "contact/\(firstToken)")
+        XCTAssertTrue(app.staticTexts.matching(identifier: "integrationStatus")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Authorized. Last contact "))
+            .firstMatch.waitForExistence(timeout: 10), "Settings polls Hermes contact without manual refresh")
+        capture("41-hosted-settings-light", app: app)
+        setHostedAppearance("Dark", in: app)
+        XCTAssertFalse(token.exists)
+        capture("42-hosted-settings-dark", app: app)
+        tap(app.buttons["Reconnect Hermes"], in: app)
+        XCTAssertTrue(app.staticTexts["Rotate integration token?"].exists)
+        tap(app.buttons["Rotate integration token"], in: app)
+        XCTAssertTrue(token.waitForExistence(timeout: 10))
+        XCTAssertTrue(token.label != firstToken, "Rotation must replace the old token")
+        tap(app.buttons["Hide token"], in: app)
+        XCTAssertTrue(token.waitForNonExistence(timeout: 5))
+        tap(app.buttons["Revoke"], in: app)
+        XCTAssertTrue(app.staticTexts["Revoke Hermes access?"].exists)
+        tap(app.buttons["Revoke Hermes access"], in: app)
+        XCTAssertTrue(app.buttons["Connect Hermes"].waitForExistence(timeout: 10))
+        XCTAssertEqual(status.label, "Not authorized.")
+        XCTAssertTrue(app.buttons["Workspace directory"].exists)
+    }
+    func setHostedAppearance(_ theme: String, in app: XCUIApplication) {
+        tap(app.buttons["appearancePicker"], in: app)
+        tap(app.buttons[theme], in: app)
+        XCTAssertTrue(waitUntil { app.buttons["appearancePicker"].value as? String == theme })
+    }
+    func openHostedThread(_ app: XCUIApplication) {
+        tap(app.buttons["Workspace directory"], in: app)
+        tap(app.buttons["General"], in: app)
+        tap(app.buttons["Fixture 48"], in: app)
+    }
+    func hostedHistory(_ app: XCUIApplication, control: URL, chat: String) async throws {
+        let first = "00000000-0000-4000-a000-00000000bb81" // Fixture turn 48_001.
+        let cachedTarget = "00000000-0000-4000-a000-00000000bba8" // Fixture turn 48_040.
+        _ = try await fixture(control, "activity/\(chat)/\(first)")
+        _ = try await fixture(control, "unknown/\(chat)/\(cachedTarget)")
+        let beforeCold = try await hostedStats(control)
+        openHostedThread(app)
+        let timeline = app.scrollViews["threadTimeline"]
+        let newest = final("Reply 48", in: app)
+        let loadEarlier = app.buttons["loadEarlierHistory"]
+        assertAtEnd(newest, timeline: timeline)
+        XCTAssertFalse(app.staticTexts["Turn 1"].exists)
+        XCTAssertTrue(loadEarlier.exists)
+        let ownerTime = app.staticTexts.matching(identifier: "ownerMessageTime")
+        let coldViewport = timeline.frame
+        XCTAssertTrue(ownerTime.allElementsBoundByIndex.reversed().contains { coldViewport.contains($0.frame.origin) })
+        let cold = try await hostedStats(control)
+        XCTAssertEqual(cold["turn_updates"], beforeCold["turn_updates"])
+        XCTAssertEqual(cold["latest_history"], (beforeCold["latest_history"] ?? 0) + 1)
+        capture("44-hosted-history-dark", app: app)
+
+        tap(app.buttons["Settings"], in: app)
+        setHostedAppearance("Light", in: app)
+        openHostedThread(app)
+        assertAtEnd(newest, timeline: timeline)
+        capture("43-hosted-history-light", app: app)
+
+        try await checkCachedInboxReply(app, control: control, chat: chat, target: cachedTarget, timeline: timeline)
+        openHostedThread(app)
+        assertAtEnd(newest, timeline: timeline)
+        scrollToEarlierButton(loadEarlier, in: timeline)
+        let anchorTurn = app.staticTexts["Turn 29"]
+        XCTAssertTrue(timeline.frame.contains(anchorTurn.frame.origin), "The first turn of the original window is visible")
+        let beforeY = anchorTurn.frame.minY
+        loadEarlier.tap()
+        XCTAssertTrue(app.staticTexts["Turn 28"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Turn 1"].exists)
+        _ = waitUntil { abs(anchorTurn.frame.minY - beforeY) <= 8 }
+        XCTAssertEqual(anchorTurn.frame.minY, beforeY, accuracy: 8, "Earlier-page prepends preserve the reading offset")
+        XCTAssertFalse(timeline.frame.contains(newest.frame.origin))
+        XCTAssertFalse(timeline.frame.contains(app.staticTexts["Turn 9"].frame.origin))
+
+        _ = try await fixture(control, "final/\(chat)/\(first)")
+        tap(app.buttons["Manage thread"], in: app)
+        tap(app.buttons["Refresh conversation"], in: app)
+        XCTAssertTrue(loadEarlier.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Turn 1"].exists)
+        XCTAssertFalse(final("Fixture late final", in: app).exists, "A late final on an unloaded turn must not append")
+        scrollToEarlierButton(loadEarlier, in: timeline)
+        loadEarlier.tap()
+        let oldest = app.staticTexts["Turn 1"]
+        let lateFinal = final("Fixture late final", in: app)
+        XCTAssertTrue(oldest.waitForExistence(timeout: 10))
+        XCTAssertTrue(lateFinal.exists)
+        for _ in 0..<8 where !oldest.isHittable { timeline.swipeDown(velocity: .fast) }
+        XCTAssertTrue(oldest.isHittable)
+        XCTAssertTrue(app.staticTexts["turnState-released"].exists)
+        let oldestFrame = oldest.frame, finalFrame = lateFinal.frame
+        XCTAssertTrue(ownerTime.allElementsBoundByIndex.contains { (0..<30).contains(oldestFrame.minY - $0.frame.maxY) })
+        XCTAssertTrue(app.staticTexts.matching(identifier: "agentMessageTime").allElementsBoundByIndex.contains {
+            let frame = $0.frame
+            return frame.minY > oldestFrame.maxY && frame.maxY < finalFrame.minY
+        })
+        let beforeActivity = try await hostedStats(control)
+        XCTAssertFalse(app.staticTexts["activityTime"].exists)
+        XCTAssertEqual(beforeActivity["turn_updates"], cold["turn_updates"])
+        tap(app.buttons["Activity"], in: app)
+        XCTAssertTrue(app.staticTexts["Fixture activity"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["activityTime"].exists)
+        let afterActivity = try await hostedStats(control)
+        XCTAssertGreaterThan(afterActivity["turn_updates"] ?? 0, beforeActivity["turn_updates"] ?? 0)
+
+        tap(app.buttons["Latest message"], in: app)
+        assertAtEnd(newest, timeline: timeline)
+        let editor = app.textViews["messageEditor"]
+        tap(editor, in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let text = "Receipt-backed simulator reply"
+        editor.typeText(text)
+        tap(app.buttons["Send reply"], in: app)
+        let sent = app.staticTexts[text]
+        XCTAssertTrue(sent.waitForExistence(timeout: 5))
+        let sentTop = sent.frame.minY
+        XCTAssertTrue(ownerTime.allElementsBoundByIndex.reversed().contains { (0..<30).contains(sentTop - $0.frame.maxY) })
+        let afterSend = try await hostedStats(control)
+        XCTAssertEqual(afterSend["sends"], (cold["sends"] ?? 0) + 1)
+        if app.buttons["Dismiss keyboard"].isHittable { app.buttons["Dismiss keyboard"].tap() }
+    }
+    private func checkCachedInboxReply(_ app: XCUIApplication, control: URL, chat: String, target: String,
+                                       timeline: XCUIElement) async throws {
+        tap(app.buttons["Workspace directory"], in: app)
+        _ = try await fixture(control, "final/\(chat)/\(target)")
+        tap(app.buttons["Inbox"], in: app)
+        let reply = "Fixture recovered final"
+        let entry = app.buttons.containing(.staticText, identifier: reply).firstMatch
+        _ = try await fixture(control, "storage-history-changes")
+        let before = try await hostedStats(control)
+        tap(entry, in: app)
+        XCTAssertTrue(app.staticTexts.matching(identifier: "workspaceMessage")
+            .matching(NSPredicate(format: "label == %@", "Fixture history temporarily unavailable")).firstMatch.waitForExistence(timeout: 10))
+        let release = app.buttons["Stop waiting for this turn"]
+        XCTAssertTrue(release.exists)
+        XCTAssertFalse(release.isEnabled, "Cached unknown turn cannot be released before verification")
+        let finalReply = final(reply, in: app)
+        XCTAssertFalse(finalReply.exists, "Cached row predates the final")
+        tap(app.buttons["Manage thread"], in: app)
+        tap(app.buttons["Refresh conversation"], in: app)
+        XCTAssertTrue(waitUntil { finalReply.isHittable && (0...80).contains(finalReply.frame.midY - timeline.frame.minY) },
+                      "The verified delta final scrolls into view for the retained Inbox target")
+        let after = try await hostedStats(control)
+        XCTAssertEqual(after["latest_history"], before["latest_history"], "Cached Inbox jump reconciles with deltas, not a new latest page")
+    }
+
+    func scrollToEarlierButton(_ button: XCUIElement, in timeline: XCUIElement) {
+        for _ in 0..<12 where !button.isHittable { timeline.swipeDown(velocity: .fast) }
+        XCTAssertTrue(button.isHittable && button.isEnabled)
+        XCTAssertGreaterThanOrEqual(button.frame.height + 0.001, 44)
+    }
+    func waitUntil(_ predicate: @escaping () -> Bool) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+        return XCTWaiter.wait(for: [expectation], timeout: 5) == .completed
+    }
+    func hostedPasswordChanges(_ app: XCUIApplication, control: URL, peerID: String, username: String,
+                               password: String, newPassword: String, finalPassword: String) async throws {
+        tap(app.buttons["Settings"], in: app)
+        let before = try await hostedStats(control)
+        let peerBefore = try await fixture(control, "device-live/\(peerID)")
+        XCTAssertEqual(try JSONDecoder().decode([String: Bool].self, from: peerBefore)["live"], true)
+        enterPasswordChange(app, current: password, new: newPassword, confirm: finalPassword)
+        assertPasswordError("The new passwords do not match.", in: app)
+        let mismatch = try await hostedStats(control)
+        XCTAssertEqual(mismatch["password_changes"], before["password_changes"], "Confirmation is client-side")
+
+        enterPasswordChange(app, current: newPassword, new: newPassword, confirm: newPassword)
+        assertPasswordError("Current password did not match", in: app)
+        enterPasswordChange(app, current: password, new: newPassword, confirm: newPassword)
+        assertHostedMessage("Password changed. Sign in with your new password.", in: app)
+        let peerAfter = try await fixture(control, "device-live/\(peerID)")
+        XCTAssertEqual(try JSONDecoder().decode([String: Bool].self, from: peerAfter)["live"], false)
+        hostedSignIn(app, username: username, password: password)
+        assertHostedMessage("Sign-in denied", in: app)
+        hostedSignIn(app, username: username, password: newPassword)
+        XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10))
+
+        tap(app.buttons["Settings"], in: app)
+        let beforeDrop = try await hostedStats(control)
+        _ = try await fixture(control, "drop-password")
+        enterPasswordChange(app, current: newPassword, new: finalPassword, confirm: finalPassword)
+        assertHostedMessage("The password change was not confirmed and was not retried.", in: app)
+        hostedSignIn(app, username: username, password: finalPassword)
+        XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10))
+        let afterDrop = try await hostedStats(control)
+        XCTAssertEqual(afterDrop["password_changes"], (beforeDrop["password_changes"] ?? 0) + 1)
+    }
+    func enterPasswordChange(_ app: XCUIApplication, current: String, new: String, confirm: String) {
+        let currentField = app.secureTextFields["currentPassword"]
+        let scroll = app.scrollViews.firstMatch
+        for _ in 0..<5 where !currentField.isHittable && app.buttons["Change password"].isHittable {
+            scroll.swipeDown(velocity: .slow)
+        }
+        for (id, value) in [("currentPassword", current), ("newPassword", new), ("confirmPassword", confirm)] {
+            let field = app.secureTextFields[id]
+            assertPasswordCleared(field)
+            tapHostedFormControl(field, in: app)
+            field.typeText(value)
+        }
+        tapHostedFormControl(app.buttons["Change password"], in: app)
+    }
+    func tapHostedFormControl(_ element: XCUIElement, in app: XCUIApplication,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<4 where !element.isHittable && app.keyboards.firstMatch.exists {
+            scrollAboveKeyboard(in: app)
+        }
+        tap(element, in: app, file: file, line: line)
+    }
+    func assertPasswordError(_ detail: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.staticTexts.matching(identifier: "passwordChangeError")
+            .matching(NSPredicate(format: "label == %@", detail)).firstMatch.waitForExistence(timeout: 10))
+        for id in ["currentPassword", "newPassword", "confirmPassword"] { assertPasswordCleared(app.secureTextFields[id]) }
+        XCTAssertTrue(app.buttons["Workspace directory"].exists, "An invalid change must keep the device signed in")
     }
 }

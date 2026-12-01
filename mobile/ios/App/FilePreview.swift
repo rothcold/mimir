@@ -7,6 +7,7 @@ struct FilePreview: View {
     let palette: Palette
     let authorizeExport: @MainActor () async -> Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var exporting = false
 
     var body: some View {
@@ -20,7 +21,10 @@ struct FilePreview: View {
             .buttonStyle(ActionStyle(palette: palette, primary: true))
         }
         .presentationDetents([.fraction(0.82), .large])
-        .sheet(isPresented: $exporting) { FileExport(url: file.url) }
+        .sheet(isPresented: Binding(get: { exporting && scenePhase == .active }, set: { exporting = $0 })) {
+            FileExport(url: file.url)
+        }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { exporting = false } }
     }
 
     @ViewBuilder private var preview: some View {

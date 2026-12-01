@@ -6,6 +6,10 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
 
 @main struct IOSNoiseHarness {
     static func main() async throws {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--hosted" {
+            try await runHosted(executable: CommandLine.arguments[2])
+            return
+        }
         let env = ProcessInfo.processInfo.environment
         guard let address = env["IOS_NOISE_TEST_ADDRESS"], let pin = env["IOS_NOISE_TEST_PIN"],
               let owner = env["IOS_NOISE_TEST_OWNER"], let root = env["IOS_NOISE_TEST_ARTIFACTS"] else {
@@ -109,15 +113,20 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
         let thread: CreatedThread = try await primary.call(.startThread(channel: category.id, message: opening), .threadStarted)
         let retry: CreatedThread = try await primary.call(.startThread(channel: category.id, message: opening), .threadStarted)
         try verify(thread.fresh && !retry.fresh && thread.id == retry.id, "stable start receipt retry")
+        try verify(thread.sentAt != nil && thread.sentAt == retry.sentAt, "SQLite v8 start time survives retry")
         let reply = WireMessage(id: uuid(), text: "queued after original", attachments: [])
         let result: QueuedTurn = try await primary.call(.sendTurn(chat: thread.id, message: reply), .turnSent)
         try verify(result.id == reply.id && result.fresh, "reply enqueued")
+        let resultRetry: QueuedTurn = try await primary.call(.sendTurn(chat: thread.id, message: reply), .turnSent)
+        try verify(!resultRetry.fresh && result.sentAt != nil && result.sentAt == resultRetry.sentAt, "SQLite v8 send time survives retry")
         try await primary.perform(.renameThread(id: thread.id, title: "Keep stable thread ID"), .threadRenamed)
         try await primary.perform(.archiveCategory(id: category.id, archived: true), .archived)
         let archived = try await primary.directory()
         try verify(!archived.active.flatMap(\.threads).contains { $0.id == thread.id }, "effective archive filtering")
         let history = try await primary.history(chat: thread.id)
         try verify(history.map(\.id) == [opening.id, reply.id] && history.allSatisfy { $0.state == .queued }, "archived history and FIFO order")
+        try verify(history.map(\.sentAt) == [thread.sentAt, result.sentAt] && history.allSatisfy { $0.answeredAt == nil },
+                   "SQLite v8 history records only actual sent times")
         try await primary.perform(.archiveCategory(id: category.id, archived: false), .archived)
         try await primary.perform(.moveThread(id: thread.id, channel: "general"), .threadMoved)
         let moved = try await primary.directory()
@@ -215,7 +224,7 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
         catch APIError.rejected(.conflict, _) {}
     }
 
-    private static func denied(_ run: () async throws -> Void) async throws {
+    private static func denied(_ run: @Sendable () async throws -> Void) async throws {
         do { try await run(); throw CheckFailed(description: "request authenticated unexpectedly") }
         catch APIError.rejected(.unauthorized, _) {}
     }
@@ -232,4 +241,657 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
 
     private static func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     private static func uuid() -> String { UUID().uuidString.lowercased() }
+}
+
+private final class FixtureCredentialStore: SessionStore {
+    private var entries: [String: Data] = [:]
+    func read(for selection: ServerSelection) throws -> Data? { entries[selection.keychainAccount] }
+    func save(_ session: Data, for selection: ServerSelection) throws {
+        guard session.count == 32 else { throw CheckFailed(description: "Only device credentials may be stored") }
+        entries[selection.keychainAccount] = session
+    }
+    func remove(for selection: ServerSelection) throws { entries[selection.keychainAccount] = nil }
+}
+
+private struct HostedPeer: Decodable, Sendable {
+    let address: String
+    let pin: String
+    let control: String
+
+    func request<T: Decodable & Sendable>(_ path: String, method: String = "POST") async throws -> T {
+        guard let url = URL(string: "http://\(control)/\(path)"), url.host == "127.0.0.1" else {
+            throw CheckFailed(description: "Fixture control must stay on loopback")
+        }
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.httpMethod = method
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
+            throw CheckFailed(description: "Fixture control failed")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func command(_ path: String) async throws { let _: EmptyResult = try await request(path) }
+    func stats() async throws -> [String: Int] { try await request("stats", method: "GET") }
+    func seed(_ count: Int) async throws -> String {
+        struct Seed: Decodable, Sendable { let chat: String }
+        let result: Seed = try await request("seed/\(count)")
+        return result.chat
+    }
+}
+
+extension IOSNoiseHarness {
+    @MainActor private static func runHosted(executable: String) async throws {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.standardOutput = output
+        try process.run()
+        defer { if process.isRunning { process.terminate() }; process.waitUntilExit() }
+        var line = Data()
+        while let byte = try output.fileHandleForReading.read(upToCount: 1), !byte.isEmpty, byte.first != 10 {
+            line.append(byte)
+            try verify(line.count < 1024, "bounded fixture startup record")
+        }
+        let peer = try JSONDecoder().decode(HostedPeer.self, from: line)
+        let selection = try ServerSelection(address: peer.address, pin: peer.pin, official: true)
+        try verify(peer.address.hasPrefix("127.0.0.1:"), "hosted fixture is on loopback")
+        try officialAddresses(peer)
+        try await hostedHandshake(peer, selection: selection)
+
+        let suite = "org.rothcold.agent.ios-fixture-\(uuid())"
+        guard let preferences = UserDefaults(suiteName: suite) else { throw CheckFailed(description: "Disposable preferences") }
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = FixtureCredentialStore()
+        let info = ["RothcoldOfficialEndpoint": peer.address, "RothcoldOfficialPin": peer.pin]
+        let config = OfficialServerConfig(info: info, environment: [:])
+        try await hostedSelectionSwitch(peer, config: config, store: store, preferences: preferences)
+        let workspace = Workspace(store: store, preferences: preferences, officialConfig: config)
+        let original = " fixture password "
+        try await hostedSignIn(peer, workspace: workspace, password: original)
+        let credential = try store.read(for: selection)
+        guard let credential else { throw CheckFailed(description: "No scoped credential stored") }
+        let selfHosted = try ServerSelection(address: peer.address, pin: peer.pin)
+        try verify(credential.count == 32 && store.read(for: selfHosted) == nil && workspace.lastAddress.isEmpty,
+                   "only scoped 32-byte device credential; no manual selection saved")
+        let observer = try await connected(selection)
+        try verify(try await observer.restore(credential).id == workspace.device?.id, "restore original device")
+        let revoked = try await connected(selection)
+        let revokedReceipt = try await revoked.loginPassword(username: "fixture-owner", password: original, name: "Revoke me")
+        await workspace.revoke(revokedReceipt.device.id)
+        try await denied { _ = try await revoked.devices() }
+        try verify(try await observer.devices().count == 1, "second-device revocation leaves original device live")
+
+        try historyWindowRevisionPages()
+        try await hostedHistory(peer, workspace: workspace, api: observer)
+        try await hostedHistoryRevisionPages(peer, workspace: workspace, api: observer)
+        try await hostedInboxSuspension(workspace)
+        let grant = try await hostedIntegration(peer, workspace: workspace, api: observer)
+        try await hostedPasswordChanges(peer, workspace: workspace, selection: selection, store: store,
+                                        old: original, observer: observer, grant: grant)
+        print("Hosted iOS Noise checks passed: verified account, devices, Hermes grant, history/cache/timestamps and password receipts")
+    }
+
+    private static func officialAddresses(_ peer: HostedPeer) throws {
+        let examples = ["Host.Fixture.Invalid:8768": "host.fixture.invalid:8768", "localhost:8768": "localhost:8768",
+                        "app.example.com": "app.example.com:8768", "192.0.2.10:8768": "192.0.2.10:8768",
+                        "8.8.8.8": "8.8.8.8:8768", "[2001:db8::1]": "[2001:db8::1]:8768"]
+        for (input, expected) in examples {
+            let selection = try ServerSelection(address: input, pin: peer.pin, official: true)
+            try verify(selection.address == expected && selection.official, "official address normalization: \(input)")
+        }
+        for invalid in ["https://app.example.com", "app.example.com/path", "user@app.example.com", "app.example.com?x",
+                        "app.example.com#x", "app..example.com", ".example.com", "app.example.com.", "-app.example.com",
+                        "app-.example.com", "app.example.com:0", "app.example.com:65536", "0.0.0.0", "255.255.255.255",
+                        "224.0.0.1", "::", "ff02::1", "[::ffff:0.0.0.0]", "[::ffff:224.0.0.1]", "[::ffff:255.255.255.255]"] {
+            try verify((try? ServerSelection(address: invalid, pin: peer.pin, official: true)) == nil, "reject official address: \(invalid)")
+        }
+        let manual = try ServerSelection(address: peer.address, pin: peer.pin)
+        let hosted = try ServerSelection(address: peer.address, pin: peer.pin, official: true)
+        try verify(hosted.keychainAccount == "official|\(manual.keychainAccount)", "official Keychain namespace")
+        if case .unconfigured = OfficialServerConfig(info: [:], environment: [:]).state {} else {
+            throw CheckFailed(description: "Unconfigured official build")
+        }
+        if case .invalid = OfficialServerConfig(info: ["RothcoldOfficialEndpoint": peer.address], environment: [:]).state {} else {
+            throw CheckFailed(description: "Partial official build fails closed")
+        }
+        #if DEBUG
+        let injection = ["ROTHCOLD_IOS_TEST_OFFICIAL_ENDPOINT": peer.address, "ROTHCOLD_IOS_TEST_OFFICIAL_PIN": peer.pin]
+        guard case .configured(let injected) = OfficialServerConfig(info: [:], environment: injection).state else {
+            throw CheckFailed(description: "Disposable DEBUG override is not configured")
+        }
+        try verify(injected == hosted, "DEBUG endpoint/pin scope")
+        #endif
+    }
+
+    private static func hostedHandshake(_ peer: HostedPeer, selection: ServerSelection) async throws {
+        let wrongHex = (selection.pinHex.hasPrefix("0") ? "1" : "0") + selection.pinHex.dropFirst()
+        let wrong = NativeAPI(selection: try ServerSelection(address: selection.address, pin: String(wrongHex), official: true))
+        do {
+            try await wrong.connect()
+            _ = try await wrong.loginPassword(username: "fixture-owner", password: "wrong pin must not send", name: "Wrong pin")
+            throw CheckFailed(description: "Wrong pin unexpectedly connected")
+        } catch APIError.disconnected {} catch NoiseFailure.Identity {}
+        try verify(!(await wrong.isConnected), "Wrong pin closes connection")
+        var stats = try await peer.stats()
+        for _ in 0..<50 where stats["bad_handshakes"] != 1 {
+            try await Task.sleep(for: .milliseconds(20))
+            stats = try await peer.stats()
+        }
+        try verify(stats["bad_handshakes"] == 1 && stats["unverified_application_bytes"] == 0 && stats["password_logins"] == 0,
+                   "wrong-pin peer received no application or password bytes")
+        try await peer.command("capabilities/legacy")
+        let missing = NativeAPI(selection: selection)
+        do { try await missing.connect(); throw CheckFailed(description: "Official connect accepted a legacy server") }
+        catch APIError.unsupportedOfficialAccount {}
+        try verify(await missing.advertisedCapabilities.isEmpty, "failed capability negotiation leaves no capability state")
+        try await peer.command("capabilities/hosted")
+        let manual = NativeAPI(selection: try ServerSelection(address: peer.address, pin: peer.pin))
+        do { try await manual.connect(); throw CheckFailed(description: "Manual connect accepted a hosted server") }
+        catch APIError.hostedServerRequiresOfficialMode {}
+        stats = try await peer.stats()
+        try verify(stats["password_logins"] == 0 && stats["owner_logins"] == 0, "capability negotiation sends no enrollment")
+    }
+
+    @MainActor private static func hostedSelectionSwitch(_ peer: HostedPeer, config: OfficialServerConfig,
+                                                        store: FixtureCredentialStore, preferences: UserDefaults) async throws {
+        let invalid = Workspace(store: store, preferences: preferences,
+                                officialConfig: OfficialServerConfig(info: ["RothcoldOfficialPin": peer.pin], environment: [:]))
+        await invalid.restoreSelection()
+        try verify(invalid.screen == .connect && invalid.message == invalid.officialConfigError && invalid.message != nil,
+                   "invalid official configuration shows an error without starting a connection")
+        preferences.set(peer.address, forKey: "lastNoiseEndpoint")
+        preferences.set(peer.pin, forKey: "lastNoisePublicPin")
+        let switching = Workspace(store: store, preferences: preferences, officialConfig: config)
+        await switching.restoreSelection()
+        try verify(!switching.isOfficialSession && switching.screen == .reconnect && switching.selection?.address == peer.address,
+                   "remembered manual selection is tried first; no hosted fallback")
+        await switching.connectOfficial()
+        try verify(switching.isOfficialSession && switching.screen == .signIn && switching.lastAddress.isEmpty && switching.lastPin.isEmpty,
+                   "explicit official switch forgets remembered manual selection")
+        await switching.useSelfHostedServer()
+        try verify(switching.screen == .connect && switching.selection == nil && !switching.isOfficialSession && switching.capabilities.isEmpty,
+                   "explicit manual switch returns to a cleared Connect screen")
+    }
+
+    @MainActor private static func hostedSignIn(_ peer: HostedPeer, workspace: Workspace, password: String) async throws {
+        await workspace.restoreSelection()
+        try verify(workspace.screen == .signIn && workspace.isOfficialSession, "auto-select trusted official build configuration")
+        for index in 0..<8 {
+            await workspace.signInPassword(username: " fixture-owner ", password: "denied", name: " Test device ")
+            try verify(workspace.screen == .signIn && workspace.message == "Sign-in denied. Check your username and password.",
+                       "attempt \(index + 1): denied sign-in keeps verified selection")
+        }
+        await workspace.signInPassword(username: "fixture-owner", password: password, name: "Test device")
+        try verify(workspace.screen == .signIn && workspace.message == "Too many failed sign-ins", "shared sign-in rate limit")
+        try await peer.command("reset-attempts")
+        await workspace.signInPassword(username: " fixture-owner ", password: password, name: " Test device ")
+        try verify(workspace.screen == .workspace && workspace.device?.name == "Test device", "hosted sign-in preserves password bytes")
+    }
+}
+
+extension IOSNoiseHarness {
+    @MainActor private static func hostedHistory(_ peer: HostedPeer, workspace: Workspace, api: NativeAPI) async throws {
+        let chat = try await peer.seed(48)
+        let long = try await peer.seed(128)
+        let beforeCold = try await peer.stats()
+        await workspace.navigate(.thread(chat))
+        let cold = try await peer.stats()
+        try verify(workspace.usesHistoryWindow && workspace.historyVerified && workspace.turns.count == 20 && workspace.hasEarlierHistory,
+                   "cold hosted window contains only the latest 20 turns")
+        try verify(cold["latest_history", default: 0] == beforeCold["latest_history", default: 0] + 1 &&
+                   cold["turn_updates"] == beforeCold["turn_updates"], "one cold page with no eager activity requests")
+        let latest = try await api.latestHistory(chat: chat)
+        let head = try latestWindow(from: latest)
+        let firstID = hostedRowID(48_001)
+        try verify(head.rows.first?.orderSeq == 9_007_199_254_741_021, "precise high order sequence")
+        try await peer.command("final/\(chat)/\(firstID)")
+        guard case .changes(let changes, let since, let more) = try await api.historyChanges(chat: chat, since: head.since) else {
+            throw CheckFailed(description: "Late final must appear in history_changes")
+        }
+        try verify(changes.first?.id == firstID && changes.first?.turn.sentAt == nil && changes.first?.turn.answeredAt != nil,
+                   "late final has answered_at and retains unknown sent_at")
+        let merged = try applyHistoryChanges(window: head, items: changes, since: since, more: more)
+        try verify(merged.rows.map(\.id) == head.rows.map(\.id), "late final on unloaded older turn does not append")
+        let earlier = try await api.latestHistory(chat: chat, older: head.older)
+        let prepended = try prependHistory(window: head, page: earlier)
+        try verify(earlier.since != head.since && prepended.since == head.since && prepended.rows.count == 40,
+                   "older page does not replace the change watermark")
+        try verify(prepended.deltaCutoff == head.deltaCutoff, "older page does not move the delta cutoff")
+        await workspace.refresh()
+        try verify(!workspace.turns.contains { $0.id == firstID }, "Workspace does not append unloaded final")
+        await workspace.loadEarlierHistory()
+        await workspace.loadEarlierHistory()
+        try verify(workspace.turns.count == 48 && !workspace.hasEarlierHistory && workspace.turns.first?.answer == "Fixture late final",
+                   "Workspace paging keeps order and final on original row")
+
+        try await peer.command("reset-history/\(chat)")
+        guard case .reset = try await api.historyChanges(chat: chat, since: since) else {
+            throw CheckFailed(description: "Expired history watermark must decode as history_reset")
+        }
+        await workspace.refresh()
+        try verify(workspace.turns.count == 20 && workspace.hasEarlierHistory && workspace.historyVerified, "reset discards window and reloads latest")
+
+        let inactive = hostedRowID(48_047), live = hostedRowID(48_048)
+        try await peer.command("activity/\(chat)/\(inactive)")
+        let activityBefore = try await peer.stats()
+        await workspace.refresh()
+        try verify(try await peer.stats()["turn_updates"] == activityBefore["turn_updates"], "answered turn activity remains lazy")
+        await workspace.toggleActivity(turnID: inactive)
+        try verify(workspace.openedActivityTurns.contains(inactive) && workspace.updates[inactive]?.first?.recordedAt != nil,
+                   "expanded activity exposes independently recorded time")
+        try await peer.command("live-approval/\(chat)/\(live)")
+        await workspace.refresh()
+        try verify(workspace.updates[live]?.first?.choices == [.once, .deny], "live pending activity is loaded from server")
+
+        await workspace.navigate(.inbox)
+        let target = hostedRowID(128_001)
+        await workspace.navigate(.thread(long), reply: target)
+        try verify(workspace.turns.count == 128 && workspace.turns.first?.id == target && workspace.replyTarget == target && !workspace.hasEarlierHistory,
+                   "bounded automatic paging locates an older Inbox reply")
+        try verify(try await peer.stats()["reads"] == 0, "paging never sends read receipts by itself")
+        let beforeCache = try await peer.stats()
+        await workspace.navigate(.thread(chat))
+        let afterCache = try await peer.stats()
+        try verify(afterCache["latest_history"] == beforeCache["latest_history"] &&
+                   afterCache["history_changes", default: 0] == beforeCache["history_changes", default: 0] + 1,
+                   "reopening serves session cache while rechecking deltas")
+        workspace.suspendForBackground()
+        try verify(workspace.turns.isEmpty && workspace.updates.isEmpty && workspace.openedActivityTurns.isEmpty && !workspace.historyVerified,
+                   "background drops projections and live approval choices")
+        await workspace.refreshForeground()
+        try verify(try await peer.stats()["latest_history", default: 0] == afterCache["latest_history", default: 0] + 1,
+                   "foreground reads latest again after discarding cache")
+
+        try hostedHistoryCache(latest, earlier: earlier, changes: changes, since: since)
+        try await hostedReleaseRequiresVerifiedHistory(peer, workspace: workspace, chat: chat, turn: inactive)
+        let scope = Workspace.DraftScope.thread(chat)
+        workspace.setText("Receipted on the verified connection", scope: scope)
+        let beforeSend = try await peer.stats()
+        await workspace.send(scope)
+        let afterSend = try await peer.stats()
+        let inserted = workspace.turns.filter { $0.text == "Receipted on the verified connection" }
+        try verify(inserted.count == 1 && inserted.first?.sentAt != nil && inserted.first?.state == .queued && !workspace.awaitingReceipt(scope),
+                   "receipted turn reconciles once by its UUID and keeps sent_at")
+        try verify(afterSend["latest_history"] == beforeSend["latest_history"] &&
+                   afterSend["history_changes", default: 0] == beforeSend["history_changes", default: 0] + 1,
+                   "send reconciles incrementally without a full latest reload")
+        let retry = WireMessage(id: inserted[0].id, text: inserted[0].text, attachments: [])
+        let idempotent: QueuedTurn = try await api.call(.sendTurn(chat: chat, message: retry), .turnSent)
+        try verify(!idempotent.fresh && idempotent.sentAt == inserted[0].sentAt, "hosted send retry retains original sent_at")
+        let push = uuid()
+        try await peer.command("push/\(chat)/\(push)")
+        await workspace.refresh()
+        try verify(workspace.turns.last?.id == push && workspace.turns.last?.sentAt == nil && workspace.turns.last?.answeredAt != nil,
+                   "proactive push has answered_at but no sent_at")
+
+        workspace.setText("Committed with no receipt", scope: scope)
+        try await peer.command("drop-send")
+        let beforeLoss = try await peer.stats()
+        await workspace.send(scope)
+        try verify(workspace.screen == .reconnect && workspace.awaitingReceipt(scope) && workspace.turns.isEmpty,
+                   "lost send keeps pending UUID but clears disconnected workspace/cache")
+        await workspace.reconnect()
+        try verify(workspace.screen == .workspace && !workspace.awaitingReceipt(scope) && workspace.turns.last?.text == "Committed with no receipt",
+                   "reconnect reconciles committed send by UUID without replay")
+        try verify(try await peer.stats()["sends", default: 0] == beforeLoss["sends", default: 0] + 1, "unconfirmed send was never retried")
+        try await hostedIdempotentReceiptOutsideWindow(peer, workspace: workspace, api: api, chat: chat)
+    }
+
+    @MainActor private static func hostedInboxSuspension(_ workspace: Workspace) async throws {
+        await workspace.navigate(.inbox)
+        let id = hostedRowID(48_001)
+        try verify(workspace.inbox.contains { $0.request == id && $0.preview == "Fixture late final" }, "Inbox includes final preview")
+        workspace.suspendForBackground()
+        try verify(workspace.inbox.isEmpty, "background drops Inbox previews")
+        await workspace.refreshForeground()
+        try verify(workspace.inbox.contains { $0.request == id }, "foreground refreshes Inbox")
+    }
+
+    @MainActor private static func hostedReleaseRequiresVerifiedHistory(_ peer: HostedPeer, workspace: Workspace,
+                                                                     chat: String, turn: String) async throws {
+        try await peer.command("unknown/\(chat)/\(turn)")
+        await workspace.refresh()
+        await workspace.navigate(.inbox)
+        try await peer.command("storage-history-changes")
+        await workspace.navigate(.thread(chat))
+        try verify(!workspace.historyVerified && workspace.turns.contains { $0.id == turn && $0.state == .unknown },
+                   "storage rejection leaves an unverified cached unknown turn")
+        let before = try await peer.stats()["releases"]
+        await workspace.releaseTurn(chat: chat, id: turn)
+        try verify(try await peer.stats()["releases"] == before, "unverified release never reaches the peer")
+        await workspace.refresh()
+        await workspace.releaseTurn(chat: chat, id: turn)
+        try verify(workspace.historyVerified && workspace.turns.contains { $0.id == turn && $0.state == .released },
+                   "verified unknown turn can be released")
+    }
+
+    @MainActor private static func hostedIdempotentReceiptOutsideWindow(_ peer: HostedPeer, workspace: Workspace,
+                                                                       api: NativeAPI, chat: String) async throws {
+        let scope = Workspace.DraftScope.thread(chat)
+        let text = "Finalized outside the latest page after a lost receipt"
+        workspace.setText(text, scope: scope)
+        try await peer.command("drop-send")
+        await workspace.send(scope)
+        try verify(workspace.screen == .reconnect && workspace.awaitingReceipt(scope), "lost send retains its pending UUID")
+        let committed = try await api.latestHistory(chat: chat)
+        guard let turn = committed.items.last, turn.turn.text == text else { throw CheckFailed(description: "Retry turn was not committed") }
+        try await peer.command("unknown/\(chat)/\(turn.id)")
+        try await peer.command("final/\(chat)/\(turn.id)")
+        let newer = try await sendHostedTurns(20, api: api, chat: chat)
+        await workspace.reconnect()
+        try verify(workspace.historyVerified && workspace.awaitingReceipt(scope) && workspace.turns.map(\.id) == newer,
+                   "latest page excludes the already-finalized turn")
+        let before = try await peer.stats()["idempotent_sends", default: 0]
+        await workspace.send(scope)
+        try verify(try await peer.stats()["idempotent_sends", default: 0] == before + 1 && !workspace.awaitingReceipt(scope),
+                   "explicit retry received fresh=false and cleared the pending request")
+        try verify(workspace.turns.map(\.id) == newer, "idempotent receipt must not project a phantom queued turn")
+        await workspace.loadEarlierHistory()
+        try verify(workspace.turns.filter { $0.id == turn.id }.map(\.answer) == ["Fixture recovered final"],
+                   "earlier history preserves the single authoritative final")
+    }
+
+    @MainActor private static func hostedHistoryRevisionPages(_ peer: HostedPeer, workspace: Workspace, api: NativeAPI) async throws {
+        let chat = hostedRowID(128_000) // Seeded by hostedHistory; its first turn is still outside the latest page.
+        await workspace.navigate(.thread(chat))
+        let initial = try await api.latestHistory(chat: chat)
+        let early = try await sendHostedTurns(1, api: api, chat: chat)[0]
+        try await peer.command("unknown/\(chat)/\(early)")
+        let later = try await sendHostedTurns(20, api: api, chat: chat)
+        try await peer.command("final/\(chat)/\(early)")
+        guard case .changes(let pageOne, let since, true) = try await api.historyChanges(chat: chat, since: initial.since),
+              case .changes(let pageTwo, _, false) = try await api.historyChanges(chat: chat, since: since) else {
+            throw CheckFailed(description: "Expected exactly two revision pages")
+        }
+        try verify(pageOne.map(\.id) == later && pageTwo.map(\.id) == [early], "final revision puts the earlier new turn on page two")
+        let before = try await peer.stats()["history_changes", default: 0]
+        await workspace.refresh()
+        let expected = initial.items.map(\.id) + [early] + later
+        try verify(try await peer.stats()["history_changes", default: 0] == before + 2 && workspace.turns.map(\.id) == expected &&
+                   workspace.turns[initial.items.count].answer == "Fixture recovered final", "both revision pages merge in insertion order with the final")
+        try await peer.command("final/\(chat)/\(hostedRowID(128_001))")
+        await workspace.refresh()
+        try verify(workspace.turns.map(\.id) == expected, "a late final on a still-unloaded older turn is not appended")
+    }
+
+    private static func sendHostedTurns(_ count: Int, api: NativeAPI, chat: String) async throws -> [String] {
+        var ids: [String] = []
+        for index in 0..<count {
+            let value = WireMessage(id: uuid(), text: "New fixture turn \(index + 1)", attachments: [])
+            let receipt: QueuedTurn = try await api.call(.sendTurn(chat: chat, message: value), .turnSent)
+            try verify(receipt.fresh && receipt.id == value.id, "fixture inserted the requested new turn")
+            ids.append(value.id)
+        }
+        return ids
+    }
+
+    private static func historyWindowRevisionPages() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func rows(_ orders: Range<Int>, answered: Bool = false, text: String = "Turn") throws -> [WindowTurn] {
+            let data = orders.map { order in
+                var row: [String: Any] = ["id": String(format: "00000000-0000-4000-8000-%012d", order), "text": text,
+                                          "state": answered ? "answered" : "queued", "attachments": [],
+                                          "order_seq": String(order), "has_updates": false]
+                if answered { row["answer"] = "Final \(order)" }
+                return row
+            }
+            return try decoder.decode([WindowTurn].self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        let initial = try latestWindow(from: LatestHistoryPage(items: rows(6..<11), older: "older-6", since: "initial"))
+        let first = try applyHistoryChanges(window: initial, items: rows(12..<32), since: "first", more: true)
+        try verify(first.deltaCutoff == 10 && first.rows.map(\.orderSeq) == Array(6...10) + Array(12...31),
+                   "first revision page keeps the initial insertion cutoff")
+        let second = try applyHistoryChanges(window: first, items: rows(11..<12, answered: true), since: "second", more: false)
+        try verify(second.rows.map(\.orderSeq) == Array(6...31) && second.rows[5].turn.answer == "Final 11" && second.deltaCutoff == 31,
+                   "last revision page inserts finalized turn 11 exactly once before turns 12 through 31")
+        let olderFinal = try applyHistoryChanges(window: second, items: rows(5..<6, answered: true), since: "older-final", more: false)
+        try verify(olderFinal.rows.map(\.orderSeq) == second.rows.map(\.orderSeq), "unloaded turn 5 below the initial older boundary is not appended")
+
+        var full = try latestWindow(from: LatestHistoryPage(items: rows(141..<151), older: "before-141", since: "row-start"))
+        for head in stride(from: 121, through: 1, by: -20) {
+            full = try prependHistory(window: full, page: LatestHistoryPage(items: rows(head..<(head + 20)),
+                                                                          older: "before-\(head)", since: "not-a-revision"))
+        }
+        try verify(full.includesLatest && full.rows.map(\.orderSeq) == Array(1...150), "150-row window starts at latest")
+        let rowFirst = try applyHistoryChanges(window: full, items: rows(152..<172), since: "row-first", more: true)
+        try verify(!rowFirst.includesLatest && rowFirst.rows.map(\.orderSeq) == Array(1...150) + Array(152...161)
+                   && rowFirst.deltaCutoff == 150 && rowFirst.since == "row-first", "row cap applies before the batch ends")
+        let rowSecond = try applyHistoryChanges(window: rowFirst, items: rows(151..<152, answered: true), since: "row-second", more: false)
+        try verify(!rowSecond.includesLatest && rowSecond.rows.map(\.orderSeq) == Array(1...160)
+                   && rowSecond.rows[150].turn.answer == "Final 151" && rowSecond.since == "row-second"
+                   && rowSecond.older == full.older, "row cap retains the missing final and drops 161 on the last page")
+        let rowLate = try applyHistoryChanges(window: rowSecond, items: rows(161..<162, answered: true), since: "row-late", more: false)
+        try verify(rowLate.rows.map(\.orderSeq) == Array(1...160) && rowLate.since == "row-late", "late final outside the row window stays excluded")
+
+        let large = String(repeating: "a", count: 80 * 1024)
+        var byteStart = try latestWindow(from: LatestHistoryPage(items: rows(46..<51, text: large), older: "before-46", since: "byte-start"))
+        for head in stride(from: 41, through: 1, by: -5) {
+            byteStart = try prependHistory(window: byteStart, page: LatestHistoryPage(items: rows(head..<(head + 5), text: large),
+                                                                                    older: "before-\(head)", since: "not-a-revision"))
+        }
+        let byteFirst = try applyHistoryChanges(window: byteStart, items: rows(52..<54, text: large), since: "byte-first", more: true)
+        try verify(!byteFirst.includesLatest && byteFirst.rows.map(\.orderSeq) == Array(1...50) + [52]
+                   && byteFirst.deltaCutoff == 50 && byteFirst.since == "byte-first", "byte cap applies before the batch ends")
+        let smaller = String(large.prefix(40 * 1024))
+        let byteSecond = try applyHistoryChanges(window: byteFirst, items: rows(51..<52, answered: true, text: smaller), since: "byte-second", more: false)
+        try verify(!byteSecond.includesLatest && byteSecond.rows.map(\.orderSeq) == Array(1...51)
+                   && byteSecond.rows[50].turn.answer == "Final 51" && byteSecond.since == "byte-second",
+                   "byte cap retains the missing final and drops 52 on the last page")
+        let laterFirst = try applyHistoryChanges(window: byteSecond, items: rows(1..<2, answered: true, text: large) + rows(54..<55),
+                                                 since: "later-first", more: true)
+        let laterSecond = try applyHistoryChanges(window: laterFirst, items: rows(52..<53, answered: true, text: large) + rows(55..<56),
+                                                  since: "later-second", more: false)
+        try verify(!laterSecond.includesLatest && laterFirst.rows.map(\.orderSeq) == Array(1...51)
+                   && laterSecond.rows.map(\.orderSeq) == Array(1...51) && laterSecond.rows[0].turn.answer == "Final 1"
+                   && laterSecond.since == "later-second", "later historical batch merges loaded UUIDs but admits no unseen rows even with room")
+        print("History revision batch regressions passed at the row and byte caps.")
+    }
+
+    private static func hostedHistoryCache(_ latest: LatestHistoryPage, earlier: LatestHistoryPage, changes: [WindowTurn], since: String) throws {
+        var cache = HistorySessionCache()
+        for index in 0..<6 { try cache.put(chat: String(index), page: latest) }
+        try verify(cache.get(chat: "0") != nil, "cache touch promotes least recent entry")
+        try cache.put(chat: "6", page: latest)
+        try verify(cache.get(chat: "1") == nil && cache.get(chat: "0") != nil, "six-thread LRU eviction")
+        try cache.advance(chat: "0", since: since, items: changes, more: false)
+        try verify(cache.get(chat: "0")?.since == since && cache.get(chat: "0")?.rows.count == 20, "cache advances even when change is outside its rows")
+        cache.invalidate(chat: "0")
+        try verify(cache.get(chat: "0") == nil, "invalidate discards the stale watermark")
+        guard let item = latest.items.first else { throw CheckFailed(description: "Missing fixture item") }
+        let receipt = ReceiptedTurn(id: item.id, text: item.turn.text, attachments: [], sentAt: item.turn.sentAt)
+        cache.recordReceipt(chat: "0", receipt: receipt)
+        try verify(cache.receipts(chat: "0").first?.turn.sentAt == item.turn.sentAt && cache.receipts(chat: "9").isEmpty,
+                   "transient receipt is projected and chat-scoped")
+        cache.reconcile(chat: "0", items: latest.items)
+        try verify(cache.receipts(chat: "0").isEmpty, "authoritative UUID reconciles out receipt")
+        for index in 0...20 {
+            cache.recordReceipt(chat: "0", receipt: ReceiptedTurn(id: String(index), text: "receipt", attachments: [], sentAt: nil))
+        }
+        try verify(cache.receipts(chat: "0").count == 20 && cache.receipts(chat: "0").first?.id == "1", "receipt count budget")
+        cache.recordReceipt(chat: "0", receipt: ReceiptedTurn(id: "large", text: String(repeating: "a", count: 512 * 1024),
+                                                              attachments: [], sentAt: nil))
+        try verify(cache.receipts(chat: "0").isEmpty, "receipt byte budget")
+        cache.clear()
+        try verify(cache.get(chat: "6") == nil && cache.receipts(chat: "0").isEmpty, "clear discards all cache data")
+        let window = try latestWindow(from: latest)
+        do {
+            _ = try applyHistoryChanges(window: window, items: [], since: window.since, more: true)
+            throw CheckFailed(description: "Nonadvancing change cursor was accepted")
+        } catch APIError.incompatible {}
+        do {
+            _ = try prependHistory(window: window, page: LatestHistoryPage(items: earlier.items, older: window.older, since: earlier.since))
+            throw CheckFailed(description: "Nonadvancing earlier cursor was accepted")
+        } catch APIError.incompatible {}
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        for bad in ["0", "01", "+1", "1.0", "-9", "9223372036854775808"] {
+            let data = Data("""
+            {"id":"fixture","text":"test","state":"queued","attachments":[],"order_seq":"\(bad)","has_updates":false}
+            """.utf8)
+            try verify((try? decoder.decode(WindowTurn.self, from: data)) == nil, "reject noncanonical order sequence \(bad)")
+        }
+        let status = try decoder.decode(ServiceStatus.self, from: Data("""
+        {"service":"rothcold-agent","version":1,"capabilities":["history_window_v1","future_v2","change_password_v1"]}
+        """.utf8))
+        try verify(status.capabilities == [.historyWindowV1, .unknown, .changePasswordV1], "unknown capabilities decode without enabling them")
+        try hostedHistoryBudgets(decoder)
+    }
+
+    private static func hostedHistoryBudgets(_ decoder: JSONDecoder) throws {
+        func page(_ orders: Range<Int>, text: String = "sample") throws -> LatestHistoryPage {
+            let rows: [[String: Any]] = orders.map { ["id": String($0), "text": text, "state": "queued", "attachments": [],
+                                                     "order_seq": String($0), "has_updates": false] }
+            let data = try JSONSerialization.data(withJSONObject: rows)
+            let items = try decoder.decode([WindowTurn].self, from: data)
+            return LatestHistoryPage(items: items, older: orders.lowerBound > 1 ? String(orders.lowerBound) : nil, since: "watermark")
+        }
+        var window = try latestWindow(from: page(161..<181))
+        for index in stride(from: 141, through: 1, by: -20) {
+            window = try prependHistory(window: window, page: page(index..<(index + 20)))
+        }
+        try verify(window.rows.count == 160 && !window.includesLatest && window.rows.last?.orderSeq == 160, "view count budget drops newest tail")
+        let newer = try page(181..<182).items
+        let delta = try applyHistoryChanges(window: window, items: newer, since: "after", more: false)
+        try verify(delta.rows.count == 160 && delta.rows.last?.orderSeq == 160, "new delta does not append to trimmed earlier view")
+
+        let text = String(repeating: "a", count: 400 * 1024)
+        var cache = HistorySessionCache()
+        let large = try page(11..<12, text: text)
+        for index in 0..<6 { try cache.put(chat: String(index), page: large) }
+        try verify(cache.get(chat: "0") == nil && cache.get(chat: "1") != nil, "2 MiB cache budget limits latest pages")
+        var largeWindow = try latestWindow(from: large)
+        for index in (1...10).reversed() {
+            largeWindow = try prependHistory(window: largeWindow, page: page(index..<(index + 1), text: text))
+        }
+        try verify(largeWindow.rows.count == 10 && !largeWindow.includesLatest && largeWindow.rows.last?.orderSeq == 10,
+                   "4 MiB view budget bounds the projected range")
+    }
+
+    private static func hostedRowID(_ value: Int) -> String {
+        "00000000-0000-4000-a000-" + String(format: "%012llx", Int64(value))
+    }
+}
+
+extension IOSNoiseHarness {
+    @MainActor private static func hostedIntegration(_ peer: HostedPeer, workspace: Workspace, api: NativeAPI) async throws -> String {
+        await workspace.navigate(.settings)
+        try verify(workspace.integrationStatus?.bound == false && workspace.integrationStatus?.lastSeen == nil, "unbound Hermes status")
+        await workspace.issueIntegration()
+        guard let first = workspace.revealedIntegrationToken else { throw CheckFailed(description: "No one-time Hermes grant") }
+        try verify(workspace.integrationStatus?.bound == true && workspace.integrationStatus?.lastSeen == nil, "new grant does not imply contact")
+        try await peer.command("contact/\(first)")
+        await workspace.refreshIntegration()
+        try verify(workspace.integrationStatus?.lastSeen != nil, "verified Hermes contact updates last_seen")
+        await workspace.issueIntegration()
+        guard let rotated = workspace.revealedIntegrationToken else { throw CheckFailed(description: "No rotated grant") }
+        try verify(first != rotated && workspace.integrationStatus?.lastSeen == nil, "rotation replaces grant and clears last_seen")
+        try verify((try? await peer.command("contact/\(first)")) == nil, "old grant no longer authorizes Hermes contact")
+        workspace.hideIntegrationToken()
+        try verify(workspace.revealedIntegrationToken == nil, "hide discards one-time token")
+        await workspace.issueIntegration()
+        try verify(workspace.revealedIntegrationToken != nil, "rotating reveals only the new token")
+        await workspace.navigate(.directory)
+        try verify(workspace.revealedIntegrationToken == nil, "leaving Settings hides token")
+        await workspace.navigate(.settings)
+        await workspace.issueIntegration()
+        workspace.suspendForBackground()
+        try verify(workspace.revealedIntegrationToken == nil, "background hides token")
+        await workspace.refreshForeground()
+        await workspace.issueIntegration()
+        try await api.revokeIntegration()
+        await workspace.refresh()
+        try verify(workspace.revealedIntegrationToken == nil && workspace.integrationStatus?.bound == false,
+                   "externally revoked grant is hidden on status refresh")
+        await workspace.issueIntegration()
+        await workspace.revokeIntegration()
+        try verify(workspace.revealedIntegrationToken == nil && workspace.integrationStatus?.bound == false, "revoke clears token and grant")
+        try verify(try await api.devices().count == 1, "revoking Hermes leaves device authorized")
+        await workspace.issueIntegration()
+        guard let issued = workspace.revealedIntegrationToken else { throw CheckFailed(description: "No grant for password-change proof") }
+        try await peer.command("contact/\(issued)")
+        return issued
+    }
+
+    @MainActor private static func hostedPasswordChanges(_ peer: HostedPeer, workspace: Workspace, selection: ServerSelection,
+                                                       store: FixtureCredentialStore, old: String, observer: NativeAPI, grant: String) async throws {
+        let initial = try await peer.stats()["password_changes", default: 0]
+        let next = " new fixture пароль ", final = " after a missing receipt ", last = " after storage uncertainty "
+        try await peer.command("capabilities/account-only")
+        let unsupported = try await connected(selection)
+        do {
+            try await unsupported.changePassword(currentPassword: old, newPassword: next)
+            throw CheckFailed(description: "Unadvertised password operation was attempted")
+        } catch APIError.unsupportedCapability {}
+        await unsupported.close()
+        try await peer.command("capabilities/hosted")
+        await workspace.changePassword(currentPassword: old, newPassword: "precomposed café", confirmPassword: "precomposed cafe\u{301}")
+        try verify(workspace.passwordChangeError == "The new passwords do not match.", "confirmation compares exact UTF-8 bytes")
+        let oversized = String(repeating: "ê", count: 257)
+        await workspace.changePassword(currentPassword: oversized, newPassword: next, confirmPassword: next)
+        let afterValidation = try await peer.stats()["password_changes", default: 0]
+        try verify(workspace.passwordChangeError != nil && workspace.screen == .workspace && afterValidation == initial, "oversized or unadvertised change sends nothing")
+
+        await workspace.changePassword(currentPassword: old, newPassword: "short", confirmPassword: "short")
+        try verify(workspace.passwordChangeError?.contains("at least 12") == true && workspace.screen == .workspace,
+                   "invalid server policy leaves live device signed in")
+        for _ in 0..<8 {
+            await workspace.changePassword(currentPassword: "incorrect", newPassword: next, confirmPassword: next)
+            try verify(workspace.passwordChangeError == "Current password did not match" && workspace.screen == .workspace,
+                       "wrong current password leaves live device signed in")
+        }
+        await workspace.changePassword(currentPassword: old, newPassword: next, confirmPassword: next)
+        try verify(workspace.passwordChangeError == "Too many failed sign-ins" && workspace.screen == .workspace && workspace.device != nil,
+                   "rate-limited change leaves authenticated device signed in")
+        try await peer.command("reset-attempts")
+        let other = try await connected(selection)
+        let independent = try await other.loginPassword(username: "fixture-owner", password: old, name: "Independent device")
+        let authorizedDevices = try await observer.devices()
+        try verify(independent.device.id != workspace.device?.id && authorizedDevices.count == 2, "two active device credentials before change")
+        await workspace.changePassword(currentPassword: old, newPassword: next, confirmPassword: next)
+        try verify(workspace.screen == .signIn && workspace.message == "Password changed. Sign in with your new password." &&
+                   workspace.device == nil && workspace.turns.isEmpty && workspace.revealedIntegrationToken == nil &&
+                   store.read(for: selection) == nil, "confirmed change clears Keychain, private state and one-time token")
+        try await denied { _ = try await observer.devices() }
+        try await denied { _ = try await other.devices() }
+        await workspace.signInPassword(username: "fixture-owner", password: old, name: "Denied old")
+        try verify(workspace.screen == .signIn, "old password denied after change")
+        await workspace.signInPassword(username: "fixture-owner", password: next, name: "New credential")
+        try verify(workspace.screen == .workspace && store.read(for: selection)?.count == 32, "new password enrolls a fresh device")
+        try await peer.command("contact/\(grant)")
+        await workspace.navigate(.settings)
+        try verify(workspace.integrationStatus?.bound == true && workspace.integrationStatus?.lastSeen != nil, "password change preserved Hermes grant")
+
+        try await peer.command("drop-password")
+        let beforeLost = try await peer.stats()["password_changes", default: 0]
+        await workspace.changePassword(currentPassword: next, newPassword: final, confirmPassword: final)
+        let unconfirmed = "The password change was not confirmed and was not retried. Try your new password first. If sign-in denies it, try your previous password."
+        try verify(workspace.screen == .signIn && workspace.message == unconfirmed && store.read(for: selection) == nil,
+                   "lost change receipt signs out with unconfirmed guidance")
+        await workspace.signInPassword(username: "fixture-owner", password: final, name: "Changed despite lost receipt")
+        let afterLost = try await peer.stats()["password_changes", default: 0]
+        try verify(workspace.screen == .workspace && afterLost == beforeLost + 1,
+                   "lost receipt committed exactly once; no automatic password retry")
+        try await peer.command("storage-password")
+        let beforeStorage = try await peer.stats()["password_changes", default: 0]
+        await workspace.changePassword(currentPassword: final, newPassword: last, confirmPassword: last)
+        try verify(workspace.screen == .signIn && workspace.message == unconfirmed && store.read(for: selection) == nil,
+                   "storage error handled as unconfirmed, not retried")
+        await workspace.signInPassword(username: "fixture-owner", password: last, name: "Changed despite storage receipt")
+        let afterStorage = try await peer.stats()["password_changes", default: 0]
+        try verify(workspace.screen == .workspace && afterStorage == beforeStorage + 1,
+                   "storage receipt did not cause a retry")
+        let revoker = try await connected(selection)
+        _ = try await revoker.loginPassword(username: "fixture-owner", password: last, name: "Revoker")
+        guard let current = workspace.device?.id else { throw CheckFailed(description: "No device to revoke") }
+        let _: Revocation = try await revoker.call(.revokeDevice(id: current), .revoked)
+        let beforeRevoked = try await peer.stats()["password_changes", default: 0]
+        await workspace.changePassword(currentPassword: last, newPassword: old, confirmPassword: old)
+        let afterRevoked = try await peer.stats()["password_changes", default: 0]
+        try verify(workspace.screen == .signIn && store.read(for: selection) == nil && afterRevoked == beforeRevoked,
+                   "revoked device cannot change password or restore old credential")
+        try await revoker.perform(.logout)
+        await revoker.close()
+    }
 }

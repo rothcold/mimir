@@ -9,7 +9,7 @@
 | M1 出站 Hermes adapter | v0.4.0 | 通过，待人工复测 | `855184a`：真实 Gateway 与正常 Host 分处两个网络命名空间；离线 FIFO、原连接迟到 final、旧授权在已有 TLS 连接上被拒、重绑和主动通知幂等均通过。`20411c1` 防止旧 final 被恢复为新推送。 |
 | M1 Host 入口、账号与 Web 授权闭环 | M0 契约和 PG、adapter | 通过，待人工复测 | `855184a`，`script/test-host-e2e --web`：同一空 PG 工作区，Chromium 用密码登录、在 Settings 签发授权、真实 Gateway 联系 Host、Web 发送首条任务、同一 Thread 显示唯一 final；独立 Native 客户端再核对同一 turn。 |
 | M2 最新页、增量、Web 缓存及原生向量 | M0/M1 | Linux 范围通过，待人工复测 | `855184a`，`script/test-web-hosted`：48/128 轮冷读分别 40/35 ms，各含 2 个出站记录；热读 23/17 ms，自己的消息 45 ms 可见（本次单样本，非 SLA）。真实 PG、Chromium：旧页锚点、断线时的迟到 final、未看不标已读、设备撤权均通过。 |
-| M2 iPhone | Linux 契约冻结、Mac 接手 | 待 Mac 开发/真机验收 | Linux 不代签通过；记录所用提交及设备 |
+| M0–M2 iPhone | Linux 契约冻结、Mac 接手 | SwiftUI 已接入；真机待验收 | [iPhone 手册](noise-ios.md)：签名构建配置、账号与 Keychain、Hermes 授权、最新页与增量、消息时间和密码变更 |
 | 独立手测环境 | Linux 各项验收 | 本机独立实例已启动，等待用户 | `855184a` 的实际二进制、完整 Web 资源、allowlist/RECORD 验证的 wheel 已暂存。一次性工作区启停演练核对备份、相同 pin/账号/分类后已清理；长期手测实例另行创建，交付时 1 个新账号、0 个 turn、0 台已登录设备、0 个集成授权。 |
 
 当前并行工作从 `73800ab` 起步，分支为 `feat/host-contract`、`feat/host-pg-store`、`feat/host-hermes`、`feat/host-web`；worktree 位于 `../rothcold-host-development/`。对应 Pi workflow：`c8a330cc-2c28-456d-ae76-3194011eee26`。续接时核对 workflow、子任务及各分支状态，不重复派工。接口基线 `7cc0072` 已纳入共享类型、PG 存储检查点 `b0ec582` 和 adapter 契约 `a2d4b55`，不是运行时验收。后续接线 worktree 为 `runtime`（Noise/账号/CLI）和 `bridge`（PG 运行状态与集成路由），对应 workflow `97b20d0a-89e1-42bc-948b-567728573115`。必须实测已接线的正常二进制，不能用 mock 接口替代。
@@ -22,7 +22,7 @@
 - 此机工作区：`~/.local/state/rothcold-host-handtest/m2`。`script/host-handtest status` 加工作区绝对路径可获取实际端点和本机私有文件位置。手测实例不启动个人 Hermes，不代用户签发令牌；发送前未绑定 Hermes 时只会排队。
 - 最终快照 `855184a` 独立运行：`SCREENSHOTS=1 script/test`、`script/test-gateway`、`script/test-host-m0`、`script/test-host-store`、`script/test-host-bridge`、`script/test-host-runtime`、`script/test-host-hermes`、`script/test-host-e2e --web`、`SCREENSHOTS=1 script/test-web-hosted`、`python3 -I -B tests/host_handtest.py`，均通过。固定 PG 17；Gateway 使用独立源码/venv，并核对 12 个关键源文件与 README 的 Hermes pin 一致。脱敏日志与产物校验：`.tools/host-integration-checks/855184a/`。启动后以单独信任库的 Chromium 验证到账号表单，不代用户输入密码。
 - 静态诊断：pi-lens 扫 77 项，8 项未确认；rust-analyzer 在协议 crate 的外部测试模块报告 1 个路径诊断。用原始 `v0.4.0` 快照复验得到相同诊断；文件存在，Cargo 实际编译并运行了相应测试。未抑制诊断，也不写为全量零告警。
-- 停在人工复测门槛。iOS 需在 Mac 上生成/接入原生绑定并完成真机验收；Android、系统推送、容量/周期性孤立文件清理和恢复演练均未进入本次范围。停止手测只影响独立容器/进程，保留数据和备份；不要把 reset 当作停止。
+- 停在人工复测门槛。真实 PostgreSQL Hosted 服务（Linux 或 Mac）与 iOS App 的联测、物理 iPhone、VoiceOver / Dynamic Type 真机检查仍待验收。Android、APNs、容量/周期性孤立文件清理和恢复演练未进入本次范围。停止手测只影响独立容器/进程，保留数据和备份；不要把 reset 当作停止。
 
 ## 接口对齐记录（非正式发布声明）
 
@@ -37,9 +37,16 @@
 
 - `history_window_v1` 的 JSON 样例见 [host-v1.json](../server/noise-protocol/vectors/host-v1.json)。最新页的 `older` 用于向前翻页；仅首次最新页为增量读取提供起始 `since`，不要用旧页响应覆盖它。两种结果的行都带稳定 `order_seq`（十进制正整数字符串）和 `has_updates`（提示，不代表审批权）。增量按 UUID 合并，`more` 表示继续，`history_reset` 表示丢弃旧窗口重读；未加载旧消息的迟到 final 不得冒充最新消息。
 
-## 消息时间（Web／服务端）
+## iPhone 本地验收
 
-- `sent_at`、`answered_at`、`recorded_at` 为可选、独立的 UTC Unix 秒。历史没有可信时间时保留未知，不影响排序、游标和通知。迟到 final 在原 `released` turn 显示自己的答复时间。Web 将时间按浏览器时区显示，不用客户端时钟补值。见 [Mac 冻结契约](noise-client-contract.md#message-and-activity-times-additive-v1-fields) 与 [迁移 006／回滚](host-handtest.md#upgrade-and-rollback-for-message-times)。本项不修改 Swift 或 iOS UI。
+- Apple silicon / Xcode 27.2：`script/ios-build` 默认构建官方 Release；`ROTHCOLD_IOS_OFFICIAL_CONFIG` 必须指向库外可信 JSON（仅公开 endpoint / pin）。`script/test-ios-packaging` 通过 26 项配置预检，并在两个 SDK 上验证官方 plist 与输入完全一致、`--self-hosted` 在同一环境变量存在时仍将两项留空。设备包未签名；模拟器包仅使用本地 ad-hoc 签名（无 Apple 账号、团队或描述文件）。配置方法见 [iPhone 手册](noise-ios.md#official-host)。
+- 新建并已删除的 iPhone 17e / iOS 27.2：直接安装并冷启动上述 Release 模拟器包，无运行时配置覆盖。一次性 localhost hosted Noise 对端的身份验证后显示官方用户名／密码，无手输地址／pin；自托管包显示 Connect。通过证据（`checks.log`、构建日志、截图、OCR 文本）在 `mobile/core/target/ios-packaging-evidence-xydbrhqb/`；最初未签名模拟器包的 Keychain `-34018` 失败证据另存 `mobile/core/target/ios-packaging-evidence-4wlxr4ec/official-cold-launch.*`。此次为合成对端打包验证，不是生产包、真机验收或发布签核。
+- iPhone 17e / iOS 27.2：`script/test-ios "$udid"` 的 host harness 与 5 项 XCUITest 通过（4 项正常 SQLite v8 自托管、1 项合成 hosted Noise）。Hosted UI 覆盖账号、Keychain 恢复、Hermes 授权、48 轮翻页与时间显示、密码变更和丢回执。日志与浅色／深色截图位于本机 `mobile/core/target/ios-evidence-20261201-160637-50284/`；不是 PostgreSQL 或物理设备联测。
+- `script/test-noise-joint` 验证同一自托管工作区内 Chromium 与 iPhone 模拟器往返 98,345 字节，业务 HTTP 请求数为 0。本机证据：`mobile/core/target/joint-20261201-155930-39845/`。
+
+## 消息时间（Web／iPhone／服务端）
+
+- `sent_at`、`answered_at`、`recorded_at` 为可选、独立的 UTC Unix 秒。历史没有可信时间时保留未知，不影响排序、游标和通知。迟到 final 在原 `released` turn 显示自己的答复时间。Web 和 iPhone 按查看者的时区显示，不用客户端时钟补值；iPhone 省略未知时间。见 [冻结契约](noise-client-contract.md#message-and-activity-times-additive-v1-fields) 与 [迁移 006／回滚](host-handtest.md#upgrade-and-rollback-for-message-times)。
 - `script/test-host-store` 验证 PG 迁移前历史保持未知、写入与重复请求的时间不变；`script/test-host-runtime` 用真实 Noise/TCP 验证视图及回执。`SCREENSHOTS=1 script/test-web-hosted` 在隔离 PG 与 Chromium 验证跨设备回执和时区、进度、迟到答复与主动送达。48 / 128 轮冷读均仍为 20 条和 2 个出站 Noise 记录（单次样本，非 SLA）；桌面／窄屏浅色和深色截图在 `.screenshots/web-hosted/`。
 
 各项记录实际提交、测试命令及结果；只完成子模块不等于通过端到端验收。允许本地回环作为测试默认值，不将地址范围当作授权。人工复测通过前不启动 Android、推送或发布工作。

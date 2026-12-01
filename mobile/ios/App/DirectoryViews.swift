@@ -20,7 +20,16 @@ struct EditName: Identifiable {
 
 extension View {
     func editName(_ edit: Binding<EditName?>) -> some View {
-        alert(edit.wrappedValue?.title ?? "Edit name", isPresented: Binding(
+        modifier(WorkspaceNameAlert(edit: edit))
+    }
+}
+
+private struct WorkspaceNameAlert: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    let edit: Binding<EditName?>
+
+    func body(content: Content) -> some View {
+        content.alert(edit.wrappedValue?.title ?? "Edit name", isPresented: Binding(
             get: { edit.wrappedValue != nil }, set: { if !$0 { edit.wrappedValue = nil } }
         )) {
             TextField("Name", text: Binding(get: { edit.wrappedValue?.value ?? "" }, set: { edit.wrappedValue?.value = $0 }))
@@ -32,12 +41,14 @@ extension View {
                 Task { await field.submit(name) }
             }
         }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { edit.wrappedValue = nil } }
     }
 }
 
 struct DirectoryView: View {
     let workspace: Workspace
     let palette: Palette
+    let isCurrent: Bool
     @State private var search = ""
     @State private var showArchived = false
     @State private var edit: EditName?
@@ -54,6 +65,7 @@ struct DirectoryView: View {
             TextField("Search categories and threads", text: $search,
                       prompt: Text("Search categories and threads").foregroundStyle(palette.secondary))
                 .focused($searching)
+                .onChange(of: isCurrent) { if !isCurrent { searching = false } }
                 .textInputAutocapitalization(.never)
                 .accessibilityIdentifier("directorySearch")
         }
@@ -159,10 +171,14 @@ struct CategoryView<Feedback: View>: View {
     let workspace: Workspace
     let palette: Palette
     let id: String
+    let isCurrent: Bool
     let returnPosition: CategoryViewPosition?
     let rememberPosition: (CategoryViewPosition) -> Void
+    let back: () -> Void
+    let edgeBack: (WorkspaceBackGesture) -> Void
     @ViewBuilder let feedback: Feedback
     @State private var editingMessage = false
+    @State private var composerModal = false
     @State private var showArchived = false
     @State private var edit: EditName?
     @State private var scroll = ScrollPosition()
@@ -205,23 +221,32 @@ struct CategoryView<Feedback: View>: View {
                     if let returnPosition {
                         showArchived = returnPosition.showArchived
                         scroll.scrollTo(y: returnPosition.offset)
-                        focusedThread = returnPosition.thread
+                        if isCurrent { focusedThread = returnPosition.thread }
                     }
                 }
                 if !category.archived {
-                    MessageComposer(workspace: workspace, palette: palette, scope: .category(id), focusChanged: { editingMessage = $0 })
+                    MessageComposer(workspace: workspace, palette: palette, scope: .category(id), isCurrent: isCurrent,
+                                    focusChanged: { editingMessage = $0 }, presentationChanged: { composerModal = $0 })
                 }
             }
         }
         .frame(maxWidth: 560, maxHeight: .infinity, alignment: .top)
         .frame(maxWidth: .infinity)
-        .onDisappear {
-            rememberPosition(CategoryViewPosition(offset: offset, thread: openedThread, showArchived: showArchived))
+        .modifier(WorkspaceEdgeBack(workspace: workspace, panel: .category(id),
+                                    blocked: edit != nil || composerModal || editingMessage, gesture: edgeBack))
+        .onChange(of: isCurrent) {
+            if !isCurrent { rememberReadingPosition() }
+            focusedThread = isCurrent ? openedThread ?? returnPosition?.thread : nil
         }
+        .onDisappear { if isCurrent { rememberReadingPosition() } }
+    }
+
+    private func rememberReadingPosition() {
+        rememberPosition(CategoryViewPosition(offset: offset, thread: openedThread, showArchived: showArchived))
     }
 
     private var categoryBack: some View {
-        Button { Task { await workspace.navigate(.directory) } } label: {
+        Button(action: back) {
             Label("Workspace directory", systemImage: "chevron.left")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(palette.accent)

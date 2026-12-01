@@ -92,6 +92,23 @@ struct OrbitalPlate: View {
 
 func indexLabel(_ index: Int) -> String { String(format: "%02d", index + 1) }
 
+struct WorkspacePrivacyCover: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    let palette: Palette
+    var protects = true
+
+    func body(content: Content) -> some View {
+        let covered = protects && scenePhase != .active
+        content
+            .opacity(covered ? 0 : 1)
+            .accessibilityHidden(covered)
+            .allowsHitTesting(!covered)
+            .overlay {
+                if covered { palette.canvas.ignoresSafeArea().accessibilityHidden(true) }
+            }
+    }
+}
+
 struct WorkspaceSheet<Content: View>: View {
     let title: String
     let section: String
@@ -124,6 +141,7 @@ struct WorkspaceSheet<Content: View>: View {
             }
         }
         .foregroundStyle(palette.body)
+        .modifier(WorkspacePrivacyCover(palette: palette))
         .presentationBackground(palette.canvas)
         .presentationDragIndicator(.visible)
     }

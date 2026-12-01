@@ -5,6 +5,11 @@ actor NativeAPI {
     private var socket: NoiseSocket?
     private var link: WireLink?
     private var occupied = false
+    private var authenticated = false
+    private(set) var capabilities: Set<Capability> = []
+
+    var advertisedCapabilities: Set<Capability> { capabilities }
+    func supports(_ capability: Capability) -> Bool { capability != .unknown && capabilities.contains(capability) }
 
     init(selection: ServerSelection) { self.selection = selection }
 
@@ -23,7 +28,12 @@ actor NativeAPI {
             let link = WireLink(socket: socket, codec: try start.handshake.verify(reply: reply))
             let status: ServiceStatus = try await link.call(.status, .status)
             guard status.service == "rothcold-agent", status.version == 1 else { throw APIError.incompatible }
+            let advertised = Set(status.capabilities)
+            if selection.official && !advertised.contains(.hostedAccountV1) { throw APIError.unsupportedOfficialAccount }
+            if !selection.official && advertised.contains(.hostedAccountV1) { throw APIError.hostedServerRequiresOfficialMode }
             try Task.checkCancellation()
+            guard self.socket === socket else { throw APIError.disconnected }
+            capabilities = advertised
             self.link = link
         } catch {
             close()
@@ -35,20 +45,73 @@ actor NativeAPI {
         socket?.close()
         socket = nil
         link = nil
+        authenticated = false
+        capabilities = []
     }
 
     func login(owner: String, name: String) async throws -> LoginReceipt {
-        try await transaction { link in
-            let receipt: LoginReceipt = try await link.call(.login(owner: owner, name: name), .nativeLogin)
+        guard !selection.official else { throw APIError.hostedServerRequiresOfficialMode }
+        return try await enroll(.login(owner: owner, name: name), keepVerifiedOnDenial: false)
+    }
+
+    func loginPassword(username: String, password: String, name: String) async throws -> LoginReceipt {
+        guard selection.official, supports(.hostedAccountV1) else { throw APIError.unsupportedOfficialAccount }
+        return try await enroll(.loginPassword(pin: selection.pin, username: username, password: password, name: name),
+                                keepVerifiedOnDenial: true)
+    }
+
+    private func enroll(_ request: NativeRequest, keepVerifiedOnDenial: Bool) async throws -> LoginReceipt {
+        try await transaction(keepVerifiedOnDenial: keepVerifiedOnDenial) { link in
+            let receipt: LoginReceipt = try await link.call(request, .nativeLogin)
             guard Data(receipt.pin) == selection.pin, receipt.credential.count == 32 else { throw APIError.incompatible }
+            guard socket === link.socket else { throw APIError.disconnected }
+            authenticated = true
             return receipt
         }
     }
 
     func restore(_ credential: Data) async throws -> Device {
         guard credential.count == 32 else { throw APIError.incompatible }
-        let receipt: DeviceReceipt = try await call(.resume(pin: selection.pin, credential: credential), .device)
-        return receipt.device
+        return try await transaction { link in
+            let receipt: DeviceReceipt = try await link.call(.resume(pin: selection.pin, credential: credential), .device)
+            guard socket === link.socket else { throw APIError.disconnected }
+            authenticated = true
+            return receipt.device
+        }
+    }
+
+    func changePassword(currentPassword: String, newPassword: String) async throws {
+        guard selection.official, supports(.changePasswordV1) else { throw APIError.unsupportedCapability }
+        guard authenticated else { throw APIError.rejected(.unauthorized, "Sign in again to change your password.") }
+        guard !currentPassword.isEmpty, currentPassword.utf8.count <= 512, newPassword.utf8.count <= 512 else {
+            throw APIError.rejected(.invalid, "Enter a current password; passwords must be at most 512 UTF-8 bytes.")
+        }
+        try await transaction { link in
+            do {
+                let _: EmptyResult = try await link.call(.changePassword(currentPassword: currentPassword, newPassword: newPassword),
+                                                         .passwordChanged)
+                close()
+            } catch APIError.rejected(.storage, let detail) {
+                close()
+                throw APIError.rejected(.storage, detail)
+            }
+        }
+    }
+
+    func integrationStatus() async throws -> IntegrationStatus {
+        guard supports(.hermesIntegrationV1) else { throw APIError.unsupportedCapability }
+        return try await call(.integrationStatus, .integrationStatus)
+    }
+
+    func issueIntegration() async throws -> String {
+        guard supports(.hermesIntegrationV1) else { throw APIError.unsupportedCapability }
+        let result: IntegrationIssued = try await call(.issueIntegration, .integrationIssued)
+        return result.token
+    }
+
+    func revokeIntegration() async throws {
+        guard supports(.hermesIntegrationV1) else { throw APIError.unsupportedCapability }
+        try await perform(.revokeIntegration)
     }
 
     func call<T: Decodable & Sendable>(_ request: NativeRequest, _ kind: OutcomeKind) async throws -> T {
@@ -57,6 +120,7 @@ actor NativeAPI {
 
     func perform(_ request: NativeRequest, _ kind: OutcomeKind = .ok) async throws {
         let _: EmptyResult = try await call(request, kind)
+        if request.isLogout { authenticated = false }
     }
 
     func validateMediaAccess() async throws {
@@ -73,6 +137,19 @@ actor NativeAPI {
 
     func history(chat: String) async throws -> [Turn] {
         try await transaction { try await $0.pages({ .history(chat: chat, after: $0) }, .history) }
+    }
+
+    func latestHistory(chat: String, older: String? = nil) async throws -> LatestHistoryPage {
+        guard supports(.historyWindowV1) else { throw APIError.unsupportedCapability }
+        let result: LatestHistoryResult = try await call(.latestHistory(chat: chat, older: older), .latestHistory)
+        return result.page
+    }
+
+    func historyChanges(chat: String, since: String) async throws -> HistoryChangesResult {
+        guard supports(.historyWindowV1) else { throw APIError.unsupportedCapability }
+        return try await transaction {
+            try await $0.call(.historyChanges(chat: chat, since: since), accepting: [.historyChanges, .historyReset])
+        }
     }
 
     func updates(chat: String, turn: String) async throws -> [TurnUpdate] {
@@ -112,7 +189,8 @@ actor NativeAPI {
         try await transaction { try await $0.downloadAvatar(id: id, isCurrent: isCurrent) }
     }
 
-    private func transaction<T: Sendable>(_ run: (WireLink) async throws -> T) async throws -> T {
+    private func transaction<T: Sendable>(keepVerifiedOnDenial: Bool = false,
+                                           _ run: (WireLink) async throws -> T) async throws -> T {
         guard !occupied else { throw APIError.connectionInUse }
         guard let link else { throw APIError.disconnected }
         occupied = true
@@ -120,7 +198,7 @@ actor NativeAPI {
         do {
             try Task.checkCancellation()
             return try await run(link)
-        } catch APIError.rejected(let code, let message) where code != .unauthorized {
+        } catch APIError.rejected(let code, let message) where code != .unauthorized || keepVerifiedOnDenial {
             throw APIError.rejected(code, message)
         } catch {
             close()
@@ -152,7 +230,12 @@ struct WireLink: Sendable {
     func send(_ request: NativeRequest, timeout: TimeInterval = 30) async throws {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
-        try await socket.write(codec.request(json: encoder.encode(request)), timeout: timeout)
+        let packet = try {
+            var json = try encoder.encode(request)
+            defer { json.resetBytes(in: json.startIndex..<json.endIndex) }
+            return try codec.request(json: json)
+        }()
+        try await socket.write(packet, timeout: timeout)
     }
 
     func receive(timeout: TimeInterval = 30) async throws -> NativeReply {
@@ -163,6 +246,11 @@ struct WireLink: Sendable {
 
     func call<T: Decodable & Sendable>(_ request: NativeRequest, _ kind: OutcomeKind,
                                       timeout: TimeInterval = 30) async throws -> T {
+        try await call(request, accepting: [kind], timeout: timeout)
+    }
+
+    func call<T: Decodable & Sendable>(_ request: NativeRequest, accepting kinds: [OutcomeKind],
+                                      timeout: TimeInterval = 30) async throws -> T {
         try await send(request, timeout: timeout)
         while true {
             switch try await receive(timeout: timeout) {
@@ -171,7 +259,7 @@ struct WireLink: Sendable {
                 let decoder = JSONDecoder()
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
                 let result = try decoder.decode(Outcome<T>.self, from: json)
-                guard result.type == kind else { throw APIError.incompatible }
+                guard kinds.contains(result.type) else { throw APIError.incompatible }
                 return result.payload
             default: throw APIError.incompatible
             }

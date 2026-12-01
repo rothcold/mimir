@@ -22,6 +22,7 @@
 		101000000000000000000015 /* ios-workspace-ui.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000015 /* ios-workspace-ui.swift */; };
 		101000000000000000000017 /* OrbitalInstruments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000017 /* OrbitalInstruments.swift */; };
 		101000000000000000000018 /* Rothcold.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000018 /* Rothcold.xcassets */; };
+		101000000000000000000019 /* HistoryWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000019 /* HistoryWindow.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -53,6 +54,7 @@
 		102000000000000000000016 /* RothcoldUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = RothcoldUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		102000000000000000000017 /* OrbitalInstruments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitalInstruments.swift; sourceTree = "<group>"; };
 		102000000000000000000018 /* Rothcold.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Rothcold.xcassets; path = ../../assets/brand/Rothcold.xcassets; sourceTree = SOURCE_ROOT; };
+		102000000000000000000019 /* HistoryWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryWindow.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -78,6 +80,7 @@
 				102000000000000000000004 /* SessionKeychain.swift */,
 				102000000000000000000008 /* NoiseSocket.swift */,
 				102000000000000000000009 /* NoiseMessages.swift */,
+				102000000000000000000019 /* HistoryWindow.swift */,
 				102000000000000000000010 /* NoiseFiles.swift */,
 				102000000000000000000011 /* DirectoryViews.swift */,
 				102000000000000000000012 /* ConversationView.swift */,
@@ -183,6 +186,7 @@
 				101000000000000000000005 /* rothcold_mobile.swift in Sources */,
 				101000000000000000000008 /* NoiseSocket.swift in Sources */,
 				101000000000000000000009 /* NoiseMessages.swift in Sources */,
+				101000000000000000000019 /* HistoryWindow.swift in Sources */,
 				101000000000000000000010 /* NoiseFiles.swift in Sources */,
 				101000000000000000000011 /* DirectoryViews.swift in Sources */,
 				101000000000000000000012 /* ConversationView.swift in Sources */,
@@ -230,6 +234,7 @@
 			baseConfigurationReference = 102000000000000000000007 /* App.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = 9Z9ZBKJ5Z8;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
 			};
 			name = Debug;
 		};

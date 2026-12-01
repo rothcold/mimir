@@ -1,10 +1,144 @@
-#!/bin/sh
-# Build unsigned Apple silicon device and simulator apps; no runtime required.
-set -eu
-cd "$(dirname "$0")/.."
-script/ios-core
-for platform in iOS 'iOS Simulator'; do
-    xcodebuild -project mobile/ios/Rothcold.xcodeproj -scheme Rothcold -configuration Debug \
-        -destination "generic/platform=$platform" -derivedDataPath mobile/core/target/xcode \
-        CODE_SIGNING_ALLOWED=NO build
-done
+#!/usr/bin/env python3
+# Build and check arm64 Release apps; no simulator runtime required.
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_ENV = "ROTHCOLD_IOS_OFFICIAL_CONFIG"
+CONFIG_HELP = "See docs/noise-ios.md#official-host, or use script/ios-build --self-hosted."
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def valid_endpoint(endpoint):
+    # Match the official ServerSelection endpoint forms (no URL or scope ID).
+    def usable_ip(ip):
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        return not (ip.is_unspecified or ip.is_multicast or str(ip) == "255.255.255.255")
+
+    def ipv6(text):
+        if "%" not in text:
+            try:
+                return ipaddress.IPv6Address(text)
+            except ValueError:
+                pass
+        return None
+
+    if endpoint.startswith("["):
+        match = re.fullmatch(r"\[([^\]]+)\](?::([0-9]+))?", endpoint)
+        if not match or not (ip := ipv6(match[1])) or not usable_ip(ip):
+            return False
+        port = match[2]
+    elif ip := ipv6(endpoint):
+        return usable_ip(ip)
+    else:
+        host, colon, port = endpoint.partition(":")
+        try:
+            if not usable_ip(ipaddress.IPv4Address(host)):
+                return False
+        except ValueError:
+            labels = host.split(".")
+            if not (len(host) <= 253 and re.search(r"[a-zA-Z-]", labels[-1]) and all(
+                    re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+                    for label in labels)):
+                return False
+        if not colon:
+            port = None
+    return port is None or (re.fullmatch(r"[0-9]+", port) and 1 <= int(port.lstrip("0") or "0") <= 65535)
+
+
+def official_settings():
+    path = os.environ.get(CONFIG_ENV)
+    if not path:
+        raise ValueError(f"Set {CONFIG_ENV} to a trusted JSON file with endpoint and pin.")
+    try:
+        config_file = Path(path)
+        if not config_file.is_file():
+            raise ValueError("not a regular file")
+        with config_file.open("rb") as source:
+            data = source.read(4097)
+        if len(data) > 4096:
+            raise ValueError("oversize JSON")
+        config = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
+    except (OSError, ValueError, RecursionError):
+        raise ValueError(f"{CONFIG_ENV} must point to a readable UTF-8 JSON file (at most 4 KiB).") from None
+    if not isinstance(config, dict) or config.keys() != {"endpoint", "pin"}:
+        raise ValueError("The official iOS config must contain exactly endpoint and pin.")
+    endpoint, pin = config["endpoint"], config["pin"]
+    if not isinstance(endpoint, str) or not valid_endpoint(endpoint):
+        raise ValueError("Invalid official iOS endpoint: use a hostname or IP with an optional port (bracket IPv6 with a port).")
+    if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", pin) or pin.lower() in {"0" * 64, "f" * 64}:
+        raise ValueError("Invalid official iOS pin: use the trusted 64-hex Noise responder public pin.")
+    return endpoint, pin
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build Release apps (official by default): unsigned device and local ad-hoc simulator.")
+    parser.add_argument("--self-hosted", action="store_true", help="build with both official settings explicitly blank")
+    args = parser.parse_args()
+    try:
+        endpoint, pin = ("", "") if args.self_hosted else official_settings()
+    except ValueError as error:
+        parser.exit(2, f"ios-build: {error} {CONFIG_HELP}\n")
+
+    variant = "self-hosted" if args.self_hosted else "official"
+    output = ROOT / "mobile/core/target/ios-build"
+    output.mkdir(parents=True, exist_ok=True)
+    apps = {}
+    staging = Path(tempfile.mkdtemp(prefix=".building-", dir=output))
+    # Xcode gives this ambient override precedence over command-line settings.
+    xcode_env = os.environ.copy()
+    xcode_env.pop("XCODE_XCCONFIG_FILE", None)
+    try:
+        subprocess.run(["script/ios-core"], cwd=ROOT, check=True)
+        for sdk, platform in (("iphoneos", "iOS"), ("iphonesimulator", "iOS Simulator")):
+            signing = ["DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER="]
+            if sdk == "iphonesimulator":
+                # Keychain requires an app signature even on a disposable simulator.
+                signing += ["CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual"]
+            else:
+                signing += ["CODE_SIGNING_ALLOWED=NO"]
+            subprocess.run([
+                "xcodebuild", "-quiet", "-project", "mobile/ios/Rothcold.xcodeproj", "-scheme", "Rothcold",
+                "-configuration", "Release", "-destination", f"generic/platform={platform}",
+                "-derivedDataPath", str(staging), *signing,
+                f"ROTHCOLD_OFFICIAL_ENDPOINT={endpoint}", f"ROTHCOLD_OFFICIAL_PIN={pin}", "build",
+            ], cwd=ROOT, env=xcode_env, check=True)
+            app = Path(f"Build/Products/Release-{sdk}/Rothcold.app")
+            try:
+                with (staging / app / "Info.plist").open("rb") as plist:
+                    info = plistlib.load(plist)
+                if (info.get("RothcoldOfficialEndpoint"), info.get("RothcoldOfficialPin")) != (endpoint, pin):
+                    raise ValueError("unexpected settings")
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                parser.exit(1, f"ios-build: {sdk} Info.plist did not contain the intended {variant} settings.\n")
+            apps[sdk] = app
+        ready = output / f"{variant}-{staging.name.removeprefix('.building-')}"
+        staging.rename(ready)
+    except subprocess.CalledProcessError:
+        parser.exit(1, f"ios-build: {variant} build failed; no new apps published.\n")
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+
+    print(f"{variant} Release build (both Info.plists verified; unsigned device, local ad-hoc simulator)")
+    print(f"Device app: {ready / apps['iphoneos']}")
+    print(f"Simulator app: {ready / apps['iphonesimulator']}")
+
+
+if __name__ == "__main__":
+    main()

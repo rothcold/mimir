@@ -6,18 +6,38 @@ struct ConversationView<Feedback: View>: View {
     let palette: Palette
     let chat: String
     let foreground: Bool
+    let back: () -> Void
+    let edgeBack: (WorkspaceBackGesture) -> Void
     @ViewBuilder let feedback: Feedback
     @State private var rename: EditName?
     @State private var managesThread = false
     @State private var movingThread = false
     @State private var release: Turn?
     @State private var composerModal = false
+    @State private var editingReply = false
     @State private var positioned = false
     @State private var followsLatest = true
     @State private var atLatest = true
     @State private var userScrolling = false
+    @State private var scrollPosition = ScrollPosition()
+    @State private var scrollOffsetY: CGFloat = 0
+    @State private var visibleTurnFrames: [String: CGRect] = [:]
+    @State private var prependAnchor: PrependAnchor?
 
-    private enum TimelineAnchor: Hashable { case reply(String), latest }
+    private struct PrependAnchor {
+        let id: String
+        let firstID: String
+        let minY: CGFloat
+        let offsetY: CGFloat
+    }
+
+    private struct TurnGeometry: Equatable {
+        let frame: CGRect
+        let visible: Bool
+        let firstID: String?
+    }
+
+    private enum TimelineAnchor: Hashable { case turn(String), reply(String), latest }
 
     private struct TimelineGeometry: Equatable {
         let content: CGFloat
@@ -36,10 +56,15 @@ struct ConversationView<Feedback: View>: View {
     }
 
     private var thread: DirectoryThread? { workspace.directory?.threads.first { $0.id == chat } }
-    private var allowsRead: Bool {
-        foreground && positioned && rename == nil && release == nil && !composerModal && !managesThread
-    }
+    private var presentsModal: Bool { rename != nil || release != nil || composerModal || managesThread }
+    private var allowsRead: Bool { foreground && positioned && !presentsModal }
     private var archived: Bool { thread.map { workspace.directory?.isArchived($0) == true } ?? false }
+    private var readyReplyTarget: String? {
+        guard workspace.threadHistoryLoaded, !workspace.usesHistoryWindow || workspace.historyVerified,
+              let target = workspace.replyTarget,
+              workspace.turns.contains(where: { $0.id == target && $0.answer != nil }) || !workspace.hasEarlierHistory else { return nil }
+        return target
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -62,12 +87,15 @@ struct ConversationView<Feedback: View>: View {
                     .padding(12)
                     .background(alignment: .top) { palette.line.frame(height: 1) }
             } else if thread != nil {
-                MessageComposer(workspace: workspace, palette: palette, scope: .thread(chat), presentationChanged: { composerModal = $0 })
+                MessageComposer(workspace: workspace, palette: palette, scope: .thread(chat),
+                                focusChanged: { editingReply = $0 }, presentationChanged: { composerModal = $0 })
             }
         }
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity)
         .background(palette.thread.ignoresSafeArea(edges: .bottom))
+        .modifier(WorkspaceEdgeBack(workspace: workspace, panel: .thread(chat),
+                                    blocked: presentsModal || editingReply, gesture: edgeBack))
         .sheet(isPresented: $managesThread, onDismiss: {
             movingThread = false
             rename = nil
@@ -79,7 +107,7 @@ struct ConversationView<Feedback: View>: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            Button { Task { await workspace.backFromThread() } } label: { threadIcon("chevron.left") }
+            Button(action: back) { threadIcon("chevron.left") }
                 .accessibilityLabel("Back")
                 .disabled(workspace.busy)
             VStack(alignment: .leading, spacing: 2) {
@@ -159,11 +187,20 @@ struct ConversationView<Feedback: View>: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if workspace.usesHistoryWindow && workspace.hasEarlierHistory {
+                        Button(workspace.loadingEarlierHistory ? "Loading earlier messages…" : "Load earlier messages") {
+                            loadEarlierPreservingPosition()
+                        }
+                        .buttonStyle(ActionStyle(palette: palette))
+                        .disabled(workspace.busy || workspace.loadingEarlierHistory)
+                        .accessibilityIdentifier("loadEarlierHistory")
+                    }
                     if workspace.turns.isEmpty {
                         Text("No messages yet.").font(.callout).foregroundStyle(palette.secondary)
                     }
                     ForEach(workspace.turns) { turn in
-                        turnMessages(turn)
+                        timelineTurn(turn)
+                            .id(TimelineAnchor.turn(turn.id))
                         if turn.id != workspace.turns.last?.id { Rectangle().fill(palette.line).frame(height: 1) }
                     }
                     Color.clear.frame(height: 1).accessibilityHidden(true).id(TimelineAnchor.latest)
@@ -175,6 +212,7 @@ struct ConversationView<Feedback: View>: View {
             }
             .accessibilityIdentifier("threadTimeline")
             .scrollDismissesKeyboard(.interactively)
+            .scrollPosition($scrollPosition)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
             .onScrollPhaseChange { _, phase, context in
@@ -186,18 +224,11 @@ struct ConversationView<Feedback: View>: View {
             }
             .onScrollGeometryChange(for: TimelineGeometry.self, of: TimelineGeometry.init) { old, new in
                 guard new.viewport > 0 else { return }
+                scrollOffsetY = new.offset
                 atLatest = new.atLatest
                 if !positioned {
                     positioned = true
-                    if let target = workspace.replyTarget {
-                        workspace.consumeReplyTarget()
-                        if workspace.turns.contains(where: { $0.id == target && $0.answer != nil }) {
-                            followsLatest = false
-                            proxy.scrollTo(TimelineAnchor.reply(target), anchor: .top)
-                            return
-                        }
-                    }
-                    proxy.scrollTo(TimelineAnchor.latest, anchor: .bottom)
+                    if !positionReplyTarget(proxy) { proxy.scrollTo(TimelineAnchor.latest, anchor: .bottom) }
                 } else if userScrolling {
                     followsLatest = new.atLatest
                 } else if followsLatest && (old.content != new.content || old.viewport != new.viewport) {
@@ -205,11 +236,17 @@ struct ConversationView<Feedback: View>: View {
                     proxy.scrollTo(TimelineAnchor.latest, anchor: .bottom)
                 }
             }
+            .onChange(of: readyReplyTarget) {
+                if positioned { _ = positionReplyTarget(proxy) }
+            }
             .overlay(alignment: .bottomTrailing) {
-                if !atLatest && positioned {
+                if (!atLatest || !workspace.historyIncludesLatest) && positioned {
                     Button {
-                        followsLatest = true
-                        proxy.scrollTo(TimelineAnchor.latest, anchor: .bottom)
+                        Task {
+                            if !workspace.historyIncludesLatest { await workspace.jumpToLatestHistory() }
+                            followsLatest = true
+                            proxy.scrollTo(TimelineAnchor.latest, anchor: .bottom)
+                        }
                     } label: {
                         threadIcon("arrow.down")
                             .background(palette.input, in: Circle())
@@ -225,14 +262,73 @@ struct ConversationView<Feedback: View>: View {
                 followsLatest = true
                 atLatest = true
                 userScrolling = false
+                visibleTurnFrames.removeAll()
+                prependAnchor = nil
             }
         }
     }
 
-    private func turnMessages(_ turn: Turn) -> some View {
+    private func positionReplyTarget(_ proxy: ScrollViewProxy) -> Bool {
+        guard let target = readyReplyTarget else { return false }
+        if workspace.turns.contains(where: { $0.id == target && $0.answer != nil }) {
+            proxy.scrollTo(TimelineAnchor.reply(target), anchor: .top)
+            followsLatest = false
+            workspace.consumeReplyTarget()
+            return true
+        }
+        if workspace.threadHistoryLoaded && (!workspace.usesHistoryWindow || (workspace.historyVerified && !workspace.hasEarlierHistory)) {
+            workspace.consumeReplyTarget()
+        }
+        return false
+    }
+
+    private func loadEarlierPreservingPosition() {
+        let firstID = workspace.turns.first?.id
+        if let firstID, let anchor = workspace.turns.first(where: { (visibleTurnFrames[$0.id]?.maxY ?? 0) > 0 }),
+           let frame = visibleTurnFrames[anchor.id] {
+            prependAnchor = PrependAnchor(id: anchor.id, firstID: firstID, minY: frame.minY, offsetY: scrollOffsetY)
+        }
+        followsLatest = false
+        Task {
+            await workspace.loadEarlierHistory()
+            if workspace.turns.first?.id == firstID { prependAnchor = nil }
+        }
+    }
+
+    @ViewBuilder private func timelineTurn(_ turn: Turn) -> some View {
+        if workspace.usesHistoryWindow {
+            let firstID = workspace.turns.first?.id
+            let isAnchor = turn.id == prependAnchor?.id
+            turnMessages(turn)
+                .onGeometryChange(for: TurnGeometry?.self) { geometry in
+                    let frame = geometry.frame(in: .scrollView)
+                    let height = geometry.bounds(of: .scrollView)?.height ?? 0
+                    let visible = frame.maxY > 0 && frame.minY < height
+                    guard visible || isAnchor else { return nil }
+                    return TurnGeometry(frame: frame, visible: visible, firstID: firstID)
+                } action: { geometry in
+                    visibleTurnFrames[turn.id] = geometry.flatMap { $0.visible ? $0.frame : nil }
+                    if let anchor = prependAnchor, anchor.id == turn.id, let geometry, geometry.firstID != anchor.firstID {
+                        prependAnchor = nil
+                        // Add the anchor's change in content coordinates to the original offset.
+                        let shift = (scrollOffsetY + geometry.frame.minY) - (anchor.offsetY + anchor.minY)
+                        scrollPosition.scrollTo(y: max(0, anchor.offsetY + shift))
+                    }
+                }
+                .onDisappear { visibleTurnFrames[turn.id] = nil }
+        } else {
+            turnMessages(turn)
+        }
+    }
+
+}
+
+private extension ConversationView {
+    func turnMessages(_ turn: Turn) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if !turn.text.isEmpty || !turn.attachments.isEmpty {
-                MessageRow(workspace: workspace, role: .owner, kind: "Message", palette: palette) {
+                MessageRow(workspace: workspace, role: .owner, kind: "Message", palette: palette,
+                           timestamp: turn.sentAt, timestampID: "ownerMessageTime") {
                     if !turn.text.isEmpty { Text(verbatim: turn.text).textSelection(.enabled) }
                     ForEach(turn.attachments) { file in
                         Button {
@@ -252,15 +348,27 @@ struct ConversationView<Feedback: View>: View {
             }
             let updates = workspace.updates[turn.id] ?? []
             let activity = updates.filter { $0.choices.isEmpty }
-            if turn.state != .answered || !updates.isEmpty || turn.answer != nil {
+            let lazyActivity = workspace.usesHistoryWindow && workspace.hasActivity(turnID: turn.id) &&
+                (turn.answer != nil || turn.state == .released || turn.state == .answered)
+            if turn.state != .answered || !updates.isEmpty || turn.answer != nil || lazyActivity {
                 MessageRow(workspace: workspace, role: .agent,
-                           kind: turn.answer != nil ? "Reply" : updates.isEmpty ? "Turn state" : "Activity", palette: palette) {
+                           kind: turn.answer != nil ? "Reply" : updates.isEmpty ? "Turn state" : "Activity", palette: palette,
+                           timestamp: turn.answer != nil ? turn.answeredAt : nil, timestampID: "agentMessageTime") {
                     if turn.state != .answered {
                         Text(stateLabel(turn.state))
                             .font(.caption).foregroundStyle(palette.secondary)
                             .accessibilityIdentifier("turnState-\(turn.state.rawValue)")
                     }
-                    if turn.answer != nil && !activity.isEmpty {
+                    if lazyActivity {
+                        let opened = workspace.openedActivityTurns.contains(turn.id)
+                        Button("Activity", systemImage: opened ? "chevron.down" : "chevron.right") {
+                            Task { await workspace.toggleActivity(turnID: turn.id) }
+                        }
+                        .buttonStyle(ActionStyle(palette: palette))
+                        .accessibilityValue(opened ? "Expanded" : "Collapsed")
+                        .disabled(workspace.busy || !workspace.historyVerified)
+                        if opened { ForEach(updates) { update in updateCard(update) } }
+                    } else if turn.answer != nil && !activity.isEmpty {
                         DisclosureGroup {
                             ForEach(activity) { update in updateCard(update) }
                         } label: {
@@ -272,19 +380,21 @@ struct ConversationView<Feedback: View>: View {
                     }
                     if turn.state == .unknown {
                         Button("Stop waiting for this turn", role: .destructive) { release = turn }
-                            .buttonStyle(ActionStyle(palette: palette)).disabled(workspace.busy)
+                            .buttonStyle(ActionStyle(palette: palette))
+                            .disabled(workspace.busy || (workspace.usesHistoryWindow && !workspace.historyVerified))
                             .confirmationDialog("Release this turn?", isPresented: Binding(
                                 get: { release?.id == turn.id }, set: { if !$0 { release = nil } }
                             ), titleVisibility: .visible) {
                                 Button("Stop waiting", role: .destructive) {
-                                    Task { await workspace.mutate(.releaseTurn(chat: chat, id: turn.id), .ok) }
+                                    Task { await workspace.releaseTurn(chat: chat, id: turn.id) }
                                 }
                             } message: {
                                 Text("This unblocks the queue. It doesn’t cancel, replay, or move a late reply.")
                             }
                     }
                     if let answer = turn.answer {
-                        FinalReply(workspace: workspace, chat: chat, turn: turn.id, answer: answer, eligible: allowsRead)
+                        FinalReply(workspace: workspace, chat: chat, turn: turn.id, answer: answer,
+                                   eligible: allowsRead && (!workspace.usesHistoryWindow || workspace.historyVerified))
                             .id(TimelineAnchor.reply(turn.id))
                     }
                 }
@@ -295,9 +405,11 @@ struct ConversationView<Feedback: View>: View {
 
     private func updateCard(_ update: TurnUpdate) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) { updateMetadata(update) }
+                VStack(alignment: .leading, spacing: 4) { updateMetadata(update) }
+            }
             let approval = !update.choices.isEmpty
-            InstrumentLabel(text: approval ? "Approval requested" : update.kind.rawValue,
-                            palette: palette, foreground: approval ? palette.warning : palette.secondary)
             Text(verbatim: update.text).font(.callout).textSelection(.enabled)
             if approval {
                 ViewThatFits(in: .horizontal) {
@@ -310,6 +422,13 @@ struct ConversationView<Feedback: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(update.choices.isEmpty ? palette.panel : palette.warningSurface, in: RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .leading) { (update.choices.isEmpty ? palette.line : palette.warning).frame(width: 2).padding(.vertical, 6) }
+    }
+
+    @ViewBuilder private func updateMetadata(_ update: TurnUpdate) -> some View {
+        let approval = !update.choices.isEmpty
+        InstrumentLabel(text: approval ? "Approval requested" : update.kind.rawValue,
+                        palette: palette, foreground: approval ? palette.warning : palette.secondary)
+        WorkspaceTimestamp(seconds: update.recordedAt, palette: palette, id: "activityTime")
     }
 
     private func approvalChoices(_ update: TurnUpdate, singleLine: Bool) -> some View {
@@ -343,11 +462,30 @@ private func threadIcon(_ name: String) -> some View {
         .accessibilityHidden(true)
 }
 
+func formattedWorkspaceTime(_ seconds: Int64?) -> String? {
+    seconds.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(date: .abbreviated, time: .shortened) }
+}
+
+private struct WorkspaceTimestamp: View {
+    let seconds: Int64?
+    let palette: Palette
+    let id: String
+
+    var body: some View {
+        if let time = formattedWorkspaceTime(seconds) {
+            Text(time).font(.caption2.monospaced()).foregroundStyle(palette.secondary)
+                .accessibilityIdentifier(id)
+        }
+    }
+}
+
 private struct MessageRow<Content: View>: View {
     let workspace: Workspace
     let role: Workspace.IdentityRole
     let kind: String
     let palette: Palette
+    let timestamp: Int64?
+    let timestampID: String
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -356,8 +494,12 @@ private struct MessageRow<Content: View>: View {
                 .background(alignment: .bottom) { palette.line.frame(width: 1).offset(y: 7) }
             VStack(alignment: .leading, spacing: 6) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) { metadata }
-                    VStack(alignment: .leading, spacing: 4) { metadata }
+                    HStack(alignment: .firstTextBaseline, spacing: 8) { nameAndKind; time }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) { nameAndKind }
+                        time
+                    }
+                    VStack(alignment: .leading, spacing: 4) { nameAndKind; time }
                 }
                 content
             }
@@ -365,10 +507,12 @@ private struct MessageRow<Content: View>: View {
         }
     }
 
-    @ViewBuilder private var metadata: some View {
+    @ViewBuilder private var nameAndKind: some View {
         Text(workspace.identityName(role)).font(.subheadline.bold()).foregroundStyle(palette.title)
         InstrumentLabel(text: kind, palette: palette)
     }
+
+    private var time: some View { WorkspaceTimestamp(seconds: timestamp, palette: palette, id: timestampID) }
 }
 
 struct ProfileAvatarView: View {
@@ -450,8 +594,10 @@ struct MessageComposer: View {
     let workspace: Workspace
     let palette: Palette
     let scope: Workspace.DraftScope
+    var isCurrent = true
     var focusChanged: (Bool) -> Void = { _ in }
     var presentationChanged: (Bool) -> Void = { _ in }
+    @Environment(\.scenePhase) private var scenePhase
     @State private var picker = false
     @State private var commands = false
     @State private var unlock = false
@@ -480,7 +626,7 @@ struct MessageComposer: View {
                     Text("No send receipt. Retry the same message or unlock after checking whether it was queued.")
                         .font(.footnote).foregroundStyle(palette.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if !draft.attachments.isEmpty { attachmentMenu }
+                    if scenePhase == .active && !draft.attachments.isEmpty { attachmentMenu }
                 }
                 .padding(.horizontal, 8)
                 retryControls
@@ -499,6 +645,7 @@ struct MessageComposer: View {
             (pending ? palette.warning : palette.accent).frame(width: 40, height: 2)
                 .padding(.leading, 12).allowsHitTesting(false)
         }
+        .onChange(of: isCurrent) { if !isCurrent { focused = false } }
         .onChange(of: focused) { _, editing in focusChanged(editing) }
         .confirmationDialog("Unlock the draft?", isPresented: $unlock, titleVisibility: .visible) {
             Button("Unlock draft", role: .destructive) { workspace.discardPending(scope) }
@@ -513,7 +660,10 @@ struct MessageComposer: View {
         }
         .sheet(isPresented: $commands) { commandDirectory }
         .onChange(of: picker || commands || unlock) { _, presented in presentationChanged(presented) }
-        .onDisappear { presentationChanged(false) }
+        .onDisappear {
+            focusChanged(false)
+            presentationChanged(false)
+        }
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
@@ -573,7 +723,7 @@ struct MessageComposer: View {
             Button { focused = false; commands = true } label: { threadIcon("command") }
                 .accessibilityLabel("Slash commands")
                 .disabled(!editable)
-            if !draft.attachments.isEmpty { attachmentMenu }
+            if scenePhase == .active && !draft.attachments.isEmpty { attachmentMenu }
         }
         .foregroundStyle(palette.accent)
     }

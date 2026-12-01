@@ -44,6 +44,8 @@
 2. Web 验收。 记录打开到最新消息可见、按 Enter 到自己的消息可见、首屏业务请求数，以及缓存命中后的刷新数；区分首次握手和复用连接。48/128 轮的首屏不能随总轮数逐轮发请求；在无更新、无附件的样例中，历史正文应由一次最新页读取提供。用 Chromium 验证滚动锚点、跨设备更新、请求竞态、未读、工作区隔离和撤权。使用同一环境与第一阶段对照；不把本机毫秒数写成跨设备承诺。
 3. 交给 Mac 端。 服务端与 Web 通过后，在本文补上协议提交、能力标识、样例请求/回应及共用测试向量；登记实测结果后再通知 iOS 开发。iOS 从锁定的共享 Rust 类型更新 UniFFI/Swift 绑定，不照抄 Web 代码或另猜接口。按 [iPhone 手册](noise-ios.md) 在 Mac 上跑 `script/test-ios`、`script/ios-build` 和 Web/iPhone 联测；在真机补验快速切 Thread、向上翻页、后台恢复、撤权和滚动位置。
 
-Mac 交接基线：`855184a`。Hosted 正常二进制已声明 `history_window_v1`；Linux 上 PostgreSQL、真实 Chromium 和 Native 驱动已验证最新页、迟到 final、独立设备撤权及 48/128 轮读取，详见[验收台账](host-m0-m2-progress.md)。现在可以在 Mac 上对照同一提交的类型和向量接入；SwiftUI、新账号登录的 Keychain 流程和物理 iPhone 仍待验证。本次未修改 Swift、绑定或 iOS 构建设置。
+Mac 交接基线：`855184a`。Hosted 正常二进制已声明 `history_window_v1`；Linux 上 PostgreSQL、真实 Chromium 和 Native 驱动已验证最新页、迟到 final、独立设备撤权及 48/128 轮读取，详见[验收台账](host-m0-m2-progress.md)。
 
-Mac 接手注意：消息时间是 v1 的可选增量字段。请按 [冻结的消息时间契约](noise-client-contract.md#message-and-activity-times-additive-v1-fields) 解码和显示；时间不参与顺序或游标。
+iOS 用共享 Rust 类型实现最新页、向上翻页、增量合并和有界会话内缓存。SwiftUI 旧页插入后定位到原先可见的 turn；已结束的 activity 按需读取，Inbox 跳转按需查询旧页，只有重新验证历史后才允许发可见回复的已读回执。消息时间按 [可选 v1 字段](noise-client-contract.md#message-and-activity-times-additive-v1-fields) 和设备时区显示，不参与顺序或游标。
+
+按 [iPhone 手册](noise-ios.md) 运行 `script/test-ios "$udid"`。48 轮 hosted UI 场景用回环合成 Noise fixture 检查首屏没有逐轮读取 activity、旧页锚点、原 turn 的迟到 final 及已持久化时间；独立正常二进制场景使用 SQLite v8。带真实 PostgreSQL 的 SwiftUI 联测、物理 iPhone 及其 VoiceOver / Dynamic Type 验收仍待完成；APNs 不在本阶段。

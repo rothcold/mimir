@@ -2,6 +2,7 @@ import Foundation
 
 enum APIError: LocalizedError {
     case invalidAddress, invalidPin, incompatible, disconnected, connectionInUse, localFile, keychainWrite
+    case unsupportedOfficialAccount, hostedServerRequiresOfficialMode, unsupportedCapability
     case rejected(Rejection, String)
 
     var errorDescription: String? {
@@ -13,6 +14,9 @@ enum APIError: LocalizedError {
         case .connectionInUse: "Wait for the current request to finish."
         case .localFile: "Couldn’t read or write the entire file locally."
         case .keychainWrite: "Couldn’t save the device credential. Check the device list from another device for any new enrollment."
+        case .unsupportedOfficialAccount: "This server does not advertise official account sign-in."
+        case .hostedServerRequiresOfficialMode: "This hosted server requires official sign-in. No owner token was sent."
+        case .unsupportedCapability: "This server does not support the requested feature."
         case .rejected(let code, let message):
             code == .unauthorized ? "Sign-in was rejected or this device session is no longer valid." : message
         }
@@ -67,7 +71,12 @@ struct NativeRequest: Encodable, Sendable {
     private enum Kind: String, Encodable, Sendable {
         case status
         case login = "login_native"
+        case loginPassword = "login_native_password"
         case resume = "resume_native"
+        case changePassword = "change_password"
+        case integrationStatus = "integration_status"
+        case issueIntegration = "issue_integration"
+        case revokeIntegration = "revoke_integration"
         case me, logout
         case devices
         case revokeDevice = "revoke_device"
@@ -86,6 +95,8 @@ struct NativeRequest: Encodable, Sendable {
         case moveThread = "move_thread"
         case archiveThread = "archive_thread"
         case history
+        case latestHistory = "latest_history"
+        case historyChanges = "history_changes"
         case turnUpdates = "turn_updates"
         case sendTurn = "send_turn"
         case releaseTurn = "release_turn"
@@ -104,8 +115,14 @@ struct NativeRequest: Encodable, Sendable {
     private var ownerToken: String?
     private var name: String?
     private var pin: [UInt8]?
+    private var username: String?
+    private var password: String?
+    private var currentPassword: String?
+    private var newPassword: String?
     private var credential: [UInt8]?
     private var after: String?
+    private var older: String?
+    private var since: String?
     private var id: String?
     private var owner: IdentityPatch?
     private var agent: IdentityPatch?
@@ -125,11 +142,21 @@ struct NativeRequest: Encodable, Sendable {
 
     static var status: Self { Self(type: .status) }
     static func login(owner: String, name: String) -> Self { Self(type: .login, ownerToken: owner, name: name) }
+    static func loginPassword(pin: Data, username: String, password: String, name: String) -> Self {
+        Self(type: .loginPassword, name: name, pin: Array(pin), username: username, password: password)
+    }
+    static func changePassword(currentPassword: String, newPassword: String) -> Self {
+        Self(type: .changePassword, currentPassword: currentPassword, newPassword: newPassword)
+    }
+    static var integrationStatus: Self { Self(type: .integrationStatus) }
+    static var issueIntegration: Self { Self(type: .issueIntegration) }
+    static var revokeIntegration: Self { Self(type: .revokeIntegration) }
     static func resume(pin: Data, credential: Data) -> Self {
         Self(type: .resume, pin: Array(pin), credential: Array(credential))
     }
     static var me: Self { Self(type: .me) }
     static var logout: Self { Self(type: .logout) }
+    var isLogout: Bool { type == .logout }
     static func devices(after: String?) -> Self { Self(type: .devices, after: after) }
     static func revokeDevice(id: String) -> Self { Self(type: .revokeDevice, id: id) }
     static var profile: Self { Self(type: .profile) }
@@ -151,6 +178,12 @@ struct NativeRequest: Encodable, Sendable {
     static func moveThread(id: String, channel: String) -> Self { Self(type: .moveThread, id: id, channel: channel) }
     static func archiveThread(id: String, archived: Bool) -> Self { Self(type: .archiveThread, id: id, archived: archived) }
     static func history(chat: String, after: String?) -> Self { Self(type: .history, after: after, chat: chat) }
+    static func latestHistory(chat: String, older: String?) -> Self {
+        Self(type: .latestHistory, older: older, chat: chat)
+    }
+    static func historyChanges(chat: String, since: String) -> Self {
+        Self(type: .historyChanges, since: since, chat: chat)
+    }
     static func turnUpdates(chat: String, turn: String, after: String?) -> Self {
         Self(type: .turnUpdates, after: after, chat: chat, turn: turn)
     }
@@ -177,6 +210,8 @@ enum OutcomeKind: String, Decodable, Sendable {
     case categoryCreated = "category_created", categoryRenamed = "category_renamed", archived
     case threadStarted = "thread_started", threadRenamed = "thread_renamed", threadMoved = "thread_moved"
     case history, turnUpdates = "turn_updates", turnSent = "turn_sent", inbox, ok
+    case passwordChanged = "password_changed", integrationStatus = "integration_status", integrationIssued = "integration_issued"
+    case latestHistory = "latest_history", historyChanges = "history_changes", historyReset = "history_reset"
 }
 
 struct Outcome<Payload: Decodable>: Decodable {
@@ -196,13 +231,41 @@ struct Page<T: Decodable & Sendable>: Decodable, Sendable {
     let next: String?
 }
 struct Paged<T: Decodable & Sendable>: Decodable, Sendable { let page: Page<T> }
-struct ServiceStatus: Decodable, Sendable { let service: String; let version: UInt16 }
+enum Capability: String, Codable, Sendable, Hashable {
+    case hostedAccountV1 = "hosted_account_v1"
+    case hermesIntegrationV1 = "hermes_integration_v1"
+    case historyWindowV1 = "history_window_v1"
+    case changePasswordV1 = "change_password_v1"
+    case unknown
+
+    init(from decoder: any Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+struct ServiceStatus: Decodable, Sendable {
+    let service: String
+    let version: UInt16
+    let capabilities: [Capability]
+
+    private enum Key: String, CodingKey { case service, version, capabilities }
+    init(from decoder: any Decoder) throws {
+        let box = try decoder.container(keyedBy: Key.self)
+        service = try box.decode(String.self, forKey: .service)
+        version = try box.decode(UInt16.self, forKey: .version)
+        capabilities = try box.decodeIfPresent([Capability].self, forKey: .capabilities) ?? []
+    }
+}
 struct LoginReceipt: Decodable, Sendable { let pin: [UInt8]; let credential: [UInt8]; let device: Device }
 struct DeviceReceipt: Decodable, Sendable { let device: Device }
 struct DevicePage: Decodable, Sendable { let current: String; let page: Page<Device> }
 struct Revocation: Decodable, Sendable { let current: Bool }
-struct CreatedThread: Decodable, Sendable { let id: String; let title: String; let channel: String; let fresh: Bool }
-struct QueuedTurn: Decodable, Sendable { let id: String; let fresh: Bool }
+struct CreatedThread: Decodable, Sendable {
+    let id: String; let title: String; let channel: String; let fresh: Bool; let sentAt: Int64?
+}
+struct QueuedTurn: Decodable, Sendable { let id: String; let fresh: Bool; let sentAt: Int64? }
+struct IntegrationStatus: Decodable, Sendable { let bound: Bool; let lastSeen: Int64? }
+struct IntegrationIssued: Decodable, Sendable { let token: String }
 
 struct Device: Decodable, Sendable, Identifiable {
     let id: String
@@ -244,6 +307,63 @@ struct Turn: Decodable, Sendable, Identifiable {
     let state: State
     let answer: String?
     let attachments: [NativeAttachment]
+    let sentAt: Int64?
+    let answeredAt: Int64?
+
+    init(id: String, text: String, state: State, answer: String?, attachments: [NativeAttachment],
+         sentAt: Int64? = nil, answeredAt: Int64? = nil) {
+        self.id = id
+        self.text = text
+        self.state = state
+        self.answer = answer
+        self.attachments = attachments
+        self.sentAt = sentAt
+        self.answeredAt = answeredAt
+    }
+}
+
+struct WindowTurn: Decodable, Sendable, Identifiable {
+    let turn: Turn
+    let orderSeq: Int64
+    let hasUpdates: Bool
+    var id: String { turn.id }
+
+    private enum Key: String, CodingKey { case orderSeq, hasUpdates }
+    init(from decoder: any Decoder) throws {
+        let box = try decoder.container(keyedBy: Key.self)
+        let raw = try box.decode(String.self, forKey: .orderSeq)
+        guard let sequence = Int64(raw), sequence > 0, String(sequence) == raw else {
+            throw DecodingError.dataCorruptedError(forKey: .orderSeq, in: box, debugDescription: "Invalid order sequence")
+        }
+        turn = try Turn(from: decoder)
+        orderSeq = sequence
+        hasUpdates = try box.decode(Bool.self, forKey: .hasUpdates)
+    }
+}
+
+struct LatestHistoryPage: Decodable, Sendable {
+    let items: [WindowTurn]
+    let older: String?
+    let since: String
+}
+
+struct LatestHistoryResult: Decodable, Sendable { let page: LatestHistoryPage }
+
+enum HistoryChangesResult: Decodable, Sendable {
+    case changes(items: [WindowTurn], since: String, more: Bool)
+    case reset
+
+    private enum Key: String, CodingKey { case type, items, since, more }
+    init(from decoder: any Decoder) throws {
+        let box = try decoder.container(keyedBy: Key.self)
+        switch try box.decode(OutcomeKind.self, forKey: .type) {
+        case .historyReset: self = .reset
+        case .historyChanges:
+            self = try .changes(items: box.decode([WindowTurn].self, forKey: .items),
+                                since: box.decode(String.self, forKey: .since), more: box.decode(Bool.self, forKey: .more))
+        default: throw APIError.incompatible
+        }
+    }
 }
 
 struct TurnUpdate: Decodable, Sendable, Identifiable {
@@ -252,6 +372,7 @@ struct TurnUpdate: Decodable, Sendable, Identifiable {
     let kind: Kind
     let text: String
     let choices: [ApprovalChoice]
+    let recordedAt: Int64?
 }
 
 struct InboxEntry: Decodable, Sendable, Identifiable {

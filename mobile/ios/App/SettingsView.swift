@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView<ChangeServer: View>: View {
     let workspace: Workspace
@@ -10,6 +11,19 @@ struct SettingsView<ChangeServer: View>: View {
     @State private var avatarRole = Workspace.IdentityRole.owner
     @State private var revoke: Device?
     @State private var signingOut = false
+    @State private var integrationAction: IntegrationAction?
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var passwordFocus: PasswordField?
+    @State private var currentPassword = ""
+    @State private var newPassword = ""
+    @State private var confirmPassword = ""
+
+    private enum PasswordField: String { case currentPassword, newPassword, confirmPassword }
+
+    private enum IntegrationAction {
+        case rotate, revoke
+        var title: String { self == .rotate ? "Rotate integration token?" : "Revoke Hermes access?" }
+    }
 
     var body: some View {
         WorkspaceHeading("Settings", palette: palette, section: "Workspace / Configuration")
@@ -18,9 +32,117 @@ struct SettingsView<ChangeServer: View>: View {
                 .font(.callout.monospaced()).foregroundStyle(palette.secondary)
         }
         appearanceMenu
+        if workspace.isOfficialSession && workspace.supports(.hermesIntegrationV1) { integrationSection }
+        if workspace.isOfficialSession && workspace.supports(.changePasswordV1) { passwordSection }
         accountSection
         deviceSection
         changeServer
+    }
+
+    private var integrationSection: some View {
+        WorkspaceCard(palette: palette) {
+            InstrumentLabel(text: "Hermes integration", palette: palette)
+            Text(integrationSummary).font(.callout).foregroundStyle(palette.secondary)
+                .accessibilityIdentifier("integrationStatus")
+            if let token = workspace.revealedIntegrationToken {
+                Text("Copy this token to your Hermes configuration. It will not be shown again.")
+                    .font(.callout).foregroundStyle(palette.warning)
+                    .padding(10)
+                    .background(palette.warningSurface, in: RoundedRectangle(cornerRadius: 8))
+                Text(verbatim: token).font(.callout.monospaced())
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.input, in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityIdentifier("integrationToken")
+                Button("Copy token") {
+                    UIPasteboard.general.setItems(
+                        [[UTType.plainText.identifier: token]],
+                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+                    )
+                }
+                .buttonStyle(ActionStyle(palette: palette))
+                Button("Hide token") { workspace.hideIntegrationToken() }
+                    .buttonStyle(ActionStyle(palette: palette))
+            }
+            if let status = workspace.integrationStatus {
+                if status.bound {
+                    Button("Reconnect Hermes") { integrationAction = .rotate }
+                        .buttonStyle(ActionStyle(palette: palette))
+                    Button("Revoke", role: .destructive) { integrationAction = .revoke }
+                        .buttonStyle(ActionStyle(palette: palette))
+                } else {
+                    Button("Connect Hermes") { Task { await workspace.issueIntegration() } }
+                        .buttonStyle(ActionStyle(palette: palette, primary: true))
+                }
+            }
+        }
+        .confirmationDialog(integrationAction?.title ?? "Hermes integration", isPresented: Binding(
+            get: { integrationAction != nil }, set: { if !$0 { integrationAction = nil } }
+        ), titleVisibility: .visible, presenting: integrationAction) { action in
+            switch action {
+            case .rotate:
+                Button("Rotate integration token", role: .destructive) { Task { await workspace.issueIntegration() } }
+            case .revoke:
+                Button("Revoke Hermes access", role: .destructive) { Task { await workspace.revokeIntegration() } }
+            }
+        } message: { _ in
+            Text("The old authorization stops working. An uncertain turn is not automatically sent again.")
+        }
+        .onDisappear { workspace.hideIntegrationToken() }
+        .disabled(workspace.busy)
+    }
+
+    private var integrationSummary: String {
+        guard let status = workspace.integrationStatus else { return "Checking authorization…" }
+        guard status.bound else { return "Not authorized." }
+        guard let contact = formattedWorkspaceTime(status.lastSeen) else {
+            return "Authorized. Hermes has not contacted Host yet."
+        }
+        return "Authorized. Last contact \(contact)."
+    }
+
+    private var passwordSection: some View {
+        WorkspaceCard(palette: palette) {
+            InstrumentLabel(text: "Password", palette: palette)
+            Text("Change password").font(.title3.bold()).foregroundStyle(palette.title)
+                .accessibilityAddTraits(.isHeader)
+            Text("Changing your password signs out every device. Workspace data and Hermes authorization are unchanged.")
+                .font(.callout).foregroundStyle(palette.secondary)
+            passwordField("Current password", value: $currentPassword, field: .currentPassword)
+            passwordField("New password", value: $newPassword, field: .newPassword)
+            passwordField("Confirm new password", value: $confirmPassword, field: .confirmPassword)
+            Text("At least 12 characters and at most 512 bytes.").font(.caption).foregroundStyle(palette.secondary)
+            if let error = workspace.passwordChangeError {
+                Text(error).font(.callout).foregroundStyle(palette.error)
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.errorSurface, in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityIdentifier("passwordChangeError")
+            }
+            Button("Change password") {
+                let current = currentPassword, next = newPassword, confirm = confirmPassword
+                clearPasswords()
+                passwordFocus = nil
+                Task { await workspace.changePassword(currentPassword: current, newPassword: next, confirmPassword: confirm) }
+            }
+            .buttonStyle(ActionStyle(palette: palette, primary: true))
+        }
+        .disabled(workspace.busy)
+        .onDisappear { clearPasswords() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { clearPasswords() } }
+    }
+
+    private func passwordField(_ title: String, value: Binding<String>, field: PasswordField) -> some View {
+        SecureField(title, text: value, prompt: Text(title).foregroundStyle(palette.secondary))
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .focused($passwordFocus, equals: field)
+            .modifier(InputStyle(palette: palette, focused: passwordFocus == field))
+            .accessibilityIdentifier(field.rawValue)
+    }
+
+    private func clearPasswords() {
+        currentPassword = ""
+        newPassword = ""
+        confirmPassword = ""
     }
 
     private var appearanceMenu: some View {
@@ -182,6 +304,7 @@ struct SettingsView<ChangeServer: View>: View {
         .confirmationDialog("Sign out and revoke this device?", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await workspace.signOut() } }
         }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { revoke = nil } }
         .disabled(workspace.busy)
     }
 }
