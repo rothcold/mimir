@@ -1,5 +1,5 @@
 import {
-	type FormEventHandler,
+	type SubmitEventHandler,
 	type RefObject,
 	useEffect,
 	useRef,
@@ -14,7 +14,7 @@ type ThreadEditForm = {
 	busy: boolean;
 	change: (value: string) => void;
 	close: () => void;
-	save: FormEventHandler<HTMLFormElement>;
+	save: SubmitEventHandler<HTMLFormElement>;
 };
 
 function RenameThreadForm({

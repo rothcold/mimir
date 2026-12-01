@@ -1,4 +1,4 @@
-import type { FormEventHandler } from "react";
+import type { SubmitEventHandler } from "react";
 import type { Backend } from "../lib/workspace/backend.ts";
 export function ConnectPage({
 	backends,
@@ -17,9 +17,9 @@ export function ConnectPage({
 	choose: (id: string) => void;
 	updatePin: (pin: string) => void;
 	busy: boolean;
-	submit: FormEventHandler<HTMLFormElement>;
+	submit: SubmitEventHandler<HTMLFormElement>;
 	cancel?: () => void;
-	openOfficial?: FormEventHandler<HTMLFormElement>;
+	openOfficial?: SubmitEventHandler<HTMLFormElement>;
 }) {
 	return (
 		<section id="gate">
