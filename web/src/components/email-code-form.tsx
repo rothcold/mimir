@@ -1,21 +1,31 @@
-import { type FormEventHandler, useEffect, useRef, useState } from "react";
+import { type SubmitEventHandler, useEffect, useRef, useState } from "react";
+import {
+	emailCodeAvailability,
+	emailCodeDelivery,
+	emailCodeLength,
+	emailCodePattern,
+} from "./email-code-state.ts";
 
 export function EmailCodeForm({
 	email,
 	expiresAt,
 	resendAt,
+	deliveryAccepted,
 	busy,
 	onVerify,
 	onResend,
 	onCancel,
+	onStartAgain,
 }: {
 	email: string;
 	expiresAt: number;
 	resendAt: number;
+	deliveryAccepted: boolean;
 	busy: boolean;
-	onVerify: FormEventHandler<HTMLFormElement>;
-	onResend: FormEventHandler<HTMLFormElement>;
+	onVerify: SubmitEventHandler<HTMLFormElement>;
+	onResend: SubmitEventHandler<HTMLFormElement>;
 	onCancel: () => void;
+	onStartAgain: () => void;
 }) {
 	const [now, setNow] = useState(() => Date.now() / 1000);
 	const code = useRef<HTMLInputElement>(null);
@@ -24,14 +34,34 @@ export function EmailCodeForm({
 		const timer = window.setInterval(() => setNow(Date.now() / 1000), 1000);
 		return () => window.clearInterval(timer);
 	}, []);
-	const expired = now >= expiresAt;
-	const wait = Math.max(0, Math.ceil(resendAt - now));
+	const { expired, wait, canResend } = emailCodeAvailability(
+		now,
+		expiresAt,
+		resendAt,
+	);
+	function whileAvailable(
+		action: SubmitEventHandler<HTMLFormElement>,
+		resend = false,
+	): SubmitEventHandler<HTMLFormElement> {
+		return (event) => {
+			event.preventDefault();
+			const currentTime = Date.now() / 1000;
+			const current = emailCodeAvailability(currentTime, expiresAt, resendAt);
+			if (busy || current.expired || (resend && !current.canResend)) {
+				setNow(currentTime);
+				return;
+			}
+			action(event);
+		};
+	}
 	return (
 		<div className="email-code">
-			<form id="verify-email" method="post" onSubmit={onVerify}>
-				<p>
-					We sent a verification code to <strong>{email}</strong>.
-				</p>
+			<form id="verify-email" method="post" onSubmit={whileAvailable(onVerify)}>
+				{!expired && (
+					<p id="email-code-delivery">
+						{emailCodeDelivery(email, deliveryAccepted)}
+					</p>
+				)}
 				<div className="gate-field">
 					<label htmlFor="email-code">Verification code</label>
 					<input
@@ -41,18 +71,30 @@ export function EmailCodeForm({
 						required
 						inputMode="numeric"
 						autoComplete="one-time-code"
-						maxLength={16}
+						minLength={emailCodeLength}
+						maxLength={emailCodeLength}
+						pattern={emailCodePattern}
+						title="Enter the 8-digit code from your email"
 						readOnly={expired || busy}
-						aria-describedby="email-code-expiry"
+						aria-describedby={
+							expired
+								? "email-code-expiry"
+								: "email-code-delivery email-code-expiry"
+						}
 					/>
 				</div>
 				<small id="email-code-expiry" role="status">
 					{expired
-						? "This code expired. Request a new code."
+						? "This code expired. Start again to request a new verification code."
 						: `This code expires at ${new Date(expiresAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`}
 				</small>
 			</form>
-			<form id="resend-email-code" method="post" hidden onSubmit={onResend} />
+			<form
+				id="resend-email-code"
+				method="post"
+				hidden
+				onSubmit={whileAvailable(onResend, true)}
+			/>
 			<div className="rename-actions">
 				<button
 					type="submit"
@@ -66,7 +108,7 @@ export function EmailCodeForm({
 					type="submit"
 					form="resend-email-code"
 					className="quiet"
-					disabled={busy || wait > 0}
+					disabled={busy || !canResend}
 				>
 					Resend code{wait > 0 ? ` (${wait}s)` : ""}
 				</button>
@@ -74,9 +116,9 @@ export function EmailCodeForm({
 					type="button"
 					className="quiet"
 					disabled={busy}
-					onClick={onCancel}
+					onClick={expired ? onStartAgain : onCancel}
 				>
-					Cancel
+					{expired ? "Start again" : "Cancel"}
 				</button>
 			</div>
 		</div>

@@ -5,6 +5,7 @@ export type EmailChallenge = {
 	challenge: string;
 	expires_at: number;
 	resend_at: number;
+	delivery_accepted: boolean;
 };
 
 export type GitHubProof = {
