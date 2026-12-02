@@ -8,7 +8,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const MAX_CARDS: usize = 128;
+pub(super) const MAX_LIVE_CARDS: usize = 128;
 const LIVE: Duration = Duration::from_secs(5);
 const STALE: Error = Error::Conflict("No matching live approval; nothing was approved");
 
@@ -56,7 +56,6 @@ impl Approvals {
         cards: Vec<ApprovalCard>,
     ) -> Result<Option<ApprovalDecision>, Error> {
         store.check_integration(integration)?;
-        validate(&cards)?;
         self.prune();
         let mut next = Vec::with_capacity(cards.len());
         for card in cards {
@@ -181,9 +180,9 @@ impl Approvals {
         }
     }
 
-    pub(super) fn has_live_cards(&mut self) -> bool {
+    pub(super) fn live_card_count(&mut self) -> usize {
         self.prune();
-        !self.live.is_empty()
+        self.live.len()
     }
 
     fn prune(&mut self) {
@@ -205,8 +204,8 @@ fn choice_key(choice: ApprovalChoice) -> u8 {
     }
 }
 
-fn validate(cards: &[ApprovalCard]) -> Result<(), Error> {
-    if cards.len() > MAX_CARDS {
+pub(super) fn validate(cards: &[ApprovalCard]) -> Result<(), Error> {
+    if cards.len() > MAX_LIVE_CARDS {
         return Err(Error::Limit);
     }
     let mut ids = HashSet::with_capacity(cards.len());

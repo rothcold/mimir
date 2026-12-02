@@ -929,25 +929,107 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
         ErrorCode::Unauthorized,
     )?;
     drop(separate_server);
-    let (_restarted, restarted_addr, _, _) = workspace.serve()?;
+    let (_restarted, restarted_addr, _, restarted_browser) = workspace.serve()?;
     assert!(
         !pending.exists(),
         "startup must clean an abandoned private temporary file"
     );
     let mut resumed = Client::connect(restarted_addr, pin)?;
+    let Outcome::Device { device } = request(
+        &mut resumed,
+        Request::ResumeNative {
+            pin,
+            credential: replacement_credential,
+        },
+    )?
+    else {
+        panic!("existing credential after hosted restart");
+    };
+    assert!(
+        matches!(request(&mut resumed, Request::LatestHistory { chat: chat.clone(), older: None })?, Outcome::LatestHistory { page } if page.items.len() == 20)
+    );
+    assert_eq!(
+        super::download(&mut resumed, attachment.id.clone()),
+        content
+    );
+
+    const OTHER: &str = "fixture-m3-other-owner";
+    let mut db = rothcold_host_store::postgres::Client::connect(
+        &workspace.dsn,
+        rothcold_host_store::postgres::NoTls,
+    )
+    .map_err(io::Error::other)?;
+    let owner: Uuid = db
+        .query_one(
+            "SELECT id FROM rothcold_host.accounts WHERE username=$1",
+            &[&USERNAME],
+        )
+        .map_err(io::Error::other)?
+        .get(0);
+    super::host_pg_schema::seed_password_account(&mut db, OTHER, owner)
+        .map_err(io::Error::other)?;
+    let mut other = Client::connect(restarted_addr, pin)?;
+    let Outcome::NativeLogin { .. } = request(
+        &mut other,
+        Request::LoginNativePassword {
+            pin,
+            username: OTHER.into(),
+            password: REPLACEMENT.into(),
+            name: "M3 second owner Native".into(),
+        },
+    )?
+    else {
+        panic!("independent hosted account login");
+    };
     assert!(matches!(
-        request(
-            &mut resumed,
-            Request::ResumeNative {
-                pin,
-                credential: replacement_credential
-            }
-        )?,
-        Outcome::Device { .. }
+        request(&mut other, Request::IntegrationStatus)?,
+        Outcome::IntegrationStatus { bound: false, .. }
     ));
     assert!(
-        matches!(request(&mut resumed, Request::LatestHistory { chat, older: None })?, Outcome::LatestHistory { page } if page.items.len() == 20)
+        matches!(request(&mut other, Request::Inbox { after: None })?, Outcome::Inbox { page } if page.items.is_empty())
     );
-    assert_eq!(super::download(&mut resumed, attachment.id), content);
+    denied(
+        &mut other,
+        Request::LatestHistory { chat, older: None },
+        ErrorCode::Missing,
+    )?;
+    denied(
+        &mut other,
+        Request::RevokeDevice { id: device.id },
+        ErrorCode::Missing,
+    )?;
+    assert_eq!(
+        super::download(&mut resumed, attachment.id.clone()),
+        content
+    );
+    other.send(&Request::Download { id: attachment.id })?;
+    assert!(matches!(
+        other.receive()?,
+        Record::Control(Reply::Error {
+            code: ErrorCode::Missing,
+            ..
+        })
+    ));
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut ws = web(restarted_browser, Some(ORIGIN), HOST).await.expect("fixture browser");
+        let mut channel = web_verify(&mut ws, pin).await;
+        let random = SystemRandom::new();
+        let key_file = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).expect("fixture browser key");
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, key_file.as_ref(), &random).expect("fixture browser key pair");
+        let register = Request::RegisterBrowserPassword {
+            pin,
+            username: OTHER.into(),
+            password: REPLACEMENT.into(),
+            name: "M3 second owner Browser".into(),
+            public_key: key.public_key().as_ref().to_vec(),
+            signature: sign(&key, &channel, true, ""),
+        };
+        assert!(matches!(web_request(&mut ws, &mut channel, &register).await, Ok(Outcome::Device { .. })));
+        assert!(matches!(web_request(&mut ws, &mut channel, &Request::Inbox { after: None }).await, Ok(Outcome::Inbox { page }) if page.items.is_empty()));
+    });
     Ok(())
 }

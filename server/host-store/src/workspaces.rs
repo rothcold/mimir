@@ -57,7 +57,7 @@ impl Store {
             .query_one("SELECT to_regnamespace('rothcold_host') IS NOT NULL", &[])?
             .get::<_, bool>(0)
         {
-            if !schema_owned(&mut tx, "rothcold_host")?
+            if !owns_private_schema(&mut tx, "rothcold_host")?
                 || tx
                     .query_one(
                         "SELECT COALESCE(max(version),0) FROM rothcold_host.schema_version",
@@ -80,6 +80,7 @@ impl Store {
                 migrate_legacy(&mut tx)?;
             }
         }
+        install_legacy_guard(&mut tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -137,17 +138,17 @@ pub(crate) fn control_path(tx: &mut Transaction<'_>) -> Result<()> {
 fn workspace_path(tx: &mut Transaction<'_>, account: AccountId) -> Result<()> {
     // UUID-derived identifier only. Never include public or the connection's ambient search_path.
     let schema = account.schema();
-    if !schema_owned(tx, &schema)? {
+    if !owns_private_schema(tx, &schema)? {
         return Err(Error::Unauthorized);
     }
     tx.batch_execute(&format!("SET LOCAL search_path TO {schema}, pg_temp"))?;
     Ok(())
 }
 
-fn schema_owned(tx: &mut Transaction<'_>, schema: &str) -> Result<bool> {
+fn owns_private_schema(tx: &mut Transaction<'_>, schema: &str) -> Result<bool> {
     Ok(tx
         .query_opt(
-            "SELECT 1 FROM pg_namespace WHERE nspname=$1 AND nspowner=current_user::regrole",
+            "SELECT 1 FROM pg_namespace n WHERE nspname=$1 AND nspowner=current_user::regrole AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(nspacl,acldefault('n',nspowner))) a WHERE a.grantee<>n.nspowner)",
             &[&schema],
         )?
         .is_some())
@@ -167,7 +168,10 @@ pub(crate) fn lock_workspace(tx: &mut Transaction<'_>, account: AccountId) -> Re
     // This lock orders workspace revisions and defines the revocation/commit boundary.
     if tx
         .query_opt(
-            "SELECT id FROM host_workspace WHERE id AND account_id=$1 FOR UPDATE",
+            &format!(
+                "SELECT id FROM {}.host_workspace WHERE id AND account_id=$1 FOR UPDATE",
+                account.schema()
+            ),
             &[&account.0],
         )?
         .is_none()
@@ -235,6 +239,31 @@ fn bind_workspace(tx: &mut Transaction<'_>, account: AccountId) -> Result<()> {
     Ok(())
 }
 
+/// Older binaries check public.host_schema before installing any legacy business tables.
+fn install_legacy_guard(tx: &mut Transaction<'_>) -> Result<()> {
+    if tx.query_one("SELECT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND (c.relname::text=ANY($1) OR c.relname='host_revision'))", &[&LEGACY_TABLES])?.get::<_, bool>(0) {
+        return Err(Error::Conflict("Unexpected legacy hosted tables beside the account directory"));
+    }
+    if !tx
+        .query_one("SELECT to_regclass('public.host_schema') IS NOT NULL", &[])?
+        .get::<_, bool>(0)
+    {
+        tx.batch_execute("CREATE TABLE public.host_schema (version integer PRIMARY KEY)")?;
+    }
+    tx.execute(
+        "INSERT INTO public.host_schema VALUES (7) ON CONFLICT DO NOTHING",
+        &[],
+    )?;
+    if tx
+        .query_one("SELECT max(version) FROM public.host_schema", &[])?
+        .get::<_, i32>(0)
+        != 7
+    {
+        return Err(Error::Conflict("Unsupported legacy hosted database schema"));
+    }
+    Ok(())
+}
+
 fn migrate_legacy(tx: &mut Transaction<'_>) -> Result<()> {
     let current: i32 = tx
         .query_one(
@@ -265,7 +294,9 @@ fn migrate_legacy(tx: &mut Transaction<'_>) -> Result<()> {
     for table in LEGACY_TABLES {
         tx.batch_execute(&format!("ALTER TABLE public.{table} SET SCHEMA {schema}"))?;
     }
-    tx.batch_execute(&format!("ALTER SEQUENCE public.host_revision SET SCHEMA {schema}; ALTER TABLE public.host_schema SET SCHEMA {schema}"))?;
+    tx.batch_execute(&format!(
+        "ALTER SEQUENCE public.host_revision SET SCHEMA {schema}"
+    ))?;
     workspace_path(tx, id)?;
     bind_workspace(tx, id)?;
     tx.execute("INSERT INTO rothcold_host.device_routes (id,account,pin,native_verifier) SELECT id,$1,pin,CASE WHEN connector='native' THEN verifier END FROM host_devices", &[&id.0])?;
