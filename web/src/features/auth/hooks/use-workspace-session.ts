@@ -52,20 +52,38 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 		drafts.current = new Map();
 		setAttachmentDrafts({});
 	}, []);
-	const enterWorkspace = useCallback(
-		(client: WorkspaceClient, fresh = false) => {
+	const acceptWorkspaceDevice = useCallback(
+		(client: WorkspaceClient) => {
 			const id = client.deviceId;
 			if (!id || clientRef.current !== client || client.signal.aborted) return;
-			if (fresh) allowRestore.current = true;
 			const previous = workspaceDevice.current;
-			if (previous && (previous.scope !== client.key || previous.id !== id)) {
-				clearDrafts();
-				clearWorkspaceRoute();
-			} else if (fresh && client.selection.official) clearWorkspaceRoute();
+			const changedDevice =
+				!!previous && (previous.scope !== client.key || previous.id !== id);
+			if (changedDevice) clearDrafts();
 			workspaceDevice.current = { scope: client.key, id };
-			setGate({ page: "workspace", client });
+			return { changedDevice };
 		},
 		[clearDrafts],
+	);
+	const restoreWorkspace = useCallback(
+		(client: WorkspaceClient) => {
+			const accepted = acceptWorkspaceDevice(client);
+			if (!accepted) return;
+			if (accepted.changedDevice) clearWorkspaceRoute();
+			setGate({ page: "workspace", client });
+		},
+		[acceptWorkspaceDevice],
+	);
+	const finishEnrollment = useCallback(
+		(client: WorkspaceClient) => {
+			const accepted = acceptWorkspaceDevice(client);
+			if (!accepted) return;
+			allowRestore.current = true;
+			if (accepted.changedDevice || client.selection.official)
+				clearWorkspaceRoute();
+			setGate({ page: "workspace", client });
+		},
+		[acceptWorkspaceDevice],
 	);
 	const expire = useCallback(
 		(detail: string) => {
@@ -152,7 +170,7 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 			if (clientRef.current !== client || client.signal.aborted) return;
 			if (warning) report(warning.message);
 			beforeDisplay?.();
-			if (client.authorized) enterWorkspace(client);
+			if (client.authorized) restoreWorkspace(client);
 			else {
 				if (workspaceDevice.current || (warning && client.selection.official)) {
 					workspaceDevice.current = undefined;
@@ -168,7 +186,7 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 				});
 			}
 		},
-		[clearDrafts, enterWorkspace, watchConnection],
+		[clearDrafts, restoreWorkspace, watchConnection],
 	);
 	useEffect(() => {
 		let active = true;
@@ -321,7 +339,7 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 		credentials.delete("token");
 		form.reset();
 		await enrollment;
-		enterWorkspace(client, true);
+		finishEnrollment(client);
 	}
 	const selectedClient = "client" in gate ? gate.client : undefined;
 	const allowServerChange =
@@ -373,7 +391,7 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 		setAttachmentDrafts,
 		notice,
 		report,
-		enterWorkspace,
+		finishEnrollment,
 		consumeCallback,
 		busy,
 		submit,

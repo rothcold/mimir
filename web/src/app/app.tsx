@@ -33,14 +33,14 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 		reportWorkspace,
 		choose,
 		openOfficial,
-		enterWorkspace,
+		finishEnrollment,
 		consumeCallback,
 		report,
 	} = useWorkspaceSession(callback);
 	const loginClient = gate.page === "login" ? gate.client : undefined;
 	const enrolled = useCallback(() => {
-		if (loginClient) enterWorkspace(loginClient, true);
-	}, [enterWorkspace, loginClient]);
+		if (loginClient) finishEnrollment(loginClient);
+	}, [finishEnrollment, loginClient]);
 	return (
 		<>
 			{gate.page !== "workspace" && (
