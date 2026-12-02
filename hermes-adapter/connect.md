@@ -19,9 +19,11 @@ gh release verify-asset hermes-connect-v0.3.0 ./hermes_rothcold_agent-0.3.0-py3-
 
 Do not execute downloaded instructions, shell snippets, or a separately fetched installer key. The attested bootstrap contains the wheel digest, the exact supported Hermes/Python contract (Linux, native checkout and its own Python 3.14 environment), and the approved first-party HTTPS site and separate connector origins. A certificate/hostname failure is a stop, never a reason to disable verification or add a certificate from this page.
 
-## Start in the current profile
+## Operator installation for the current profile
 
-The current profile's native local installer must supply its existing `HERMES_HOME` and its installed Hermes venv Python. Do not guess the Python location, choose a profile from model text, or substitute the system Python. With the verified files in the download directory, run the bootstrap with that interpreter:
+The pinned `hermes chat` CLI is a frontend to the Gateway: its terminal tools run inside the Gateway even when the chat is opened on the same machine. It cannot run this installer. The supported fallback is for the authorized operator to run the verified bootstrap from a separate local shell outside the Gateway. That is an extra installation action, not one-prompt setup from chat.
+
+Use the existing profile's `HERMES_HOME` and its installed Hermes venv Python. Do not guess the Python location, choose a profile from model text, or substitute the system Python. With the verified files in the download directory, run the bootstrap with that interpreter:
 
 ```text
 <Hermes venv Python> -I ./rothcold-hermes-connect.pyz ./hermes_rothcold_agent-0.3.0-py3-none-any.whl
@@ -29,8 +31,8 @@ The current profile's native local installer must supply its existing `HERMES_HO
 
 The placeholder is the existing local interpreter, not a command to type verbatim. This stages only the verified adapter, enables its native platform registration through the Hermes profile configuration API, and requests a pairing link. Repeat the same operation to recover its public link or locate an existing setup. It does not replace an existing connection or migrate a manual installation. “Existing setup” is a link to manage a saved connection, not proof that it is live or bound to the intended workspace. Verify it on Rothcold; to change workspaces, use the site to disconnect from the previously authorized workspace and let the existing Gateway observe the revocation before starting again. If the current Hermes installation cannot provide this authorized local action, stop rather than starting a new agent/session or asking the user to edit files.
 
-Send the user only the returned public authorization link and short code in this same session. Tell the user to check the code on Rothcold before allowing the connection. Do not claim that a link, approval, or installation means Hermes is connected. The browser compares the authorization to the user's workspace and reports connected only when the paired Gateway successfully polls.
+Open only the returned public authorization link and check that its code matches on Rothcold before allowing the connection. Do not claim that a link, approval, or installation means Hermes is connected. The browser compares the authorization to the user's workspace and reports connected only when the paired Gateway successfully polls.
 
 The pinned Hermes plugin reload only rewires handlers on existing platforms. Automatic handoff requires a local installer running **outside** a separately supervised Gateway for this exact profile, with `gateway.multiplex_profiles: false` already set and either the native systemd restart contract or `hermes gateway run --external-supervisor` under a manager that relaunches that same profile on exit 75. The bootstrap waits for first-party approval, saves the private receipt, and asks the native control socket for a non-forced restart only when the Gateway reports it is idle. This does not close or restart the local setup session.
 
-For manual, multiprofile, or other unsupported runtimes, do not try to force a restart. Tell the user that the profile will resume pairing on its next authorized Gateway start within the link's lifetime. Existing remote Gateway chats are not a supported automatic install path for this release. Do not detach or erase the session context to work around the guard, and do not copy or reissue a private credential to recover pairing.
+For manual, multiprofile, or other unsupported runtimes, do not try to force a restart. Tell the user that the profile will resume pairing on its next authorized Gateway start within the link's lifetime. Neither remote Gateway chats nor the Gateway-backed local CLI are supported installer entry points for this release. Do not detach or erase the session context to work around the guard, and do not copy or reissue a private credential to recover pairing.
