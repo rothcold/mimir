@@ -10,6 +10,7 @@ mod files;
 mod history;
 mod inbox;
 mod integration;
+pub mod onboarding;
 mod profile;
 pub use auth::{BrowserProof, DeviceScope, NativeLogin};
 pub use delivery::{Claim, Enqueue, Receipt, TitleJob};
