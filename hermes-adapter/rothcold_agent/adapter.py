@@ -475,7 +475,7 @@ class RothcoldAgent(BasePlatformAdapter):
                     # A claim's connection can go stale even when its grant is still valid. Only
                     # an authentication failure from normal connect invalidates the saved grant.
                     if (new_connection and pairing is not None and self._hosted is not None
-                            and isinstance(error, ClientResponseError) and error.status in (401, 403)):
+                            and isinstance(error, ClientResponseError) and error.status == 401):
                         try:
                             rejected = paired_config or pairing.active_config()
                             if rejected is not None:
