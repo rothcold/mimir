@@ -72,6 +72,12 @@ impl VerifiedClient {
             | Request::RegisterBrowser { pin, .. }
             | Request::RegisterBrowserPassword { pin, .. }
             | Request::ResumeBrowser { pin, .. }
+            | Request::SignupBegin { pin, .. }
+            | Request::SignupResend { pin, .. }
+            | Request::SignupVerify { pin, .. }
+            | Request::GithubBegin { pin, .. }
+            | Request::GithubExchange { pin, .. }
+            | Request::GithubEnroll { pin, .. }
                 if *pin != self.pin =>
             {
                 return Err(InvalidRecord);
@@ -198,6 +204,49 @@ pub enum Request {
     ChangePassword {
         current_password: PasswordChangeSecret,
         new_password: PasswordChangeSecret,
+    },
+    SignupBegin {
+        pin: Key,
+        username: String,
+        password: PasswordChangeSecret,
+        email: String,
+    },
+    SignupResend {
+        pin: Key,
+        challenge: String,
+    },
+    SignupVerify {
+        pin: Key,
+        challenge: String,
+        code: String,
+    },
+    AccountEmail,
+    EmailBindBegin {
+        email: String,
+    },
+    EmailBindResend {
+        challenge: String,
+    },
+    EmailBindVerify {
+        challenge: String,
+        code: String,
+    },
+    GithubBegin {
+        pin: Key,
+        client_nonce: Key,
+    },
+    GithubExchange {
+        pin: Key,
+        client_nonce: Key,
+        state: String,
+        code: String,
+    },
+    GithubEnroll {
+        pin: Key,
+        client_nonce: Key,
+        proof: String,
+        username: Option<String>,
+        device: OnboardingDevice,
     },
     Logout,
     Devices {
@@ -365,6 +414,19 @@ pub enum ApprovalChoice {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OnboardingDevice {
+    Native {
+        name: String,
+    },
+    Browser {
+        name: String,
+        public_key: Vec<u8>,
+        signature: Vec<u8>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
     ResultStart { size: u64 },
@@ -399,6 +461,7 @@ pub enum Capability {
     HermesIntegrationV1,
     HistoryWindowV1,
     ChangePasswordV1,
+    HostedRegistrationV1,
     #[serde(other)]
     Unknown,
 }
@@ -429,6 +492,32 @@ pub enum Outcome {
         current: bool,
     },
     PasswordChanged,
+    SignupChallenge {
+        challenge: String,
+        expires_at: i64,
+        resend_at: i64,
+        delivery_accepted: bool,
+    },
+    SignupVerified,
+    AccountEmail {
+        email: Option<String>,
+        has_password: bool,
+    },
+    EmailBindChallenge {
+        challenge: String,
+        expires_at: i64,
+        resend_at: i64,
+        delivery_accepted: bool,
+    },
+    GithubAuthorize {
+        url: String,
+        expires_at: i64,
+    },
+    GithubVerified {
+        proof: String,
+        needs_username: bool,
+        expires_at: i64,
+    },
     IntegrationStatus {
         bound: bool,
         last_seen: Option<i64>,
