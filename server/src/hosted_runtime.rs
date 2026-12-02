@@ -20,6 +20,7 @@ const DATA_DIR: &str = "ROTHCOLD_HOST_DATA_DIR";
 const DATABASE_URL: &str = "ROTHCOLD_HOST_DATABASE_URL";
 const INTEGRATION_BIND: &str = "ROTHCOLD_HOST_INTEGRATION_BIND";
 const INTEGRATION_HOST: &str = "ROTHCOLD_HOST_INTEGRATION_HOST";
+const PAIRING: &str = "ROTHCOLD_HOST_AGENT_PAIRING";
 const MAX_PASSWORD: usize = 512;
 
 pub(super) async fn run() -> io::Result<()> {
@@ -95,10 +96,52 @@ fn integration_authority(value: &str) -> io::Result<axum::http::uri::Authority> 
         .ok_or_else(|| io::Error::other("Hosted integration requires an exact Host authority"))
 }
 
+fn pairing_origin(
+    mode: Option<&str>,
+    browser_origin: Option<&str>,
+    integration_host: &axum::http::uri::Authority,
+) -> io::Result<Option<String>> {
+    match mode {
+        None | Some("0") => Ok(None),
+        Some("1") => {
+            let origin = browser_origin.ok_or_else(|| {
+                io::Error::other("Agent pairing requires a configured HTTPS browser Origin")
+            })?;
+            let authority = origin
+                .strip_prefix("https://")
+                .and_then(|value| integration_authority(value).ok())
+                .ok_or_else(|| {
+                    io::Error::other("Agent pairing requires a configured HTTPS browser Origin")
+                })?;
+            if authority
+                .host()
+                .eq_ignore_ascii_case(integration_host.host())
+                && authority.port_u16().unwrap_or(443) == integration_host.port_u16().unwrap_or(443)
+            {
+                return Err(io::Error::other(
+                    "Agent pairing requires a separate integration origin",
+                ));
+            }
+            Ok(Some(origin.to_owned()))
+        }
+        _ => Err(io::Error::other(format!("Invalid {PAIRING}"))),
+    }
+}
+
 async fn serve() -> io::Result<()> {
     let config = Config::load_hosted()?;
     let integration_bind = integration_bind(&required(INTEGRATION_BIND)?)?;
     let integration_host = integration_authority(&required(INTEGRATION_HOST)?)?;
+    let pairing_mode = match env::var(PAIRING) {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(_) => return Err(io::Error::other(format!("Invalid {PAIRING}"))),
+    };
+    let pairing = pairing_origin(
+        pairing_mode.as_deref(),
+        config.browser.as_ref().map(|browser| browser.origin()),
+        &integration_host,
+    )?;
     let dsn = required(DATABASE_URL)?;
     let onboarding =
         HostedOnboarding::preflight(config.browser.as_ref().map(|browser| browser.origin()))?;
@@ -112,7 +155,9 @@ async fn serve() -> io::Result<()> {
     } else {
         None
     };
-    let state = HostedState::open(dsn, dir).await.map_err(service_error)?;
+    let state = HostedState::open_with_pairing(dsn, dir, pairing)
+        .await
+        .map_err(service_error)?;
     state
         .run(|host| host.recover_attachment_paths(noise::recover_hosted_paths))
         .await
@@ -133,7 +178,13 @@ async fn serve() -> io::Result<()> {
             listener.local_addr()?
         );
     }
-    let integration = async { axum::serve(integration, router).await };
+    let integration = async {
+        axum::serve(
+            integration,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    };
     let browser = async {
         if let Some((listener, config)) = ws {
             service.clone().browser(listener, config).await

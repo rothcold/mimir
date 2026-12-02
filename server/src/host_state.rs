@@ -24,6 +24,7 @@ type Operation = Box<dyn FnOnce(&mut HostedStore) + Send>;
 #[derive(Clone)]
 pub struct HostedState {
     queue: mpsc::Sender<Operation>,
+    pairing_origin: Option<Arc<str>>,
 }
 
 pub struct HostedStore {
@@ -36,6 +37,15 @@ pub struct HostedStore {
 
 impl HostedState {
     pub async fn open(dsn: String, data_dir: PathBuf) -> Result<Self, HostedError> {
+        Self::open_with_pairing(dsn, data_dir, None).await
+    }
+
+    pub async fn open_with_pairing(
+        dsn: String,
+        data_dir: PathBuf,
+        pairing_origin: Option<String>,
+    ) -> Result<Self, HostedError> {
+        let pairing_enabled = pairing_origin.is_some();
         let (queue, mut jobs) = mpsc::channel::<Operation>(WORKSPACE_QUEUE);
         let (ready, initialized) = oneshot::channel();
         std::thread::Builder::new()
@@ -45,6 +55,9 @@ impl HostedState {
                     prepare_directory(&data_dir)?;
                     let mut store = open_database(&dsn)?;
                     store.install_onboarding_schema()?;
+                    if pairing_enabled {
+                        store.install_pairing_schema()?;
+                    }
                     let legacy_file_account = store.legacy_file_account()?;
                     store.recover_after_restart()?;
                     Ok(HostedStore {
@@ -71,7 +84,14 @@ impl HostedState {
             })
             .map_err(|_| HostedError::Storage)?;
         initialized.await.map_err(|_| HostedError::Storage)??;
-        Ok(Self { queue })
+        Ok(Self {
+            queue,
+            pairing_origin: pairing_origin.map(Arc::from),
+        })
+    }
+
+    pub fn pairing_origin(&self) -> Option<&str> {
+        self.pairing_origin.as_deref()
     }
 
     pub async fn run<T: Send + 'static>(
@@ -178,6 +198,16 @@ impl HostedStore {
 
     pub fn revoke_integration(&mut self, scope: &DeviceScope) -> Result<(), HostedError> {
         self.store.revoke_integration(scope)?;
+        self.reset_consumer(scope.account());
+        Ok(())
+    }
+
+    pub fn agent_disconnect(
+        &mut self,
+        scope: &DeviceScope,
+        generation: &str,
+    ) -> Result<(), HostedError> {
+        self.store.agent_disconnect(scope, generation)?;
         self.reset_consumer(scope.account());
         Ok(())
     }

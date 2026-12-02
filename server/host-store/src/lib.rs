@@ -11,6 +11,7 @@ mod history;
 mod inbox;
 mod integration;
 pub mod onboarding;
+pub mod pairing;
 mod profile;
 mod workspaces;
 pub use auth::{BrowserProof, DeviceScope, NativeLogin};
@@ -53,13 +54,17 @@ impl From<postgres::Error> for Error {
 
 pub struct Store {
     client: Client,
+    pairing: bool,
 }
 
 impl Store {
     /// The caller supplies a connection to the dedicated workspace database (including TLS policy).
     /// This does not implicitly migrate or interrupt delivery.
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            pairing: false,
+        }
     }
 }
 
