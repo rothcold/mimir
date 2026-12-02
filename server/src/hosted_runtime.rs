@@ -1,4 +1,7 @@
-use crate::noise::{self, Config, Service, identity};
+use crate::{
+    hosted_onboarding::HostedOnboarding,
+    noise::{self, Config, Service, identity},
+};
 use rothcold_agent::{
     host_state::{HostedError, HostedState, open_database},
     hosted_bridge,
@@ -112,8 +115,9 @@ async fn serve() -> io::Result<()> {
         .run(|host| host.recover_attachment_paths(noise::recover_hosted_paths))
         .await
         .map_err(service_error)?;
+    let onboarding = HostedOnboarding::enable(ws.as_ref().map(|(_, config)| config.origin()))?;
     let router = hosted_bridge::router(state.clone(), integration_host);
-    let service = Service::new_hosted(state, identity);
+    let service = Service::new_hosted(state, identity, onboarding);
     println!(
         "Rothcold Agent hosted native Noise listening on {}",
         native.local_addr()?

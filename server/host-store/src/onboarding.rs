@@ -1,10 +1,10 @@
 //! Durable, single-use Hosted onboarding state. Never installs schema in the singleton migration path.
 
-use crate::{Error, Result, Store, auth, random};
+use crate::{BrowserProof, DeviceScope, Error, NativeLogin, Result, Store, auth, random};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use postgres::{Row, Transaction};
 use ring::{digest, hmac};
-use rothcold_noise_protocol::Key;
+use rothcold_noise_protocol::{Key, v1::Device};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -68,6 +68,26 @@ pub struct GithubExchangeContext {
     pub code_verifier: Zeroizing<String>,
 }
 
+pub enum GithubEnrollment<'a> {
+    Native {
+        name: &'a str,
+    },
+    Browser {
+        proof: BrowserProof<'a>,
+        name: &'a str,
+    },
+}
+
+pub enum GithubDevice {
+    Native(NativeLogin),
+    Browser(Device, DeviceScope),
+}
+
+pub struct AccountEmail {
+    pub email: Option<String>,
+    pub has_password: bool,
+}
+
 pub struct Onboarding<'a> {
     store: &'a mut Store,
     key: &'a OnboardingKey,
@@ -119,6 +139,24 @@ impl Store {
         Ok(())
     }
 
+    pub fn account_email(&mut self, scope: &DeviceScope) -> Result<AccountEmail> {
+        let mut tx = self.client.transaction()?;
+        control_path(&mut tx)?;
+        let account = auth::account_for_live_device_tx(&mut tx, scope)?;
+        let has_password = auth::account_has_password_tx(&mut tx, scope)?;
+        let email = tx
+            .query_opt(
+                "SELECT email FROM rothcold_onboarding.account_identities WHERE account=$1",
+                &[&account],
+            )?
+            .and_then(|row| row.get(0));
+        tx.commit()?;
+        Ok(AccountEmail {
+            email,
+            has_password,
+        })
+    }
+
     pub fn onboarding<'a>(&'a mut self, key: &'a OnboardingKey, pin: &'a Key) -> Onboarding<'a> {
         Onboarding {
             store: self,
@@ -142,12 +180,10 @@ impl Onboarding<'_> {
         self.mail_begin(email, Some((username, password)), |_| Ok(None))
     }
 
-    pub fn bind_begin(
-        &mut self,
-        email: &str,
-        account: impl FnOnce(&mut Transaction<'_>) -> Result<Uuid>,
-    ) -> Result<MailChallenge> {
-        self.mail_begin(email, None, |tx| account(tx).map(Some))
+    pub fn bind_begin(&mut self, scope: &DeviceScope, email: &str) -> Result<MailChallenge> {
+        self.mail_begin(email, None, |tx| {
+            auth::account_for_live_device_tx(tx, scope).map(Some)
+        })
     }
 
     fn mail_begin(
@@ -204,12 +240,10 @@ impl Onboarding<'_> {
         self.mail_resend(challenge, |_| Ok(None))
     }
 
-    pub fn bind_resend(
-        &mut self,
-        challenge: &str,
-        account: impl FnOnce(&mut Transaction<'_>) -> Result<Uuid>,
-    ) -> Result<MailChallenge> {
-        self.mail_resend(challenge, |tx| account(tx).map(Some))
+    pub fn bind_resend(&mut self, scope: &DeviceScope, challenge: &str) -> Result<MailChallenge> {
+        self.mail_resend(challenge, |tx| {
+            auth::account_for_live_device_tx(tx, scope).map(Some)
+        })
     }
 
     fn mail_resend(
@@ -251,13 +285,7 @@ impl Onboarding<'_> {
         })
     }
 
-    /// `provision` creates the account and its empty workspace inside this PostgreSQL transaction.
-    pub fn signup_verify(
-        &mut self,
-        challenge: &str,
-        code: &str,
-        provision: impl FnOnce(&mut Transaction<'_>, &str, &[u8], &[u8]) -> Result<Uuid>,
-    ) -> Result<()> {
+    pub fn signup_verify(&mut self, challenge: &str, code: &str) -> Result<()> {
         self.mail_verify(
             challenge,
             code,
@@ -269,7 +297,7 @@ impl Onboarding<'_> {
                 let username: &str = row.get("username");
                 let salt: &[u8] = row.get("salt");
                 let verifier: &[u8] = row.get("verifier");
-                let account = provision(tx, username, salt, verifier)?;
+                let account = auth::provision_onboarding_tx(tx, username, Some((salt, verifier)))?;
                 write_email(tx, account, email)
             },
         )
@@ -277,21 +305,25 @@ impl Onboarding<'_> {
 
     pub fn bind_verify(
         &mut self,
+        scope: &DeviceScope,
         challenge: &str,
         code: &str,
-        account: impl FnOnce(&mut Transaction<'_>) -> Result<Uuid>,
-    ) -> Result<String> {
+    ) -> Result<AccountEmail> {
         self.mail_verify(
             challenge,
             code,
-            |tx| account(tx).map(Some),
+            |tx| auth::account_for_live_device_tx(tx, scope).map(Some),
             |tx, _, email, account| {
                 let account = account.ok_or(Error::Storage)?;
                 if email_taken(tx, email, Some(account))? {
                     return Err(Error::Conflict("Email is already bound"));
                 }
+                let has_password = auth::account_has_password_tx(tx, scope)?;
                 write_email(tx, account, email)?;
-                Ok(email.to_owned())
+                Ok(AccountEmail {
+                    email: Some(email.to_owned()),
+                    has_password,
+                })
             },
         )
     }
@@ -345,23 +377,6 @@ impl Onboarding<'_> {
         }
         tx.commit()?;
         result
-    }
-
-    pub fn account_email(
-        &mut self,
-        account: impl FnOnce(&mut Transaction<'_>) -> Result<Uuid>,
-    ) -> Result<Option<String>> {
-        let mut tx = self.store.client.transaction()?;
-        control_path(&mut tx)?;
-        let account = account(&mut tx)?;
-        let email = tx
-            .query_opt(
-                "SELECT email FROM rothcold_onboarding.account_identities WHERE account=$1",
-                &[&account],
-            )?
-            .and_then(|row| row.get(0));
-        tx.commit()?;
-        Ok(email)
     }
 
     pub fn github_begin(&mut self, client_nonce: &Key) -> Result<OAuthIntent> {
@@ -472,15 +487,13 @@ impl Onboarding<'_> {
         })
     }
 
-    /// Both trusted callbacks use the same transaction as identity linking and proof consumption.
-    pub fn github_enroll<T>(
+    pub fn github_enroll(
         &mut self,
         client_nonce: &Key,
         proof: &str,
         username: Option<&str>,
-        provision: impl FnOnce(&mut Transaction<'_>, &str) -> Result<Uuid>,
-        enroll: impl FnOnce(&mut Transaction<'_>, Uuid) -> Result<T>,
-    ) -> Result<T> {
+        enrollment: GithubEnrollment<'_>,
+    ) -> Result<GithubDevice> {
         let token = token(proof)?;
         let id = self.key.mac(b"github-proof", &[self.pin, &token]);
         let nonce = self.key.mac(b"github-nonce", &[self.pin, client_nonce]);
@@ -500,7 +513,7 @@ impl Onboarding<'_> {
             let account = match (linked_account(&mut nested, github_id)?, username) {
                 (Some(account), None) => account,
                 (None, Some(username)) if auth::valid_username(username) => {
-                    let account = provision(&mut nested, username)?;
+                    let account = auth::provision_onboarding_tx(&mut nested, username, None)?;
                     nested.execute("INSERT INTO rothcold_onboarding.account_identities (account,github_id) VALUES ($1,$2)", &[&account, &github_id])?;
                     account
                 }
@@ -511,7 +524,17 @@ impl Onboarding<'_> {
                 }
                 _ => return Err(Error::Invalid("A valid username is required")),
             };
-            enroll(&mut nested, account)
+            match enrollment {
+                GithubEnrollment::Native { name } => {
+                    auth::enroll_onboarding_native_tx(&mut nested, account, self.pin, name)
+                        .map(GithubDevice::Native)
+                }
+                GithubEnrollment::Browser { proof, name } if proof.pin == self.pin => {
+                    auth::enroll_onboarding_browser_tx(&mut nested, account, proof, name)
+                        .map(|(device, scope)| GithubDevice::Browser(device, scope))
+                }
+                GithubEnrollment::Browser { .. } => Err(Error::Unauthorized),
+            }
         })();
         match &result {
             Ok(_) => {

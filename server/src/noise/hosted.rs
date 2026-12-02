@@ -1,5 +1,8 @@
 use super::{Failure, Link, LinkResult, hosted_transfer::Transfers};
-use crate::{Error, S, UNAUTHORIZED};
+use crate::{
+    Error, S, UNAUTHORIZED,
+    hosted_onboarding::{GuestOutcome, HostedOnboarding},
+};
 use rothcold_agent::host_state::{HostedError, HostedState, HostedStore};
 use rothcold_host_store::{
     BrowserProof, DeviceScope, DirectoryCommand, DirectoryResult, Enqueue, HistoryChanges,
@@ -38,6 +41,7 @@ impl From<HostedError> for Error {
 pub(super) async fn serve(
     host: &HostedState,
     transfers: &Transfers,
+    onboarding: Option<&HostedOnboarding>,
     link: &mut Link,
     pin: Key,
     binding: Key,
@@ -49,16 +53,45 @@ pub(super) async fn serve(
             return Err(Failure::Close);
         };
         let outcome = match request {
-            Request::Status => Ok(Outcome::Status {
-                service: "rothcold-agent".into(),
-                version: v1::VERSION,
-                capabilities: vec![
+            Request::Status => {
+                let mut capabilities = vec![
                     Capability::HostedAccountV1,
                     Capability::HermesIntegrationV1,
                     Capability::HistoryWindowV1,
                     Capability::ChangePasswordV1,
-                ],
-            }),
+                    Capability::HostedAccountMetadataV1,
+                ];
+                if onboarding.is_some() {
+                    capabilities.push(Capability::HostedRegistrationV1);
+                }
+                Ok(Outcome::Status {
+                    service: "rothcold-agent".into(),
+                    version: v1::VERSION,
+                    capabilities,
+                })
+            }
+            request if HostedOnboarding::guest_request(&request) => {
+                match (onboarding, device.is_none()) {
+                    (Some(onboarding), true) => onboarding
+                        .guest(host, request, pin, binding, browser)
+                        .await
+                        .map(|result| match result {
+                            GuestOutcome::Unauthenticated(outcome) => outcome,
+                            GuestOutcome::Enrolled {
+                                outcome,
+                                device_id,
+                                scope,
+                            } => {
+                                device = Some(Arc::new(DeviceSession {
+                                    id: device_id,
+                                    scope: Arc::new(scope),
+                                }));
+                                outcome
+                            }
+                        }),
+                    _ => Err(HostedError::Unauthorized),
+                }
+            }
             Request::LoginNativePassword { .. }
             | Request::ResumeNative { .. }
             | Request::RegisterBrowserPassword { .. }
@@ -79,6 +112,17 @@ pub(super) async fn serve(
                 };
                 let is_logout = matches!(request, Request::Logout);
                 let outcome = match request {
+                    Request::AccountEmail => {
+                        HostedOnboarding::read_account(host, session.scope.clone()).await
+                    }
+                    request if HostedOnboarding::binding_request(&request) => match onboarding {
+                        Some(onboarding) => {
+                            onboarding
+                                .account(host, request, pin, session.scope.clone())
+                                .await
+                        }
+                        None => Err(HostedError::Unauthorized),
+                    },
                     Request::SyncProfile { backend } => sync_profile(host, session, backend).await,
                     request @ Request::Upload { .. } => {
                         let result = transfers

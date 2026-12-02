@@ -1,8 +1,14 @@
 //! Official Hosted onboarding over verified Noise. Provider connections are outbound only.
 
-use crate::host_state::{HostedError, HostedState};
-use rothcold_host_store::onboarding::{MailChallenge, OnboardingKey};
-use rothcold_noise_protocol::{Key, v1::Outcome};
+use rothcold_agent::host_state::{HostedError, HostedState};
+use rothcold_host_store::{
+    BrowserProof, DeviceScope,
+    onboarding::{AccountEmail, GithubDevice, GithubEnrollment, MailChallenge, OnboardingKey},
+};
+use rothcold_noise_protocol::{
+    Key,
+    v1::{OnboardingDevice, Outcome, Request},
+};
 use std::{env, io, sync::Arc};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use zeroize::Zeroizing;
@@ -12,20 +18,26 @@ mod providers;
 const REGISTRATION: &str = "ROTHCOLD_HOST_REGISTRATION";
 const ONBOARDING_KEY: &str = "ROTHCOLD_HOST_ONBOARDING_KEY";
 
-pub struct HostedOnboarding {
+pub(crate) struct HostedOnboarding {
     key: Arc<OnboardingKey>,
     providers: providers::Providers,
     mail_slots: Semaphore,
     exchange_slots: Semaphore,
 }
 
+pub(crate) enum GuestOutcome {
+    Unauthenticated(Outcome),
+    Enrolled {
+        outcome: Outcome,
+        device_id: String,
+        scope: DeviceScope,
+    },
+}
+
 impl HostedOnboarding {
     /// Only construct after the Hosted isolation migration has completed. An explicitly invalid
     /// operator configuration fails startup rather than falling back to another mode.
-    pub async fn enable(
-        host: &HostedState,
-        browser_origin: Option<&str>,
-    ) -> io::Result<Option<Self>> {
+    pub(crate) fn enable(browser_origin: Option<&str>) -> io::Result<Option<Self>> {
         match env::var(REGISTRATION) {
             Err(env::VarError::NotPresent) => return Ok(None),
             Ok(value) if value == "0" => return Ok(None),
@@ -42,9 +54,6 @@ impl HostedOnboarding {
         let key = OnboardingKey::parse(&value)
             .ok_or_else(|| io::Error::other(format!("Missing or invalid {ONBOARDING_KEY}")))?;
         let providers = providers::Providers::load(origin)?;
-        host.run(|host| host.store().install_onboarding_schema())
-            .await
-            .map_err(io::Error::other)?;
         Ok(Some(Self {
             key: Arc::new(key),
             providers,
@@ -53,7 +62,201 @@ impl HostedOnboarding {
         }))
     }
 
-    pub async fn signup_begin(
+    pub(crate) fn guest_request(request: &Request) -> bool {
+        matches!(
+            request,
+            Request::SignupBegin { .. }
+                | Request::SignupResend { .. }
+                | Request::SignupVerify { .. }
+                | Request::GithubBegin { .. }
+                | Request::GithubExchange { .. }
+                | Request::GithubEnroll { .. }
+        )
+    }
+
+    pub(crate) fn binding_request(request: &Request) -> bool {
+        matches!(
+            request,
+            Request::EmailBindBegin { .. }
+                | Request::EmailBindResend { .. }
+                | Request::EmailBindVerify { .. }
+        )
+    }
+
+    pub(crate) async fn read_account(
+        host: &HostedState,
+        scope: Arc<DeviceScope>,
+    ) -> Result<Outcome, HostedError> {
+        host.run(move |host| host.store().account_email(&scope))
+            .await
+            .map(account_email)
+    }
+
+    pub(crate) async fn guest(
+        &self,
+        host: &HostedState,
+        request: Request,
+        pin: Key,
+        binding: Key,
+        browser: bool,
+    ) -> Result<GuestOutcome, HostedError> {
+        let outcome = match request {
+            Request::SignupBegin {
+                pin: requested,
+                username,
+                password,
+                email,
+            } if requested == pin => {
+                self.signup_begin(host, pin, username, password, email)
+                    .await?
+            }
+            Request::SignupResend {
+                pin: requested,
+                challenge,
+            } if requested == pin => self.signup_resend(host, pin, challenge).await?,
+            Request::SignupVerify {
+                pin: requested,
+                challenge,
+                code,
+            } if requested == pin => {
+                let key = self.key.clone();
+                let code = Zeroizing::new(code);
+                host.run(move |host| {
+                    host.store()
+                        .onboarding(&key, &pin)
+                        .signup_verify(&challenge, &code)
+                })
+                .await?;
+                Outcome::SignupVerified
+            }
+            Request::GithubBegin {
+                pin: requested,
+                client_nonce,
+            } if requested == pin => self.github_begin(host, pin, client_nonce).await?,
+            Request::GithubExchange {
+                pin: requested,
+                client_nonce,
+                state,
+                code,
+            } if requested == pin => {
+                self.github_exchange(host, pin, client_nonce, state, code)
+                    .await?
+            }
+            Request::GithubEnroll {
+                pin: requested,
+                client_nonce,
+                proof,
+                username,
+                device,
+            } if requested == pin => {
+                let key = self.key.clone();
+                let nonce = Zeroizing::new(client_nonce);
+                let proof = Zeroizing::new(proof);
+                let result = host
+                    .run(move |host| {
+                        let enrollment = match &device {
+                            OnboardingDevice::Native { name } if !browser => {
+                                GithubEnrollment::Native { name }
+                            }
+                            OnboardingDevice::Browser {
+                                name,
+                                public_key,
+                                signature,
+                            } if browser => GithubEnrollment::Browser {
+                                proof: BrowserProof {
+                                    pin: &pin,
+                                    binding: &binding,
+                                    public_key,
+                                    signature,
+                                },
+                                name,
+                            },
+                            _ => return Err(HostedError::Unauthorized),
+                        };
+                        host.store().onboarding(&key, &pin).github_enroll(
+                            &nonce,
+                            &proof,
+                            username.as_deref(),
+                            enrollment,
+                        )
+                    })
+                    .await?;
+                let (outcome, device_id, scope) = match result {
+                    GithubDevice::Native(login) => {
+                        let id = login.device.id.clone();
+                        (
+                            Outcome::NativeLogin {
+                                pin,
+                                credential: login.credential,
+                                device: login.device,
+                            },
+                            id,
+                            login.scope,
+                        )
+                    }
+                    GithubDevice::Browser(device, scope) => {
+                        let id = device.id.clone();
+                        (Outcome::Device { device }, id, scope)
+                    }
+                };
+                return Ok(GuestOutcome::Enrolled {
+                    outcome,
+                    device_id,
+                    scope,
+                });
+            }
+            _ => return Err(HostedError::Unauthorized),
+        };
+        Ok(GuestOutcome::Unauthenticated(outcome))
+    }
+
+    pub(crate) async fn account(
+        &self,
+        host: &HostedState,
+        request: Request,
+        pin: Key,
+        scope: Arc<DeviceScope>,
+    ) -> Result<Outcome, HostedError> {
+        let key = self.key.clone();
+        match request {
+            Request::EmailBindBegin { email } => {
+                validate_email(&email)?;
+                let _slot = provider_slot(&self.mail_slots)?;
+                let mail = host
+                    .run(move |host| {
+                        host.store()
+                            .onboarding(&key, &pin)
+                            .bind_begin(&scope, &email)
+                    })
+                    .await?;
+                Ok(self.deliver(mail, true).await)
+            }
+            Request::EmailBindResend { challenge } => {
+                let _slot = provider_slot(&self.mail_slots)?;
+                let mail = host
+                    .run(move |host| {
+                        host.store()
+                            .onboarding(&key, &pin)
+                            .bind_resend(&scope, &challenge)
+                    })
+                    .await?;
+                Ok(self.deliver(mail, true).await)
+            }
+            Request::EmailBindVerify { challenge, code } => {
+                let code = Zeroizing::new(code);
+                host.run(move |host| {
+                    host.store()
+                        .onboarding(&key, &pin)
+                        .bind_verify(&scope, &challenge, &code)
+                })
+                .await
+                .map(account_email)
+            }
+            _ => Err(HostedError::Unauthorized),
+        }
+    }
+
+    async fn signup_begin(
         &self,
         host: &HostedState,
         pin: Key,
@@ -76,7 +279,7 @@ impl HostedOnboarding {
         Ok(self.deliver(challenge, false).await)
     }
 
-    pub async fn signup_resend(
+    async fn signup_resend(
         &self,
         host: &HostedState,
         pin: Key,
@@ -120,7 +323,7 @@ impl HostedOnboarding {
         }
     }
 
-    pub async fn github_begin(
+    async fn github_begin(
         &self,
         host: &HostedState,
         pin: Key,
@@ -140,7 +343,7 @@ impl HostedOnboarding {
         })
     }
 
-    pub async fn github_exchange(
+    async fn github_exchange(
         &self,
         host: &HostedState,
         pin: Key,
@@ -184,6 +387,13 @@ impl HostedOnboarding {
             needs_username: proof.needs_username,
             expires_at: proof.expires_at,
         })
+    }
+}
+
+fn account_email(value: AccountEmail) -> Outcome {
+    Outcome::AccountEmail {
+        email: value.email,
+        has_password: value.has_password,
     }
 }
 

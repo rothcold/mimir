@@ -672,6 +672,21 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     assert!(capabilities.contains(&Capability::HermesIntegrationV1));
     assert!(capabilities.contains(&Capability::HistoryWindowV1));
     assert!(capabilities.contains(&Capability::ChangePasswordV1));
+    assert!(capabilities.contains(&Capability::HostedAccountMetadataV1));
+    assert!(!capabilities.contains(&Capability::HostedRegistrationV1));
+    denied(
+        &mut anonymous,
+        Request::AccountEmail,
+        ErrorCode::Unauthorized,
+    )?;
+    denied(
+        &mut anonymous,
+        Request::GithubBegin {
+            pin,
+            client_nonce: [17; 32],
+        },
+        ErrorCode::Unauthorized,
+    )?;
     denied(
         &mut anonymous,
         change_password(PASSWORD, CHANGED),
@@ -697,6 +712,20 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     )?;
 
     let (mut first, credential, _) = login(addr, pin, PASSWORD)?;
+    assert!(matches!(
+        request(&mut first, Request::AccountEmail)?,
+        Outcome::AccountEmail {
+            email: None,
+            has_password: true
+        }
+    ));
+    denied(
+        &mut first,
+        Request::EmailBindBegin {
+            email: "disabled@example.test".into(),
+        },
+        ErrorCode::Unauthorized,
+    )?;
     let (mut second, second_credential, second_id) = login(addr, pin, PASSWORD)?;
     let events = tokio::runtime::Builder::new_current_thread()
         .enable_all()

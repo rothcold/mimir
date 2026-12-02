@@ -1,5 +1,6 @@
 mod approvals;
 mod attachments;
+mod hosted_onboarding;
 mod hosted_runtime;
 mod noise;
 #[cfg(all(test, feature = "noise-dev"))]

@@ -461,6 +461,7 @@ pub enum Capability {
     HermesIntegrationV1,
     HistoryWindowV1,
     ChangePasswordV1,
+    HostedAccountMetadataV1,
     HostedRegistrationV1,
     #[serde(other)]
     Unknown,

@@ -12,6 +12,8 @@ use tokio_rustls::TlsAcceptor;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+mod joined;
+
 fn tls_fixture() -> TestResult<(CertificateDer<'static>, TlsAcceptor)> {
     let mut root = CertificateParams::default();
     root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -274,7 +276,7 @@ async fn github_rejects_redirects_excess_scope_and_oversized_provider_responses(
 
 async fn smtp_exchange(
     mut stream: BufReader<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>,
-) -> TestResult {
+) -> TestResult<Option<(String, String)>> {
     assert!(line(&mut stream).await?.starts_with("EHLO "));
     stream
         .get_mut()
@@ -294,27 +296,39 @@ async fn smtp_exchange(
             .starts_with("MAIL FROM:<sender@example.test>")
     );
     stream.get_mut().write_all(b"250 ok\r\n").await?;
-    assert!(
-        line(&mut stream)
-            .await?
-            .starts_with("RCPT TO:<owner@example.test>")
-    );
+    let recipient = line(&mut stream).await?;
+    let recipient = recipient
+        .trim_end()
+        .strip_prefix("RCPT TO:<")
+        .and_then(|address| address.strip_suffix('>'))
+        .ok_or("missing fixture SMTP recipient")?;
+    if recipient == "bounce@example.test" {
+        stream.get_mut().write_all(b"550 rejected\r\n").await?;
+        return Ok(None);
+    }
     stream.get_mut().write_all(b"250 ok\r\n").await?;
     assert_eq!(line(&mut stream).await?, "DATA\r\n");
     stream.get_mut().write_all(b"354 send\r\n").await?;
-    let mut seen = false;
+    let mut code = None;
     loop {
         let part = line(&mut stream).await?;
         if part == ".\r\n" {
             break;
         }
-        seen |= part.contains("verification code is: 01234567");
+        if let Some(value) = part
+            .trim_end()
+            .strip_prefix("Your Rothcold Host verification code is: ")
+        {
+            code = Some(value.to_owned());
+        }
     }
-    assert!(seen);
+    let code = code
+        .filter(|value| value.len() == 8 && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or("SMTP verification text is missing")?;
     stream.get_mut().write_all(b"250 accepted\r\n").await?;
     assert_eq!(line(&mut stream).await?, "QUIT\r\n");
     stream.get_mut().write_all(b"221 done\r\n").await?;
-    Ok(())
+    Ok(Some((recipient.to_owned(), code)))
 }
 
 #[tokio::test]
@@ -359,7 +373,10 @@ async fn smtp_requires_verified_tls_before_auth_and_sends_real_message() -> Test
                     .write_all(b"220 fixture.local ready\r\n")
                     .await?;
             }
-            smtp_exchange(stream).await?;
+            let received = smtp_exchange(stream).await?;
+            assert!(received.is_some_and(
+                |(recipient, code)| recipient == "owner@example.test" && code == "01234567"
+            ));
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         });
         assert!(smtp.send("owner@example.test", "01234567").await.is_ok());

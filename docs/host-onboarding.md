@@ -1,6 +1,6 @@
 # Hosted registration v1 — Noise and provider contract
 
-This is the M3 wire and operator contract, not public registration, release, deployment or iPhone acceptance. The existing Hosted password login and self-hosted Noise services keep their existing capabilities. Clients must first verify the configured Hosted responder pin and negotiate `hosted_registration_v1` on that connection. If absent, do not probe the operations or fall back to HTTP, a different service, or an unpinned connector.
+This is the M3 wire and operator contract, not public registration, release, deployment or iPhone acceptance. The existing Hosted password login and self-hosted Noise services keep their existing capabilities. Clients must first verify the configured Hosted responder pin. On that connection, negotiate `hosted_account_metadata_v1` for the authenticated account-email read and `hosted_registration_v1` for signup, email binding and GitHub. If a capability is absent, do not probe its operations or fall back to HTTP, a different service, or an unpinned connector.
 
 ## Wire
 
@@ -19,7 +19,7 @@ These are typed Noise v1 control requests/`Outcome` objects. The exact JSON is i
 | `github_exchange {pin,client_nonce,state,code}` | `github_verified {proof,needs_username,expires_at}` |
 | `github_enroll {pin,client_nonce,proof,username:string|null,device}` | Existing `native_login {pin,credential,device}` or `device {device}` |
 
-Only `account_email` and `email_bind_*` run on a currently authenticated, live device connection. `has_password` reflects the actual password verifier under that authenticated account transaction; it is not inferred from email or GitHub metadata. The other operations run before device enrollment. Enrollment does not replace an authenticated session in place.
+Only `account_email` and `email_bind_*` run on a currently authenticated, live device connection. `has_password` reflects the actual password verifier under that authenticated account transaction; it is not inferred from email or GitHub metadata. `account_email` is available on isolated Hosted even with registration and all providers disabled. `email_bind_*` still requires registration enabled. The other operations run before device enrollment. Enrollment does not replace an authenticated session in place.
 
 **Email.** From `signup_verified`, use the existing username/password enrollment for the current connector. Until successful verification, there is no account, workspace or device. Email change leaves the prior binding in place until the new mailbox passes verification. Enter the eight-digit string, preserving leading zeroes. For signup and binding, an issuance has a fixed 15-minute deadline, at most five code guesses and at most three deliveries including the initial one. A resend has a 60-second cooldown, does not extend the deadline or reset guesses, and invalidates the previous code immediately. `delivery_accepted:false` means the relay did not confirm acceptance, not that a mailbox exists or does not exist; an ambiguously accepted message can still contain the valid code. Allow entry of a received code or resend after `resend_at`. If the outcome was lost and the challenge is unknown, start again after the address cooldown. Mail and OAuth activity are limited globally, independently of a client's local timer. Email uniqueness is case-insensitive for ASCII addresses, while delivery uses the submitted address spelling. Do not put entered secrets in URL, analytics or diagnostics.
 
@@ -33,7 +33,7 @@ The native client owns its own live intent and nonce across the approved first-p
 
 ## Operator configuration
 
-Registration is off by default (`ROTHCOLD_HOST_REGISTRATION` unset or `0`). Only official Hosted mode with the supported isolated PostgreSQL schema, its account directory, and an exactly configured browser HTTPS origin may opt in. Do not enable until account-isolation and M3 release checks pass. On an explicit opt-in (`1`), an incomplete or invalid configuration must fail closed; it is not a way to enable a legacy or self-hosted server. Validate provider connectivity and end-to-end delivery separately; startup configuration validation does not send mail or call GitHub.
+The schema-ready official Hosted service advertises account metadata even while onboarding is disabled; this does not expose account information to unauthenticated callers. Registration is off by default (`ROTHCOLD_HOST_REGISTRATION` unset or `0`). Only official Hosted mode with the supported isolated PostgreSQL schema, its account directory, and an exactly configured browser HTTPS origin may opt in. Do not enable until account-isolation and M3 release checks pass. On an explicit opt-in (`1`), an incomplete or invalid configuration must fail closed; it is not a way to enable a legacy or self-hosted server. Validate provider connectivity and end-to-end delivery separately; startup configuration validation does not send mail or call GitHub.
 
 | Setting | Required value when opted in |
 | --- | --- |
