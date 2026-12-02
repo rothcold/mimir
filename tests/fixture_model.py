@@ -37,7 +37,9 @@ class Handler(BaseHTTPRequestHandler):
         size = int(self.headers.get('Content-Length', '0'))
         if not 0 < size <= 2_000_000:
             return self.send_error(413)
-        request = json.loads(self.rfile.read(size))
+        self.completion_request(json.loads(self.rfile.read(size)))
+
+    def completion_request(self, request):
         name = request.get('response_format', {}).get('json_schema', {}).get('name')
         if name == 'rothcold_thread_title':
             return self.thread_title(request)
@@ -128,14 +130,14 @@ class Handler(BaseHTTPRequestHandler):
         print('Workspace fixture observed 13 real tool responses', flush=True)
         return self.completion(json.dumps({'category': category, 'archived': thread, 'empty': empty}), stream=stream)
 
-    def completion(self, text, *, stream=False, tool=None):
+    def completion(self, text, *, stream=False, tool=None, tool_name='rothcold_workspace'):
         common = {'id':'fixture-1', 'model':MODEL, 'created':1}
         message = {'role':'assistant','content':text}
         finish = 'stop'
         if tool is not None:
             step, args = tool
-            call = dict(id=f'workspace-call-{step}', type='function',
-                        function=dict(name='rothcold_workspace', arguments=json.dumps(args)))
+            call = {'id': f'fixture-call-{step}', 'type': 'function',
+                    'function': {'name': tool_name, 'arguments': json.dumps(args)}}
             message['tool_calls'] = [dict(call, index=0) if stream else call]
             finish = 'tool_calls'
         if stream:
