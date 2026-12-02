@@ -79,7 +79,9 @@ For Hermes, install only the staged `rothcold_agent/` plugin, enable it, configu
 
 Type `/` in an empty new-thread or reply editor for the current Gateway’s **Commands** and **Skills**. Type more to filter; an exact name moves to the top. Use the arrow keys and Enter or click/tap to fill the draft, not send it. Review the filled text before sending separately. Escape closes the menu; manual input still works if the directory is unavailable (offline, older versions, or discovery failed). `/approve` and `/deny` suggestions only appear for the one live prompt already bound to that reply and its allowed choices; the API and Gateway still validate the separate decision.
 
-For isolated Hosted LAN hand-tests, see the [Hermes Gateway Compose quickstart (中文)](docs/host-hermes-compose.md).
+For Hosted agent pairing, see the [connection flow (中文)](docs/host-agent-connect-plan.md) and the [isolated acceptance test](docs/host-agent-connect-test.md). Pairing is off by default. Operator installation and approval can be tested locally; installation from an ordinary chat on the pinned Hermes release has not passed. No public connector release is implied.
+
+For isolated Hosted LAN hand-tests with a manual grant, see the [Hermes Gateway Compose quickstart (中文)](docs/host-hermes-compose.md).
 
 ### Hermes workspace management
 

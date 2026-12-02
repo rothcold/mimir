@@ -64,9 +64,9 @@ def retry_after(value):
     """Return a bounded delay; nothing may extend an attempt beyond its 10-minute lifetime."""
     if not value or len(value) > 64:
         return 0
-    if value.isascii() and value.isdigit():
-        return min(600, int(value))
     try:
+        if value.isascii() and value.isdigit():
+            return min(600, int(value))
         timestamp = parsedate_to_datetime(value)
         if timestamp.tzinfo is not None:
             return max(0, min(600, ceil(timestamp.timestamp() - time.time())))
