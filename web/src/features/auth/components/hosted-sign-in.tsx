@@ -190,6 +190,7 @@ export function HostedSignIn({
 					email={stage.email}
 					expiresAt={stage.challenge.expires_at}
 					resendAt={stage.challenge.resend_at}
+					deliveryAccepted={stage.challenge.delivery_accepted}
 					busy={busy}
 					onVerify={submit(async (form) => {
 						const code = String(new FormData(form).get("code") ?? "").trim();
@@ -208,9 +209,12 @@ export function HostedSignIn({
 							challenge: stage.challenge.challenge,
 						});
 						setStage({ ...stage, challenge });
-						report("A new verification code was sent.");
 					})}
 					onCancel={cancel}
+					onStartAgain={() => {
+						report("");
+						setStage({ page: "signup" });
+					}}
 				/>
 			</section>
 		);

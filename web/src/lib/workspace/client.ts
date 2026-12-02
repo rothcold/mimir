@@ -674,23 +674,27 @@ export class WorkspaceClient {
 		}
 	}
 
-	verifyAccountEmail(fields: AccountEmailCommands["email_bind_verify"][0]) {
-		return this.#run(
-			async (link) => {
-				const receipt = link.outcome(
-					Object.assign(fields, { type: "email_bind_verify" }),
-					accountEmailOutcomes.email_bind_verify,
-				);
-				fields.code = "";
-				return (await receipt) as {
-					type: string;
-				} & AccountEmailCommands["email_bind_verify"][2];
-			},
-			undefined,
-			true,
-		).finally(() => {
+	async verifyAccountEmail(
+		fields: AccountEmailCommands["email_bind_verify"][0],
+	) {
+		try {
+			return await this.#run(
+				async (link) => {
+					const receipt = link.outcome(
+						Object.assign(fields, { type: "email_bind_verify" }),
+						accountEmailOutcomes.email_bind_verify,
+					);
+					fields.code = "";
+					return (await receipt) as {
+						type: string;
+					} & AccountEmailCommands["email_bind_verify"][2];
+				},
+				undefined,
+				true,
+			);
+		} finally {
 			fields.code = "";
-		});
+		}
 	}
 
 	call<K extends keyof Commands>(

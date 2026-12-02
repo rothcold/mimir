@@ -44,6 +44,7 @@ impl HostedState {
                 let initialized: Result<HostedStore, HostedError> = (|| {
                     prepare_directory(&data_dir)?;
                     let mut store = open_database(&dsn)?;
+                    store.install_onboarding_schema()?;
                     let legacy_file_account = store.legacy_file_account()?;
                     store.recover_after_restart()?;
                     Ok(HostedStore {

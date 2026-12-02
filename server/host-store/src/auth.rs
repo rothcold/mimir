@@ -453,7 +453,7 @@ fn device_name(name: &str) -> Result<&str> {
     }
     Ok(name)
 }
-fn valid_username(username: &str) -> bool {
+pub(crate) fn valid_username(username: &str) -> bool {
     !username.is_empty()
         && username.len() <= 128
         && username == username.trim()
@@ -516,7 +516,7 @@ fn reserve_attempt(tx: &mut Transaction<'_>, table: &'static str) -> Result<()> 
     Ok(())
 }
 
-fn validate_new_password(password: &str) -> Result<()> {
+pub(crate) fn validate_new_password(password: &str) -> Result<()> {
     if password.len() > MAX_PASSWORD_BYTES || password.chars().count() < 12 {
         return Err(Error::Invalid(
             "Password must contain at least 12 characters and at most 512 bytes",
@@ -525,7 +525,7 @@ fn validate_new_password(password: &str) -> Result<()> {
     Ok(())
 }
 
-fn new_password(password: &str) -> Result<([u8; 16], Zeroizing<Key>)> {
+pub(crate) fn new_password(password: &str) -> Result<([u8; 16], Zeroizing<Key>)> {
     validate_new_password(password)?;
     let salt = random()?;
     Ok((salt, password_hash(password, &salt)?))

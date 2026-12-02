@@ -10,6 +10,7 @@ mod workspace;
 #[path = "../../tests/host_m0.rs"]
 mod host_m0;
 
+use crate::hosted_onboarding::HostedOnboarding;
 use crate::{App, Error, S, lock, only};
 use axum::{
     Router,
@@ -56,6 +57,12 @@ pub struct BrowserConfig {
     pub addr: SocketAddr,
     host: String,
     origin: String,
+}
+
+impl BrowserConfig {
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
 }
 
 fn env_option(key: &str) -> io::Result<Option<String>> {
@@ -157,6 +164,7 @@ enum Workspace {
     Hosted {
         state: HostedState,
         transfers: hosted_transfer::Transfers,
+        onboarding: Option<HostedOnboarding>,
     },
 }
 
@@ -195,11 +203,16 @@ impl Service {
         Self::with_workspace(Workspace::Selfhost(app), identity)
     }
 
-    pub fn new_hosted(state: HostedState, identity: identity::Identity) -> Arc<Self> {
+    pub fn new_hosted(
+        state: HostedState,
+        identity: identity::Identity,
+        onboarding: Option<HostedOnboarding>,
+    ) -> Arc<Self> {
         Self::with_workspace(
             Workspace::Hosted {
                 state,
                 transfers: hosted_transfer::Transfers::default(),
+                onboarding,
             },
             identity,
         )
@@ -265,8 +278,20 @@ impl Service {
         let _ = timeout_at(deadline, async {
             match &self.workspace {
                 Workspace::Selfhost(app) => self.serve_selfhost(app, &mut link, &binding).await,
-                Workspace::Hosted { state, transfers } => {
-                    hosted::serve(state, transfers, &mut link, self.identity.pin, binding).await
+                Workspace::Hosted {
+                    state,
+                    transfers,
+                    onboarding,
+                } => {
+                    hosted::serve(
+                        state,
+                        transfers,
+                        onboarding.as_ref(),
+                        &mut link,
+                        self.identity.pin,
+                        binding,
+                    )
+                    .await
                 }
             }
         })

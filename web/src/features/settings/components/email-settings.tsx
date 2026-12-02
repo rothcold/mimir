@@ -35,6 +35,7 @@ export function EmailSettings({
 		restoreFocus.current = true;
 		setPending(undefined);
 		setError("");
+		setStatus("");
 	}
 	return (
 		<section className="settings-email" aria-labelledby="email-heading">
@@ -58,6 +59,7 @@ export function EmailSettings({
 						email={pending.email}
 						expiresAt={pending.challenge.expires_at}
 						resendAt={pending.challenge.resend_at}
+						deliveryAccepted={pending.challenge.delivery_accepted}
 						busy={busy}
 						onVerify={submit(async (form) => {
 							const code = String(new FormData(form).get("code") ?? "").trim();
@@ -75,12 +77,9 @@ export function EmailSettings({
 								challenge: pending.challenge.challenge,
 							});
 							setPending({ ...pending, challenge });
-							setStatus("A new verification code was sent.");
 						})}
-						onCancel={() => {
-							closeChallenge();
-							setStatus("");
-						}}
+						onCancel={closeChallenge}
+						onStartAgain={closeChallenge}
 					/>
 				) : (
 					<form
