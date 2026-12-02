@@ -1,4 +1,4 @@
-import { type FormEventHandler, useEffect, useRef, useState } from "react";
+import { type SubmitEventHandler, useEffect, useRef, useState } from "react";
 import { NoiseError } from "../../../lib/noise/noise-link.ts";
 import type {
 	AgentPairPreview,
@@ -54,24 +54,29 @@ export function PairingApproval({
 	recordAttempt: (action?: PairingAction) => void;
 	manage: () => void;
 	firstTask: () => void;
-	switchAccount: FormEventHandler<HTMLFormElement>;
+	switchAccount: SubmitEventHandler<HTMLFormElement>;
 	switching: boolean;
 }) {
 	const [submitted, setSubmitted] = useState(Boolean(attempt));
+	const [approvalAcknowledged, setApprovalAcknowledged] = useState(false);
 	const [phase, setPhase] = useState<Phase>(() => ({
 		kind: attempt ? "checking" : "loading",
 	}));
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
+	const waiting = phase.kind === "result" && phase.status === "waiting";
 	const headingText =
-		phase.kind === "result" ? results[phase.status] : "Connect Hermes";
+		waiting && !approvalAcknowledged
+			? "Connection not yet confirmed"
+			: phase.kind === "result"
+				? results[phase.status]
+				: "Connect Hermes";
 	useEffect(() => {
 		if (heading.current?.textContent === headingText) heading.current.focus();
 	}, [headingText]);
 
 	const preview = phase.kind === "review" ? phase.preview : undefined;
-	const waiting = phase.kind === "result" && phase.status === "waiting";
 	useEffect(() => {
 		if (phase.kind !== "loading") return;
 		if (expires <= Date.now() / 1000) {
@@ -150,6 +155,7 @@ export function PairingApproval({
 					generation: preview.generation,
 					decision: action,
 				});
+			if (action === "allow") setApprovalAcknowledged(true);
 			setPhase(
 				action === "allow"
 					? { kind: "checking" }
@@ -256,14 +262,19 @@ export function PairingApproval({
 				</form>
 			)}
 			{waiting && (
-				<button
-					type="button"
-					className="quiet"
-					disabled={busy}
-					onClick={() => void act("cancel")}
-				>
-					Cancel pairing
-				</button>
+				<>
+					{!approvalAcknowledged && (
+						<p>Checking whether Hermes can connect. Nothing was retried.</p>
+					)}
+					<button
+						type="button"
+						className="quiet"
+						disabled={busy}
+						onClick={() => void act("cancel")}
+					>
+						Cancel pairing
+					</button>
+				</>
 			)}
 			{phase.kind === "result" && phase.status === "connected" && (
 				// biome-ignore lint/a11y/useValidAnchor: Navigates to the category, retaining the verified session on ordinary clicks.

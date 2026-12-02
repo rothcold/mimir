@@ -2,7 +2,9 @@ import { createRoot } from "react-dom/client";
 import {
 	PairingApproval,
 	PairingInstruction,
+	PairingManagement,
 } from "../../src/features/agent-pairing/index.ts";
+import { NoiseError } from "../../src/lib/noise/noise-link.ts";
 import type { AgentPairStatus } from "../../src/lib/workspace/agent-pairing.ts";
 import { takeAgentPairingRoute } from "../../src/lib/workspace/agent-pairing-route.ts";
 import type { WorkspaceClient } from "../../src/lib/workspace/client.ts";
@@ -12,6 +14,7 @@ import "../../src/assets/app.css";
 const fixture = {
 	calls: [] as { name: string; fields: object }[],
 	status: "waiting" as AgentPairStatus,
+	bound: true,
 };
 Object.assign(window, { pairingFixture: fixture });
 const fields = new URLSearchParams(location.search);
@@ -33,7 +36,17 @@ const server = {
 				generation: "fixture-generation",
 				replacing: true,
 			};
+		if (name === "agent_pair_decide" && fields.user_code === "ABCD-8888")
+			throw new NoiseError("storage", "Unconfirmed fixture receipt");
 		if (name === "agent_pair_progress") return { status: fixture.status };
+		if (name === "agent_connection")
+			return {
+				bound: fixture.bound,
+				generation: "fixture-grant",
+				instance_name: "Test laptop",
+				last_seen: null,
+			};
+		if (name === "agent_disconnect") fixture.bound = false;
 		return { type: "ok" };
 	},
 } as unknown as WorkspaceClient;
@@ -62,6 +75,8 @@ createRoot(root).render(
 					switchAccount={(event) => event.preventDefault()}
 					switching={false}
 				/>
+			) : route?.kind === "management" ? (
+				<PairingManagement server={server} />
 			) : (
 				<PairingInstruction origin={location.origin} />
 			)}

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { createRequire } = require('node:module');
-const { readFile } = require('node:fs/promises');
+const { mkdir, readFile } = require('node:fs/promises');
 const path = require('node:path');
 const { test } = require('node:test');
 
@@ -60,6 +60,27 @@ test('mobile consent reviews the exact account and code and does not advance wit
   assert.match(await page.locator('main').innerText(), /ABCD-2345/);
   assert.ok(await page.locator('main').evaluate((el) => el.scrollWidth <= document.documentElement.clientWidth));
   assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_pair_preview']);
+  const appearances = [];
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    const warning = page.getByText('The current agent keeps working', { exact: false });
+    const palette = await warning.evaluate((el) => {
+      const { color, backgroundColor } = getComputedStyle(el);
+      const luminance = (rgb) => rgb.match(/[\d.]+/g).slice(0, 3).reduce((value, channel, i) => {
+        const c = Number(channel) / 255;
+        return value + [0.2126, 0.7152, 0.0722][i] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      }, 0);
+      const samples = [luminance(color), luminance(backgroundColor)];
+      return { color, backgroundColor, contrast: (Math.max(...samples) + 0.05) / (Math.min(...samples) + 0.05) };
+    });
+    assert.ok(palette.contrast >= 4.5, `${colorScheme} replacement warning contrast`);
+    appearances.push(palette.color);
+    if (process.env.SHOTS) {
+      await mkdir(process.env.SHOTS, { recursive: true });
+      await page.screenshot({ path: path.join(process.env.SHOTS, `pairing-mobile-${colorScheme}.png`) });
+    }
+  }
+  assert.notEqual(...appearances);
   await confirm.focus();
   await page.keyboard.press('Enter');
   await page.getByRole('heading', { name: 'Allowed. Waiting for Hermes to connect…' }).waitFor();
@@ -84,6 +105,32 @@ test('the visible consent expires and removes the approval actions', async (t) =
   await page.getByRole('heading', { name: 'Pairing link expired' }).waitFor();
   assert.equal(await confirm.count(), 0);
   assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_pair_preview']);
+});
+
+test('an uncertain approval never retries and waiting alone does not confirm it', async (t) => {
+  const { page } = await browserPage(t);
+  await page.goto(`${origin}/connect#pair=ABCD-8888`);
+  await page.getByRole('button', { name: 'Replace and connect' }).click();
+  await page.getByRole('heading', { name: 'Connection not yet confirmed' }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Send your first task' }).count(), 0);
+  assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_pair_preview', 'agent_pair_decide', 'agent_pair_progress']);
+  await page.getByRole('button', { name: 'Cancel pairing' }).click();
+  await page.getByRole('heading', { name: 'Pairing cancelled' }).waitFor();
+  assert.deepEqual((await calls(page)).at(-1), { name: 'agent_pair_cancel', fields: { user_code: 'ABCD-8888' } });
+});
+
+test('plain connect manages only the displayed connection generation', async (t) => {
+  const { page } = await browserPage(t);
+  await page.goto(`${origin}/connect`);
+  await page.getByText('Test laptop is authorized', { exact: false }).waitFor();
+  assert.deepEqual(await calls(page), [{ name: 'agent_connection', fields: {} }]);
+  await page.getByRole('button', { name: 'Disconnect agent' }).click();
+  await page.getByText('No agent is authorized for this workspace.', { exact: true }).waitFor();
+  assert.deepEqual(await calls(page), [
+    { name: 'agent_connection', fields: {} },
+    { name: 'agent_disconnect', fields: { generation: 'fixture-grant' } },
+    { name: 'agent_connection', fields: {} },
+  ]);
 });
 
 test('one selectable sentence supports keyboard copy and manual fallback', async (t) => {
