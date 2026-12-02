@@ -25,6 +25,12 @@ def launch(stack, command, **kwargs):
     return child
 
 
+def ready_gateway(home):
+    identity = identify_gateway(home, timeout=1)
+    return (identity and identity.get('hermes_home') == str(home) and identity.get('state') == 'ready'
+            and launch_supervisor(identity) == 'external')
+
+
 def main():
     hermes = sys.argv[1]
     home = Path(os.environ['HERMES_HOME'])
@@ -46,11 +52,9 @@ def main():
                 reloaded = True
                 (run / 'pair-gateway-handoff').touch()
                 gateway = launch(stack, command)
-            if not ready:
-                identity = identify_gateway(home, timeout=1)
-                if identity and launch_supervisor(identity) == 'external':
-                    ready = True
-                    (run / 'pair-gateway-ready').touch()
+            if not ready and ready_gateway(home):
+                ready = True
+                (run / 'pair-gateway-ready').touch()
             prompt = run / 'pair-dialogue-input'
             if ready and dialogue is None and prompt.exists():
                 with (run / 'pair-dialogue.log').open('w') as log:
