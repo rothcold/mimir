@@ -37,6 +37,7 @@ JSON = {'Content-Type': 'application/json'}
 class PairingSuite(Suite):
     def __init__(self):
         super().__init__(pairing=True)
+        self.operator_bootstrap = os.environ.get('HOST_PAIR_FIXTURE_OPERATOR_BOOTSTRAP') == '1'
         self.prompt = 'First joined Agent Connect task ' + secrets.token_hex(8)
         self.answer = 'Original joined Gateway result ' + secrets.token_hex(8)
         self.hermes = str(CORE / 'venv' / 'bin' / 'hermes')
@@ -127,30 +128,34 @@ class PairingSuite(Suite):
             raise AssertionError(f'Disposable external Gateway supervisor exited ({supervisor.returncode})')
         return (self.gateway_dir / name).exists()
 
-    def setup_conversation(self, sentence, supervisor):
+    def setup(self, sentence, supervisor):
         fail_unless('rothcold' not in (PROFILE / 'config.yaml').read_text().lower()
                     and not (PROFILE / 'plugins' / 'rothcold_agent').exists()
                     and not (PROFILE / 'rothcold-connect').exists() and not (PROFILE / '.env').exists(),
                     'The clean profile already contained Rothcold configuration')
         wait_for(lambda: self.gateway_marker(supervisor, 'pair-gateway-ready'), 'single-profile Gateway is already running')
         prompt = self.gateway_dir / 'pair-dialogue-input.tmp'
-        prompt.write_text(sentence)
+        prompt.write_text(self.begin if self.operator_bootstrap else sentence)
         prompt.rename(prompt.with_suffix(''))
-        wait_for(lambda: self.gateway_marker(supervisor, 'pair-dialogue-done'), 'local Hermes setup conversation ends', 95)
+        wait_for(lambda: self.gateway_marker(supervisor, 'pair-dialogue-done'), 'local Hermes setup ends', 95)
         result = int((self.gateway_dir / 'pair-dialogue-done').read_text())
         model_log = (SCRATCH / 'model.log').read_text()
         if result != 0:
             safe = next((line for line in model_log.splitlines() if line.startswith('Agent Connect setup model: ')), None)
-            raise AssertionError(safe or 'Fresh Hermes setup conversation exited unsuccessfully')
+            raise AssertionError(safe or 'Local Hermes setup exited unsuccessfully')
         log = (self.gateway_dir / 'pair-dialogue.log').read_text()
         links = set(re.findall(re.escape(self.web_origin) + r'/connect#pair=([A-Z0-9]{4}-[A-Z0-9]{4})', log))
-        fail_unless(len(links) == 1, 'Fresh Hermes conversation did not return exactly one public pair link')
+        fail_unless(len(links) == 1, 'Local Hermes setup did not return exactly one public pair link')
         code = links.pop()
-        fail_unless(f'Your pairing code is {code}.' in log,
-                    'The Hermes assistant did not return the pairing code in its final reply')
-        for marker in ('one setup prompt reached the model fixture', 'trusted first-party guide reached the model fixture',
-                       'public link reached the model fixture after trusted install'):
-            fail_unless(model_log.count(marker) == 1, marker + ': missing or repeated')
+        if self.operator_bootstrap:
+            fail_unless(log.splitlines() == [f'{self.web_origin}/connect#pair={code}', code],
+                        'Operator bootstrap did not return only the expected public link and code')
+        else:
+            fail_unless(f'Your pairing code is {code}.' in log,
+                        'The Hermes assistant did not return the pairing code in its final reply')
+            for marker in ('one setup prompt reached the model fixture', 'trusted first-party guide reached the model fixture',
+                           'public link reached the model fixture after trusted install'):
+                fail_unless(model_log.count(marker) == 1, marker + ': missing or repeated')
         return {'link': f'{self.web_origin}/connect#pair={code}', 'code': code,
                 'instance': 'Hermes · pair-fixture', 'workspace': self.username}
 
@@ -163,10 +168,14 @@ class PairingSuite(Suite):
         before = device.call('agent_connection')
         fail_unless(before.get('bound') is False, 'Unexpected existing integration authorization')
         sentence = self.receive(browser, 'prompt.json', 'exact Settings sentence')
-        pair = self.setup_conversation(sentence, supervisor)
+        pair = self.setup(sentence, supervisor)
         self.publish('pair.json', pair)
-        print('Agent Connect fresh Hermes: one natural-language prompt, trusted HTTPS guide, verified local installer and public link.',
-              flush=True)
+        if self.operator_bootstrap:
+            print('Agent Connect diagnostic: native shell operator ran the verified installer; no setup prompt was sent to Hermes.',
+                  flush=True)
+        else:
+            print('Agent Connect fresh Hermes: one natural-language prompt, trusted HTTPS guide, verified local installer and public link.',
+                  flush=True)
         self.receive(browser, 'preview.json', 'browser previews the intended profile, code and workspace')
         fail_unless(device.call('agent_connection') == before, 'Opening the link authorized an agent')
         fail_unless(not self.gateway_marker(supervisor, 'pair-gateway-handoff'), 'Gateway restarted without approval')
@@ -226,6 +235,8 @@ class PairingSuite(Suite):
             self.verify_inbox(device, chat, expected)
 
     def exercise(self):
+        if self.operator_bootstrap:
+            print('Agent Connect operator-bootstrap diagnostic only; not one-prompt acceptance.', flush=True)
         tls_certificate()
         guide = self.build_release()
         with process(['unshare', '-n', 'sleep', '510'], 'hermes-netns') as keeper:
@@ -241,6 +252,8 @@ class PairingSuite(Suite):
                              'HOST_PAIR_FIXTURE_BEGIN_COMMAND': self.begin}
                 command = [sys.executable, '-B', ROOT / 'tests' / 'host_agent_connect_model.py']
                 supervisor_command = [sys.executable, '-B', ROOT / 'tests' / 'host_agent_connect_supervisor.py', self.hermes]
+                if self.operator_bootstrap:
+                    supervisor_command.append('--operator-bootstrap')
                 with (process([SERVER], 'host', env=env), self.device(pin) as device,
                       self.gateway_process(command, 'model', extra_env=model_env),
                       self.open_browser(browser_env, pairing=True) as browser):
@@ -253,7 +266,8 @@ class PairingSuite(Suite):
                         active, chat, expected = self.pair_once(device, browser, supervisor)
                         fail_unless(browser.wait(10) == 0, 'Chromium did not finish joined assertions')
                     self.restart_gateway(device, active, chat, expected)
-        print('Agent Connect isolated join: one Hermes prompt, one Web approval, original final/Inbox, '
+        result = 'operator-bootstrap diagnostic, no setup prompt' if self.operator_bootstrap else 'one Hermes setup prompt'
+        print(f'Agent Connect isolated join ({result}): one Web approval, original final/Inbox, '
               'same grant after restart; unapproved replacement and unsupported OpenClaw checked.', flush=True)
 
 
