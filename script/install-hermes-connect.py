@@ -4,14 +4,23 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
+from hermes_connect_contract import (
+    HERMES_CONTRACT,
+    PUBLISHER,
+    RELEASE_TAG,
+    RELEASE_WHEEL,
+)
 from stage_wheel import PACKAGE, wheel_files
 
 
@@ -46,7 +55,7 @@ def stage_plugin(files, home):
 def check_dir(path):
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise SetupRefused('Use the existing, private, user-owned Hermes profile.')
+        raise SetupRefused('Use the existing user-owned Hermes profile, not a shared writable directory.')
 
 
 def authorize_local_context(home):
@@ -59,35 +68,50 @@ def authorize_local_context(home):
         'HERMES_SESSION_PARENT_CHAT_ID', 'HERMES_SESSION_THREAD_ID',
     )):
         raise SetupRefused('Rothcold setup is not allowed in delegated, background, or nested sessions.')
-    if env.get('HERMES_SESSION_PLATFORM') not in (None, '', 'cli', 'local'):
-        actor = env.get('HERMES_SESSION_ACTOR_ID')
-        if env.get('HERMES_SESSION_CHAT_TYPE') != 'dm' or not actor or actor != env.get('HERMES_SESSION_USER_ID'):
-            raise SetupRefused('Rothcold setup requires the current user’s private Hermes session.')
+    if env.get('HERMES_SESSION_PLATFORM') not in (None, '', 'cli', 'local') or env.get('_HERMES_GATEWAY'):
+        raise SetupRefused('Use the current profile’s authorized local Hermes installer outside the Gateway.')
     profile = env.get('HERMES_SESSION_PROFILE')
     if profile and profile != profile_name_for_home(home):
         raise SetupRefused('The session and current Hermes profile do not match.')
 
 
-def install(wheel):
+def release_manifest(bootstrap):
+    try:
+        with ZipFile(bootstrap) as archive:
+            if archive.getinfo('manifest.json').file_size > 8192:
+                raise ValueError
+            manifest = json.loads(archive.read('manifest.json'))
+    except (BadZipFile, OSError, KeyError, ValueError, RecursionError):
+        raise SetupRefused('Rothcold Hermes release manifest is missing or invalid.') from None
+    if not isinstance(manifest, dict) or set(manifest) != {
+        'version', 'publisher', 'release', 'wheel', 'wheel_sha256', 'site_origin', 'integration_origin',
+        'hermes_contract',
+    }:
+        raise SetupRefused('Rothcold Hermes release manifest is missing or invalid.')
+    if (type(manifest['version']) is not int or manifest['version'] != 1 or manifest['publisher'] != PUBLISHER
+            or manifest['release'] != RELEASE_TAG or manifest['wheel'] != RELEASE_WHEEL
+            or manifest['hermes_contract'] != HERMES_CONTRACT):
+        raise SetupRefused('Rothcold Hermes release identity does not match.')
+    if (not isinstance(manifest['wheel_sha256'], str) or not re.fullmatch(r'[0-9a-f]{64}', manifest['wheel_sha256'])
+            or not all(isinstance(manifest[key], str) and len(manifest[key]) <= 512
+                       for key in ('site_origin', 'integration_origin'))):
+        raise SetupRefused('Rothcold Hermes release manifest is missing or invalid.')
+    return manifest
+
+
+def load_release(wheel):
     if not sys.flags.isolated or not os.environ.get('HERMES_HOME'):
         raise SetupRefused('Use the current Hermes profile’s native local installer with Python isolated mode.')
-    with ZipFile(sys.argv[0]) as archive:
-        manifest = json.loads(archive.read('manifest.json'))
-    if (manifest['version'] != 1 or manifest['publisher'] != 'github.com/rothcold/rothcold-agent'
-            or manifest['release'] != 'hermes-connect-v0.3.0'):
-        raise SetupRefused('Rothcold Hermes release identity does not match.')
+    if sys.platform != 'linux' or sys.version_info[:2] != (3, 14):
+        raise SetupRefused('Use the qualified native Linux Hermes Python 3.14 environment.')
+    manifest = release_manifest(sys.argv[0])
     hermes_source = Path(sys.executable).parent.parent.parent
-    for path, expected in manifest['hermes_contract'].items():
+    for path, expected in HERMES_CONTRACT.items():
         source = hermes_source / path
         if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != expected:
             raise SetupRefused('This release does not support the current Hermes installation.')
     sys.path.insert(0, str(hermes_source))
-    from agent.secret_scope import (
-        build_profile_secret_scope,
-        reset_secret_scope,
-        set_secret_scope,
-    )
-    from hermes_cli.config import is_managed, read_raw_config, save_config
+    from hermes_cli.config import is_managed
     from hermes_constants import get_hermes_home
     if wheel.name != manifest['wheel'] or wheel.stat().st_size > 1024 * 1024:
         raise SetupRefused('Rothcold adapter release artifact does not match.')
@@ -112,17 +136,82 @@ def install(wheel):
         from rothcold_agent.pairing import PairStore, has_manual_config
         sys.path.remove(directory)
 
+    site = _https_origin(manifest['site_origin'])
+    integration = _https_origin(manifest['integration_origin'])
+    if site == integration:
+        raise SetupRefused('Rothcold site and connector origins must be separate.')
+    return home, files, PairStore(home), site, integration, has_manual_config
+
+
+def gateway_is_ancestor(pid):
+    """Reject a terminal child of the live gateway even if it lost a Hermes env marker."""
+    ancestor = os.getpid()
+    while ancestor > 1:
+        if ancestor == pid:
+            return True
+        try:
+            # /proc stat places the parent after the closing parenthesis of the process name.
+            stat_line = (Path('/proc') / str(ancestor) / 'stat').read_text()
+            ancestor = int(stat_line.rsplit(')', 1)[-1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return True
+    return False
+
+
+def gateway_target(home):
+    from gateway.control_socket import identify_gateway, launch_supervisor
+    from hermes_cli.config import read_raw_config
+
+    gateway = read_raw_config().get('gateway') or {}
+    if gateway.get('multiplex_profiles') is not False:
+        return None
+    identity = identify_gateway(home, timeout=2)
+    if (not identity or identity.get('hermes_home') != str(home) or identity.get('state') != 'ready'
+            or not identity.get('instance_id') or len(identity.get('served_profiles') or []) > 1
+            or launch_supervisor(identity) not in ('systemd', 'external')
+            or type(identity.get('pid')) is not int or gateway_is_ancestor(identity['pid'])):
+        return None
+    return identity['instance_id']
+
+
+async def handoff(wheel, expected_instance):
+    home, _, store, _, _, _ = load_release(wheel)
+    from gateway.control_socket import pause_gateway_for_update, query_gateway_control
+
+    if gateway_target(home) != expected_instance:
+        return
+    with store.locked('handoff'):
+        # Approval requires the human to have received and opened the public link. No pause is
+        # requested before it, and Hermes waits for all foreground/background work to go idle.
+        if await store.next_connection(handoff=True) is None:
+            return
+        # Honor the same no-live-work guard as the native CLI. The native non-forced
+        # transition also protects against new work arriving after this observation.
+        for _ in range(600):
+            if gateway_target(home) != expected_instance:
+                return
+            work = query_gateway_control(home, 'active-work', timeout=2)
+            if work and work.get('active_agents') == 0 and work.get('active_work') == []:
+                pause_gateway_for_update(home, force=False, timeout=5)
+                return
+            await asyncio.sleep(1)
+
+
+def install(wheel):
+    home, files, store, site, integration, has_manual_config = load_release(wheel)
+    from agent.secret_scope import (
+        build_profile_secret_scope,
+        reset_secret_scope,
+        set_secret_scope,
+    )
+    from hermes_cli.config import read_raw_config, save_config
+
     scope = set_secret_scope(build_profile_secret_scope(home), profile_home=str(home))
     try:
         if has_manual_config():
             raise SetupRefused('This Hermes profile already uses manual Rothcold configuration; it was not changed.')
     finally:
         reset_secret_scope(scope)
-    store = PairStore(home)
-    site = _https_origin(manifest['site_origin'])
-    integration = _https_origin(manifest['integration_origin'])
-    if site == integration:
-        raise SetupRefused('Rothcold site and connector origins must be separate.')
     stage_plugin(files, home)
     store.provision(site, integration)
     selection = read_raw_config().get('plugins') or {}
@@ -137,24 +226,32 @@ def install(wheel):
                     merge_existing=True)
         if PACKAGE not in (read_raw_config().get('plugins') or {}).get('enabled', []):
             raise SetupRefused('Hermes refused to enable the verified adapter in this profile.')
-    host = re_safe_label(socket.gethostname())
-    return asyncio.run(store.begin('Hermes · ' + host))
+    host = safe_label(socket.gethostname())
+    url, code = asyncio.run(store.begin('Hermes · ' + host))
+    target = gateway_target(home) if code is not None else None
+    return url, code, target
 
 
-def re_safe_label(name):
+def safe_label(name):
     return ''.join(ch for ch in name if ch.isascii() and (ch.isalnum() or ch in '-.'))[:45] or 'Local profile'
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == '--handoff':
+        try:
+            asyncio.run(handoff(Path(sys.argv[2]), sys.argv[3]))
+        except (OSError, SetupRefused, TypeError, ValueError):
+            return 1
+        return 0
     if len(sys.argv) != 2:
         print('Usage: <Hermes Python> rothcold-hermes-connect.pyz <verified adapter wheel>', file=sys.stderr)
         return 2
     try:
-        url, code = install(Path(sys.argv[1]))
+        url, code, target = install(Path(sys.argv[1]))
     except SetupRefused as error:
         print(error, file=sys.stderr)
         return 1
-    except Exception:
+    except Exception:  # noqa: BLE001 - redaction boundary for a program invoked by an agent tool
         # Do not print network/library exceptions or private files to tools, logs or the model.
         print('Rothcold setup could not complete; check local permissions and verified HTTPS availability.',
               file=sys.stderr)
@@ -163,7 +260,14 @@ def main():
         print(f'Existing setup: {url}')
     else:
         print(url)
-        print(code)
+        print(code, flush=True)
+    if target:
+        # This outlives the terminal action without holding its stdout/stderr (or the original turn).
+        # Arguments are local artifact paths and the Gateway instance ID, never a pairing secret.
+        with suppress(OSError):  # Otherwise pending resumes on the next same-profile Gateway start.
+            subprocess.Popen([sys.executable, '-I', str(Path(sys.argv[0]).absolute()), '--handoff',
+                              str(Path(sys.argv[1]).absolute()), target], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return 0
 
 

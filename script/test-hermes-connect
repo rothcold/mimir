@@ -1,0 +1,26 @@
+#!/bin/sh
+# Verified connector install and real Gateway lifecycle with an isolated synthetic HTTPS authority.
+set -eu
+cd "$(dirname "$0")/.."
+root=$(pwd)
+: "${HERMES_SOURCE:?Set to the disposable pinned Hermes source checkout (not the owner installation)}"
+core=$(realpath "$HERMES_SOURCE")
+command -v bwrap >/dev/null
+test -x "$core/venv/bin/python"
+scratch=$(mktemp -d /tmp/rothcold-hermes-connect.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir -m 700 "$scratch/home" "$scratch/profile" "$scratch/run" "$scratch/tmp"
+script/uv lock --check --offline --no-build
+script/uv build --offline --wheel --no-sources --out-dir "$scratch"
+set --
+if [ -e "$core/.env" ]; then set -- --ro-bind /dev/null "$core/.env"; fi
+bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --tmpfs "$HOME" \
+  --ro-bind "$core" "$core" "$@" --ro-bind "$root" "$root" \
+  --tmpfs /tmp --bind "$scratch" "$scratch" --dev /dev --proc /proc \
+  --chdir "$scratch" --clearenv --setenv PATH /usr/bin:/bin \
+  --setenv HOME "$scratch/home" --setenv HERMES_HOME "$scratch/profile" \
+  --setenv XDG_RUNTIME_DIR "$scratch/run" --setenv HERMES_GATEWAY_LOCK_DIR "$scratch/run" \
+  --setenv TMPDIR "$scratch/tmp" --setenv CORE "$core" --setenv CONNECT_SOURCE "$root" \
+  --setenv PYTHONPATH "$core" --setenv PYTHONDONTWRITEBYTECODE 1 --setenv HF_HUB_OFFLINE 1 \
+  --setenv UV_OFFLINE 1 --setenv HERMES_DISABLE_LAZY_INSTALLS 1 \
+  "$core/venv/bin/python" -B "$root/tests/hermes_connect.py"

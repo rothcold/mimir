@@ -9,9 +9,12 @@ import stat
 import tempfile
 import time
 from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
+from math import ceil
 from pathlib import Path
 
 from aiohttp import (
+    ClientConnectorError,
     ClientError,
     ClientSession,
     ClientTimeout,
@@ -21,7 +24,14 @@ from gateway.platforms._shared import (
     get_scoped_secret,
 )
 
-from .integration import ENDPOINT, MODE, HostedTransport, IntegrationConfig, _https_origin, _printable
+from .integration import (
+    ENDPOINT,
+    MODE,
+    HostedTransport,
+    IntegrationConfig,
+    _https_origin,
+    _printable,
+)
 
 CODE = re.compile(r'[A-Z2-9]{4}-[A-Z2-9]{4}')
 STATE_LIMIT = 8192
@@ -36,6 +46,33 @@ def has_manual_config():
 
 def public_url(site, code):
     return str(site) + '/connect#pair=' + code
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def timestamp_seconds():
+    return time.time_ns() // 1_000_000_000
+
+
+def retry_after(value):
+    """Return a bounded delay; nothing may extend an attempt beyond its 10-minute lifetime."""
+    if not value or len(value) > 64:
+        return 0
+    if value.isascii() and value.isdigit():
+        return min(600, int(value))
+    try:
+        timestamp = parsedate_to_datetime(value)
+        if timestamp.tzinfo is not None:
+            return max(0, min(600, ceil(timestamp.timestamp() - time.time())))
+    except (ValueError, OverflowError):
+        pass
+    return 0
 
 
 class PairStore:
@@ -59,9 +96,9 @@ class PairStore:
         return fd
 
     @contextmanager
-    def locked(self):
+    def locked(self, name='lock'):
         self._check_root()
-        fd = self._open(self.root / 'lock', os.O_CREAT | os.O_RDWR)
+        fd = self._open(self.root / name, os.O_CREAT | os.O_RDWR)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
@@ -79,7 +116,7 @@ class PairStore:
         except (ValueError, RecursionError):
             raise ValueError('Invalid Rothcold pairing state') from None
         if not isinstance(value, dict):
-            raise ValueError('Invalid Rothcold pairing state')
+            raise TypeError('Invalid Rothcold pairing state')
         return value
 
     def _write(self, path, value):
@@ -90,11 +127,7 @@ class PairStore:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(name, path)
-            directory = os.open(self.root, os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+            sync_directory(self.root)
         finally:
             Path(name).unlink(missing_ok=True)
 
@@ -104,11 +137,12 @@ class PairStore:
             raise ValueError('Invalid Rothcold pairing release settings')
         site, integration = config['site_origin'], config['integration_origin']
         if not isinstance(site, str) or not isinstance(integration, str):
-            raise ValueError('Invalid Rothcold pairing release origins')
+            raise TypeError('Invalid Rothcold pairing release origins')
         return _https_origin(site), _https_origin(integration)
 
     def provision(self, site, integration):
         self.root.mkdir(mode=0o700, exist_ok=True)
+        sync_directory(self.root.parent)
         with self.locked():
             try:
                 previous = self.origins()
@@ -127,8 +161,8 @@ class PairStore:
         if phase == 'active':
             if set(state) == {'phase', 'token'} and _printable(state['token'], 32, 512):
                 return state
-        elif phase in ('pending', 'candidate'):
-            secret = 'device_code' if phase == 'pending' else 'token'
+        elif phase in ('pending', 'polling', 'candidate'):
+            secret = 'token' if phase == 'candidate' else 'device_code'
             if (set(state) == {'phase', 'code', 'expires', 'interval', 'next_poll', secret}
                     and isinstance(state['code'], str) and CODE.fullmatch(state['code'])
                     and type(state['expires']) is int and type(state['next_poll']) is int
@@ -160,14 +194,14 @@ class PairStore:
         site, integration = self.origins()
         with self.locked():
             state = self.snapshot()
-            now = int(time.time())
+            now = timestamp_seconds()
             if state.get('phase') == 'active' or (state.get('phase') == 'candidate' and state['expires'] <= now):
                 return str(site) + '/connect', None
-            if state and state['expires'] > now:
+            if state and state['phase'] in ('pending', 'candidate') and state['expires'] > now:
                 return public_url(site, state['code']), state['code']
             result, _ = await pair_request(integration, 'start', {'platform': 'hermes', 'instance_name': instance_name})
             if not isinstance(result, dict):
-                raise ValueError('Invalid Rothcold pairing response')
+                raise TypeError('Invalid Rothcold pairing response')
             code, device = result.get('user_code'), result.get('device_code')
             ttl, interval = result.get('expires_in'), result.get('interval')
             if (not isinstance(code, str) or not CODE.fullmatch(code) or not _printable(device, 32, 512)
@@ -176,42 +210,60 @@ class PairStore:
                     or result.get('verification_uri_complete') != public_url(site, code)):
                 raise ValueError('Invalid Rothcold pairing response')
             self._write(self.state, {'phase': 'pending', 'expires': now + ttl, 'interval': interval,
-                                     'next_poll': now + interval, 'code': code, 'device_code': device})
+                                     'next_poll': ceil(time.time() + interval), 'code': code, 'device_code': device})
             return public_url(site, code), code
 
-    async def next_connection(self):
-        """Only the Gateway polls. Persist the one-time receipt before allowing normal connect."""
+    async def _poll(self, integration, state):
+        # Mark the exchange in flight *before* sending. If its receipt is ambiguous or we crash
+        # before writing it, there is no safe/recoverable response to replay with this device code.
+        state.update(phase='polling', next_poll=ceil(time.time() + state['interval']))
+        self._write(self.state, state)
+        try:
+            result, backoff = await pair_request(integration, 'poll', {}, state['device_code'])
+        except ClientConnectorError:  # No request was sent (DNS/TLS/connection establishment failed).
+            state['phase'] = 'pending'
+        except (ClientError, TimeoutError):
+            state = {}
+        else:
+            response = result if isinstance(result, dict) else {}
+            status = response.get('status')
+            if backoff is not None:
+                state['interval'] = min(60, state['interval'] + 5)
+                state.update(phase='pending', next_poll=ceil(time.time() + max(state['interval'], backoff)))
+            elif status == 'pending':
+                state['phase'] = 'pending'
+            elif status == 'approved' and _printable(response.get('integration_token'), 32, 512):
+                del state['device_code']
+                state.update(phase='candidate', token=response['integration_token'])
+            else:
+                state = {}
+        self._write(self.state, state)
+        return state
+
+    async def next_connection(self, *, handoff=False):
+        """Persist the one-time receipt before allowing normal connect; never log credentials."""
         _, integration = self.origins()
         while True:
             try:
                 with self.locked():
                     state = self.snapshot()
                     phase = state.get('phase')
-                    now = int(time.time())
-                    # A candidate may already be activated if the connect/claim reply was lost. Let
-                    # normal connect authenticate it even after the local pending timer elapses.
-                    if phase in ('active', 'candidate'):
-                        return IntegrationConfig(integration, state['token'])
-                    if phase == 'pending' and now >= state['expires']:
-                        self._write(self.state, {})
-                    elif phase == 'pending' and now >= state['next_poll']:
-                        state['next_poll'] = now + state['interval']
+                    now = timestamp_seconds()
+                    if phase == 'polling' or (phase == 'pending' and now >= state['expires']):
+                        state = {}
                         self._write(self.state, state)
-                        result, slowed = await pair_request(integration, 'poll', {}, state['device_code'])
-                        if slowed:
-                            state['interval'] = min(60, state['interval'] + 5)
-                            state['next_poll'] = now + state['interval']
-                            self._write(self.state, state)
-                        elif isinstance(result, dict):
-                            result_status = result.get('status')
-                            if result_status in ('denied', 'expired', 'consumed'):
-                                self._write(self.state, {})
-                            elif result_status == 'approved' and _printable(result.get('integration_token'), 32, 512):
-                                del state['device_code']
-                                state.update(phase='candidate', token=result['integration_token'])
-                                self._write(self.state, state)
-                                return IntegrationConfig(integration, state['token'])
-            except (BlockingIOError, ClientError, TimeoutError):
+                    elif phase == 'pending' and now >= state['next_poll']:
+                        state = await self._poll(integration, state)
+                    if state.get('phase') == 'candidate':
+                        # A previous rename may be visible despite a failed directory sync. Do not
+                        # activate until it is durable. An expired local candidate may already have
+                        # activated with a lost reply; let normal connect authenticate/reject it.
+                        sync_directory(self.root)
+                        sync_directory(self.root.parent)
+                        return IntegrationConfig(integration, state['token'])
+                    if state.get('phase') == 'active' or (handoff and not state):
+                        return None if handoff else IntegrationConfig(integration, state['token'])
+            except BlockingIOError:
                 pass
             await asyncio.sleep(1)
 
@@ -226,5 +278,5 @@ async def pair_request(origin, action, body, device_code=None):
         client.post(origin / 'pair/v1' / action, json=body, allow_redirects=False) as response,
     ):
         if response.status == 429:
-            return None, True
-        return await HostedTransport.json_response(response), False
+            return None, retry_after(response.headers.get('Retry-After'))
+        return await HostedTransport.json_response(response), None
