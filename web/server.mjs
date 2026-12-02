@@ -30,7 +30,11 @@ if (
 		"Expected an exact public HTTPS origin and valid local web port",
 	);
 
-const { targets, publicConfig } = deployment(config, port);
+const { targets, publicConfig, pairingGuideSha256 } = deployment(
+	config,
+	port,
+	publicOrigin,
+);
 
 const assets = new Map();
 for (const [path, file, type] of [
@@ -45,6 +49,15 @@ for (const [path, file, type] of [
 		type,
 		body: await readFile(new URL(`./dist/${file}`, import.meta.url)),
 	});
+}
+if (pairingGuideSha256) {
+	const body = await readFile(new URL("./connect.md", import.meta.url));
+	if (createHash("sha256").update(body).digest("hex") !== pairingGuideSha256)
+		throw new Error(
+			"The staged official agent setup guide does not match its trusted digest",
+		);
+	assets.set("/connect", assets.get("/"));
+	assets.set("/connect.md", { type: "text/markdown; charset=utf-8", body });
 }
 // This is Public deployment configuration, never business status, connector discovery or credentials.
 assets.set("/backends.json", {

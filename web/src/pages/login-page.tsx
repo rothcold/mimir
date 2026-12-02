@@ -6,6 +6,7 @@ export function LoginPage({
 	busy,
 	submit,
 	changeServer,
+	agentConnection,
 	children,
 }: {
 	backend: Backend;
@@ -13,6 +14,7 @@ export function LoginPage({
 	busy: boolean;
 	submit: SubmitEventHandler<HTMLFormElement>;
 	changeServer?: () => void;
+	agentConnection?: boolean;
 	children?: ReactNode;
 }) {
 	return (
@@ -22,6 +24,12 @@ export function LoginPage({
 			<p>
 				Connected to <strong>{backend.label}</strong> with a verified Noise pin.
 			</p>
+			{agentConnection && (
+				<p>
+					Sign in to the account you want to use. Signing in does not authorize
+					an agent.
+				</p>
+			)}
 			<form method="post" onSubmit={submit}>
 				{official ? (
 					<>
@@ -86,6 +94,7 @@ export function LoginPage({
 				</div>
 			</form>
 			{children}
+			{agentConnection && <a href="/">Back to workspace</a>}
 		</section>
 	);
 }

@@ -1,0 +1,55 @@
+export const agentPairingCapability = "agent_pairing_v1";
+
+export const isPairingCode = (value: unknown): value is string =>
+	typeof value === "string" && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(value);
+
+export type AgentPairPreview = {
+	instance_name: string;
+	platform: "hermes";
+	user_code: string;
+	expires_at: number;
+	workspace: string;
+	replacing: boolean;
+	generation: string;
+};
+export type AgentPairStatus =
+	| "waiting"
+	| "connected"
+	| "denied"
+	| "expired"
+	| "superseded";
+export type AgentConnection = {
+	generation: string;
+	bound: boolean;
+	instance_name: string | null;
+	last_seen: number | null;
+};
+
+export type AgentPairingCommands = {
+	agent_pair_preview: [
+		{ user_code: string },
+		"agent_pair_preview",
+		AgentPairPreview,
+	];
+	agent_pair_decide: [
+		{ user_code: string; generation: string; decision: "allow" | "deny" },
+		"ok",
+		object,
+	];
+	agent_pair_progress: [
+		{ user_code: string },
+		"agent_pair_progress",
+		{ status: AgentPairStatus },
+	];
+	agent_pair_cancel: [{ user_code: string }, "ok", object];
+	agent_connection: [object, "agent_connection", AgentConnection];
+	agent_disconnect: [{ generation: string }, "ok", object];
+};
+export const agentPairingOutcomes = {
+	agent_pair_preview: "agent_pair_preview",
+	agent_pair_decide: "ok",
+	agent_pair_progress: "agent_pair_progress",
+	agent_pair_cancel: "ok",
+	agent_connection: "agent_connection",
+	agent_disconnect: "ok",
+} as const;

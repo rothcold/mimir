@@ -149,6 +149,11 @@ export function WorkspacePage(config: WorkspaceProps) {
 			key={route.channel.id}
 			channel={route.channel}
 			directory={directory}
+			pairingOrigin={
+				route.channel.id === "general" && directory.chats.length === 0
+					? server.pairingOrigin
+					: undefined
+			}
 			unread={unread}
 			history={history}
 			focus={focus}

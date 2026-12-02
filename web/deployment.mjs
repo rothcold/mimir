@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export function deployment(config, port) {
+export function deployment(config, port, publicOrigin) {
 	const official = config.official;
 	if (
 		official !== undefined &&
@@ -11,6 +11,17 @@ export function deployment(config, port) {
 			!Object.hasOwn(config.backends ?? {}, official.backend))
 	)
 		throw new Error("Invalid official Web configuration");
+
+	const pairing = official?.pairing;
+	if (
+		pairing !== undefined &&
+		(pairing?.version !== 1 ||
+			typeof publicOrigin !== "string" ||
+			pairing.origin !== publicOrigin ||
+			typeof pairing.guideSha256 !== "string" ||
+			!/^[0-9a-f]{64}$/.test(pairing.guideSha256))
+	)
+		throw new Error("Invalid trusted official agent pairing configuration");
 
 	const targets = new Map();
 	const backends = [];
@@ -74,11 +85,17 @@ export function deployment(config, port) {
 		throw new Error("Missing configured default Noise backend");
 	return {
 		targets,
+		pairingGuideSha256: pairing?.guideSha256,
 		publicConfig: {
 			defaultBackend: config.defaultBackend,
 			backends,
 			...(official && {
-				official: { version: 1, backend: official.backend, pin: official.pin },
+				official: {
+					version: 1,
+					backend: official.backend,
+					pin: official.pin,
+					...(pairing && { pairing: { version: 1, origin: pairing.origin } }),
+				},
 			}),
 		},
 	};

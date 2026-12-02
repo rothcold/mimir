@@ -8,6 +8,7 @@ import {
 import { EmailCodeForm } from "../../../components/email-code-form.tsx";
 import { useSubmit } from "../../../hooks/use-submit.ts";
 import { NoiseError } from "../../../lib/noise/noise-link.ts";
+import type { AgentPairingRoute } from "../../../lib/workspace/agent-pairing-route.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type {
 	EmailChallenge,
@@ -29,6 +30,7 @@ type Stage =
 export function HostedSignIn({
 	client,
 	callback,
+	pairing,
 	consumeCallback,
 	onEnrolled,
 	report,
@@ -37,6 +39,7 @@ export function HostedSignIn({
 }: {
 	client: WorkspaceClient;
 	callback?: GitHubCallback;
+	pairing?: AgentPairingRoute;
 	consumeCallback: () => void;
 	onEnrolled: () => void;
 	report: Report;
@@ -99,17 +102,19 @@ export function HostedSignIn({
 	if (stage.page === "login")
 		return children(
 			<div className="rename-actions hosted-sign-in-actions">
-				<button
-					type="button"
-					className="quiet"
-					disabled={signInBusy || busy}
-					onClick={() => {
-						report("");
-						setStage({ page: "signup" });
-					}}
-				>
-					Create account
-				</button>
+				{!pairing && (
+					<button
+						type="button"
+						className="quiet"
+						disabled={signInBusy || busy}
+						onClick={() => {
+							report("");
+							setStage({ page: "signup" });
+						}}
+					>
+						Create account
+					</button>
+				)}
 				{client.supportsGitHubSignIn && (
 					<form
 						method="post"
@@ -121,7 +126,7 @@ export function HostedSignIn({
 									{ client_nonce: nonce },
 								);
 								client.signal.throwIfAborted();
-								redirectToGitHub(client.key, nonce, url, expires_at);
+								redirectToGitHub(client.key, nonce, url, expires_at, pairing);
 							} catch {
 								throw new Error(
 									"Could not open GitHub sign-in. Try again from this workspace.",
