@@ -52,6 +52,7 @@ async function settingsPrompt(page, sentence, pairing) {
 	if (pairing) {
 		await command.waitFor();
 		assert.equal(await section.getByText(sentence, { exact: true }).count(), 1);
+		assert.equal((await section.innerText()).replace(/\s+/g, " ").trim(), `Connect agent ${sentence}`);
 		assert.equal(await section.getByRole("button").count(), 1);
 		assert.equal(await section.getByRole("link").count(), 0);
 		assert.equal(await section.locator("input,textarea").count(), 0);
@@ -111,7 +112,7 @@ async function main() {
 		stage = "one first-party approval; wait for Gateway claim readiness";
 		await approve.click();
 		await page.getByRole("link", { name: "Send your first task", exact: true }).click();
-		stage = "submit first workspace task, see unique final in the original thread and Inbox";
+		stage = "submit the first workspace task from the editor";
 		const editor = page.locator("#create [contenteditable=true]");
 		await editor.fill(prompt);
 		await editor.press("Enter");
@@ -121,9 +122,11 @@ async function main() {
 		const id = await turn.getAttribute("data-turn");
 		assert.match(chat, uuid);
 		assert.match(id, uuid);
+		stage = "render the unique Gateway final on its original turn";
 		await turn.getByText(answer, { exact: true }).waitFor();
 		assert.equal(new URL(page.url()).hash, `#${chat}`);
 		assert.equal(await page.locator("#turns article[data-turn]").count(), 1);
+		stage = "show the Gateway final exactly once in Inbox";
 		await page.getByRole("link", { name: /^Notifications/ }).click();
 		const event = page.locator(".inbox-pane li").filter({ hasText: answer });
 		await event.waitFor();
@@ -132,6 +135,8 @@ async function main() {
 
 		stage = "connected Settings still contains only the setup sentence";
 		await settingsPrompt(page, sentence, true);
+		assert.equal(await page.getByText(pair.code, { exact: true }).count(), 0);
+		assert.equal(await page.getByText(pair.instance, { exact: true }).count(), 0);
 		stage = "unapproved replacement preview, no second permission click";
 		const replacement = await receive(directory, "replacement.json");
 		await preview(page, origin, replacement, "Replace and connect");
