@@ -6,6 +6,7 @@ import secrets
 import shlex
 import stat
 import sys
+import time
 from contextlib import closing
 
 from host_e2e import (
@@ -69,6 +70,14 @@ class PairingSuite(Suite):
             response = client.getresponse()
             body = response.read(4096)
             return response.status, json.loads(body) if response.status == 200 else None
+
+    def assert_unapproved_poll(self, device_code):
+        with closing(FixtureHTTPS(self.tls_port)) as client:
+            client.request('POST', '/pair/v1/poll', '{}', JSON | {'Authorization': 'Bearer ' + device_code})
+            response = client.getresponse()
+            body = response.read(4096)
+            fail_unless(response.status == 200 and json.loads(body) == {'status': 'pending'},
+                        'Unapproved replacement poll did not remain pending without credentials')
 
     def publish(self, name, data):
         dest = self.browser_dir / name
@@ -168,11 +177,16 @@ class PairingSuite(Suite):
                   flush=True)
             # A second, untrusted applicant uses the REAL connector route; never approve its preview.
             status, attempt = self.start_request('hermes', 'Unapproved replacement fixture')
+            started_at = time.monotonic()
             if status != 200 or attempt is None:
                 raise AssertionError('Replacement pairing start failed')
             self.publish('replacement.json', {'link': attempt['verification_uri_complete'], 'code': attempt['user_code'],
                                              'instance': 'Unapproved replacement fixture', 'workspace': self.username})
             self.receive(browser, 'replacement-preview.json', 'explicit replacement preview without approval')
+            interval = attempt['interval']
+            fail_unless(isinstance(interval, int) and 1 <= interval <= 10, 'Invalid pairing poll interval')
+            wait_for(lambda: time.monotonic() >= started_at + interval, 'advertised polling interval', interval + 2)
+            self.assert_unapproved_poll(attempt['device_code'])
             after = device.call('agent_connection')
             fail_unless(after.get('generation') == active.get('generation') and after.get('instance_name') == pair['instance'],
                         'Unapproved replacement altered the existing grant')
