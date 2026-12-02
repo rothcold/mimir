@@ -13,6 +13,21 @@ SENTENCE = ('Connect me to Rothcold so I can send you tasks from my workspace. '
             f'Read the official setup guide at {GUIDE}, then send me the authorization link.')
 LINK = re.compile(re.escape(os.environ['HOST_PAIR_FIXTURE_ORIGIN']) + r'/connect#pair=([A-Z0-9]{4}-[A-Z0-9]{4})\b')
 SECRET = re.compile(r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])')
+INSTALLER_ERRORS = {
+    'authorized local Hermes installer outside the Gateway': 'local operator required',
+    'native local installer with Python isolated mode': 'isolated interpreter required',
+    'Use the existing user-owned Hermes profile': 'profile permissions refused',
+    'delegated, background, or nested sessions': 'non-local execution context refused',
+    'session and current Hermes profile do not match': 'session profile mismatch',
+    'release manifest is missing or invalid': 'invalid release manifest',
+    'release identity does not match': 'release identity mismatch',
+    'does not support the current Hermes installation': 'pinned Hermes contract mismatch',
+    'adapter release digest did not verify': 'wheel digest mismatch',
+    'Hermes refused to enable the verified adapter': 'adapter enablement refused',
+    'check local permissions and verified HTTPS availability': 'installer reported a local/HTTPS failure',
+    'ModuleNotFoundError': 'installer import failed',
+}
+
 
 
 class Handler(fixture_model.Handler):
@@ -33,7 +48,9 @@ class Handler(fixture_model.Handler):
         for result in results:
             terminal = json.loads(result)
             if terminal.get('exit_code') != 0 or not isinstance(terminal.get('output'), str):
-                return self.refuse('Hermes terminal operation failed')
+                output = str(terminal.get('output', ''))
+                known = next((stage for key, stage in INSTALLER_ERRORS.items() if key in output), None)
+                return self.refuse('Hermes terminal operation failed' + (f' ({known})' if known else ''))
             outputs.append(terminal['output'])
         if len(outputs) == 1:
             if not all(marker in outputs[0] for marker in ('Hermes', 'OpenClaw', 'rothcold_agent')):
