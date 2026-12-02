@@ -131,7 +131,8 @@ def run(directory, node, shots):
     os.umask(0o077)
     bind_fixture_hosts(directory)
     test_dir = Path(__file__).resolve().parent
-    binary = directory / 'target' / 'debug' / 'rothcold-agent'
+    test_host = directory / 'target' / 'debug' / 'rothcold-agent'
+    normal_host = directory / 'host-normal'
     web_port, web_tls, noise_tls, ws_port, noise_port, integration_port = free_ports(6)
     origin = f'https://{WEB_HOST}:{web_tls}'
     authority = f'{NOISE_HOST}:{noise_tls}'
@@ -148,7 +149,7 @@ def run(directory, node, shots):
         'ROTHCOLD_NOISE_WS_ORIGIN': origin,
     }
     # Public pin comes from the normal Host key store, not the TLS fixture.
-    pin = subprocess.check_output([binary, 'noise-pin'], text=True, env=host_env).strip()
+    pin = subprocess.check_output([normal_host, 'noise-pin'], text=True, env=host_env).strip()
     if not re.fullmatch('[0-9a-f]{64}', pin):
         raise SystemExit('Host did not report a Noise pin')
     web = directory / 'web'
@@ -192,7 +193,7 @@ def run(directory, node, shots):
                 'ROTHCOLD_HOST_GITHUB_CLIENT_ID': client_id, 'ROTHCOLD_HOST_GITHUB_CLIENT_SECRET': client_secret,
                 'ROTHCOLD_HOST_GITHUB_CALLBACK': callback,
             }
-            host = enabled.enter_context(process(directory, 'host-on', [binary], env=registration_env))
+            host = enabled.enter_context(process(directory, 'host-on', [test_host], env=registration_env))
             wait_port(host, ws_port, 'registration-enabled Host')
             browser_env = dict(os.environ) | {'FIXTURE_ORIGIN': origin, 'FIXTURE_DIR': str(directory),
                                               'FIXTURE_SCREENSHOTS': shots, 'SHOTS': shots}
@@ -206,7 +207,7 @@ def run(directory, node, shots):
             if browser.poll() is not None:
                 print((directory / 'chromium.log').read_text(), end='')
                 raise SystemExit('Chromium exited before reaching the provider-disabled checkpoint')
-        disabled = fixed.enter_context(process(directory, 'host-off', [binary], env=host_env | {
+        disabled = fixed.enter_context(process(directory, 'host-off', [normal_host], env=host_env | {
             'ROTHCOLD_HOST_REGISTRATION': '0',
         }))
         wait_port(disabled, ws_port, 'provider-disabled Host')

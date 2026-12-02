@@ -18,7 +18,10 @@ test -d "$playwright"
 test -x "$chromium"
 [ "$("$node" -v)" = v24.13.0 ] || { echo 'Node v24.13.0 required.' >&2; exit 1; }
 test -f .tools/pnpm/bin/pnpm.cjs || { echo 'Prime the pinned pnpm cache before running this offline test.' >&2; exit 1; }
-docker image inspect postgres:17 >/dev/null  # Use a local image only.
+docker_local() {
+    env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host unix:///var/run/docker.sock "$@"
+}
+docker_local image inspect postgres:17 >/dev/null  # Use a local daemon and image only.
 unshare -Urnm true
 
 scratch=$(mktemp -d /tmp/rothcold-m3-web.XXXXXXXX)
@@ -26,7 +29,7 @@ cleanup() {
     if [ -s "$scratch/postgres.cid" ]; then
         cid=$(cat "$scratch/postgres.cid")
         # Normal PostgreSQL shutdown removes its own socket and lock before Docker removes it.
-        docker stop -t 10 "$cid" >/dev/null && docker rm -v "$cid" >/dev/null || return
+        docker_local stop -t 10 "$cid" >/dev/null && docker_local rm -v "$cid" >/dev/null || return
     fi
     rm -rf -- "$scratch"
 }
@@ -37,21 +40,29 @@ mkdir -m777 "$scratch/pg"
 mkdir -m700 "$scratch/source" "$scratch/tmp" "$scratch/home" "$scratch/host-data" "$scratch/web" "$scratch/mail"
 # Only tracked sources from this checkout, including working-tree edits; never copy caches or profiles.
 git ls-files -z -- server tests | tar -c --null -T - | tar -x -C "$scratch/source"
+build_host() {
+    CARGO_TARGET_DIR="$scratch/target" cargo build --offline --locked \
+        --manifest-path "$scratch/source/server/Cargo.toml" --bin rothcold-agent
+}
+build_host
+install -m700 "$scratch/target/debug/rothcold-agent" "$scratch/host-normal"
 python3 -B tests/host_onboarding_web.py prepare "$scratch"
-CARGO_TARGET_DIR="$scratch/target" cargo build --offline --locked --manifest-path "$scratch/source/server/Cargo.toml" --bin rothcold-agent
+build_host
 script/pnpm install --frozen-lockfile --ignore-scripts --offline
 unshare -Urn script/pnpm build  # Missing build dependencies must fail, not hit the network.
 install -m600 web/server.mjs web/deployment.mjs web/default-web-config.json "$scratch/web"
 cp -R web/dist "$scratch/web/dist"
 
 # PostgreSQL's only shared endpoint is a Unix socket under the disposable mode-0700 parent.
-docker run -d --pull=never --name "${scratch##*/}" --cidfile "$scratch/postgres.cid" --network none \
+docker_local run -d --pull=never --name "${scratch##*/}" --cidfile "$scratch/postgres.cid" --network none \
     --mount "type=bind,source=$scratch/pg,target=/pg" \
     --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=256m \
     --env POSTGRES_DB=onboarding --env POSTGRES_USER=onboarding --env POSTGRES_HOST_AUTH_METHOD=trust \
     postgres:17 -c listen_addresses= -c unix_socket_directories=/var/run/postgresql,/pg >/dev/null
 attempt=0
-until [ -S "$scratch/pg/.s.PGSQL.5432" ] && docker exec "$(cat "$scratch/postgres.cid")" sh -ec \
+# The /proc expression is evaluated inside the PostgreSQL container.
+# shellcheck disable=SC2016
+until [ -S "$scratch/pg/.s.PGSQL.5432" ] && docker_local exec "$(cat "$scratch/postgres.cid")" sh -ec \
     '[ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q -h /pg -d onboarding -U onboarding' 2>/dev/null; do
     attempt=$((attempt + 1))
     [ "$attempt" -lt 45 ] || { echo 'Disposable PostgreSQL did not start.' >&2; exit 1; }
