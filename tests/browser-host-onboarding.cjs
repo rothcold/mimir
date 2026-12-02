@@ -1,0 +1,202 @@
+// Chromium leg of script/test-host-onboarding-web. No request interception or auth shortcuts.
+const assert = require("node:assert/strict");
+const { readFile, writeFile } = require("node:fs/promises");
+const { randomBytes } = require("node:crypto");
+const { join } = require("node:path");
+const { chromium, expect } = require(`${process.env.PLAYWRIGHT_DIR}/test`);
+const { signup, bindEmail, githubSignIn, checkAccountSettings } = require("./browser-hosted-onboarding.cjs");
+const { switchAccounts } = require("./browser-hosted-account-switch.cjs");
+
+const origin = process.env.FIXTURE_ORIGIN;
+const scratch = process.env.FIXTURE_DIR;
+const shots = process.env.FIXTURE_SCREENSHOTS;
+const alpha = "fixture-alpha";
+const beta = "fixture-beta";
+const githubUser = "fixture-orbit";
+const secondEmail = "beta@example.test";
+const originalEmail = "alpha@example.test";
+const newEmail = "alpha-new@example.test";
+const [password, secondPassword] = Array.from({ length: 2 }, () => randomBytes(32).toString("base64url"));
+const githubMessage = "Synthetic GitHub workspace marker";
+const login = (page) => page.getByRole("heading", { name: "Sign in", exact: true });
+const settings = (page) => page.getByRole("link", { name: "Settings", exact: true });
+const create = (page) => page.getByRole("button", { name: "Create account", exact: true });
+const github = (page) => page.getByRole("button", { name: "Continue with GitHub", exact: true });
+const emailSection = (page) => page.getByRole("region", { name: "Email address", exact: true });
+const usernameScreen = (page) => page.getByRole("heading", { name: "Choose a workspace username" });
+const editor = (page) => page.locator("#create [contenteditable=true]");
+let stage = "launch trusted Chromium";
+
+async function screens(page, label) {
+	if (!shots) return;
+	for (const width of [1120, 375]) {
+		await page.setViewportSize({ width, height: 850 });
+		await page.screenshot({ path: join(shots, `${label}-${width}.png`), animations: "disabled", fullPage: true });
+	}
+	await page.setViewportSize({ width: 1120, height: 850 });
+}
+
+async function emailCode(address) {
+	// Read the delivered RFC822 message, not Host metadata, logs, or SQL. Never log the code.
+	const message = await readFile(join(scratch, "mail", `${address}.eml`), "utf8");
+	const body = message.slice(message.indexOf("\r\n\r\n") + 4);
+	const code = /^Your Rothcold Host verification code is: (\d{8})\r?$/m.exec(body)?.[1];
+	assert.ok(code, "Missing verification code in the delivered message");
+	return code;
+}
+
+async function submitPassword(page, name, device) {
+	await login(page).waitFor();
+	await page.getByLabel("Username", { exact: true }).fill(name);
+	await page.getByLabel("Password", { exact: true }).fill(password);
+	await page.getByLabel("Device name (optional)").fill(device);
+	await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+}
+
+async function signOut(page) {
+	await settings(page).click();
+	await page.getByRole("button", { name: "Sign out this device", exact: true }).click();
+	await login(page).waitFor();
+}
+
+async function syntheticConsent(page, choice) {
+	await expect(page.getByRole("heading", { name: "Synthetic GitHub consent" })).toBeVisible();
+	assert.equal(new URL(page.url()).origin, "https://github.com");
+	await page.getByRole("button", { name: `${choice} fixture`, exact: true }).click();
+	await expect(page).toHaveURL(`${origin}/`);
+	assert.equal(await page.evaluate(() => sessionStorage.getItem("rothcold.github-onboarding")), null);
+}
+
+function observeNetwork(context, traffic) {
+	const publicAssets = new Set(["/", "/app.js", "/app.css", "/theme.js", "/backends.json",
+		"/brand/icon-dark.svg", "/brand/icon-light.svg", "/favicon.ico"]);
+	context.on("request", (request) => {
+		const url = new URL(request.url());
+		if (url.protocol === "blob:") return;
+		if (url.origin === origin && request.method() === "GET" && publicAssets.has(url.pathname)
+			&& (!url.search || (url.pathname === "/" && request.isNavigationRequest()
+				&& [...url.searchParams.keys()].every((key) => ["code", "state", "error"].includes(key))))) return;
+		if (url.origin === "https://github.com" && url.pathname === "/login/oauth/authorize"
+			&& ["GET", "POST"].includes(request.method()) && request.isNavigationRequest()) return;
+		traffic.unexpected.push("unexpected HTTP request"); // Do not print any URL with a code or state.
+	});
+	context.on("page", (page) => page.on("websocket", (socket) => {
+		if (socket.url() === `${origin.replace("https:", "wss:")}/noise/official`) traffic.noiseSockets++;
+		else traffic.unexpected.push("unexpected WebSocket");
+	}));
+}
+
+async function main() {
+	assert.match(origin, /^https:\/\/web\.onboarding\.test:[0-9]+$/);
+	const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+	try {
+		const traffic = { unexpected: [], noiseSockets: 0 };
+		const context = await browser.newContext({ viewport: { width: 1120, height: 850 }, permissions: ["notifications"] });
+		const observerContext = await browser.newContext();
+		const providerContext = await browser.newContext({ viewport: { width: 1120, height: 850 } });
+		for (const item of [context, observerContext, providerContext]) observeNetwork(item, traffic);
+		const page = await context.newPage();
+		const observer = await observerContext.newPage();
+		const providerPage = await providerContext.newPage();
+		for (const item of [page, observer, providerPage]) item.setDefaultTimeout(12_000);
+		stage = "open the public site with verified HTTPS and a pinned Noise link";
+		await page.goto(origin);
+		await page.getByText("with a verified Noise pin.", { exact: false }).waitFor();
+
+		stage = "enroll Alpha by SMTP; reject its password before verification";
+		await signup(page, { username: alpha, password, email: originalEmail }, async (address) => {
+			await observer.goto(origin);
+			await submitPassword(observer, alpha, "Synthetic Alpha observer");
+			await expect(observer.locator("#notice")).toBeVisible();
+			await expect(login(observer)).toBeVisible();
+			await expect(settings(observer)).toHaveCount(0);
+			return emailCode(address);
+		});
+		await submitPassword(page, alpha, "Synthetic Alpha enrollment");
+		await settings(page).waitFor();
+		await checkAccountSettings(page, { mode: "registration", hasPassword: true });
+
+		stage = "keep the prior verified email until the new SMTP delivery is confirmed";
+		await bindEmail(page, { current: originalEmail, replacement: newEmail }, async (address) => {
+			await submitPassword(observer, alpha, "Synthetic Alpha observer");
+			await settings(observer).click();
+			await expect(emailSection(observer).getByText(originalEmail, { exact: true })).toBeVisible();
+			await expect(emailSection(observer).getByText(newEmail, { exact: true })).toHaveCount(0);
+			return emailCode(address);
+		});
+		await observer.reload();
+		await expect(emailSection(observer).getByText(newEmail, { exact: true })).toBeVisible();
+		await expect(emailSection(observer).getByText(originalEmail, { exact: true })).toHaveCount(0);
+		await signOut(page);
+
+		stage = "enroll Beta by normal SMTP signup and run the shared same-origin switch";
+		await signup(page, { username: beta, password: secondPassword, email: secondEmail }, emailCode);
+		await switchAccounts(page, { username: alpha, password, secondUsername: beta, secondPassword });
+		await expect(emailSection(page).getByText(secondEmail, { exact: true })).toBeVisible();
+		await screens(page, "same-origin-second-account");
+
+		stage = "deny GitHub consent and cancel an uncompleted first-login username";
+		await providerPage.goto(origin);
+		await github(providerPage).click();
+		await syntheticConsent(providerPage, "Deny");
+		await expect(login(providerPage)).toBeVisible();
+		await expect(providerPage.getByText("GitHub sign-in did not complete.", { exact: false })).toBeVisible();
+		await expect(settings(providerPage)).toHaveCount(0);
+		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), ["denied"]);
+		const consent = (active) => syntheticConsent(active, "Authorize");
+		await githubSignIn(providerPage, { consent, username: null });
+		await expect(settings(providerPage)).toHaveCount(0);
+
+		stage = "enroll GitHub user only after a unique workspace username is chosen";
+		await githubSignIn(providerPage, { consent, occupied: alpha, username: githubUser });
+		await expect(emailSection(providerPage).getByText("No verified email is bound to this account.")).toBeVisible();
+		await providerPage.evaluate(() => { location.hash = "channel/general"; });
+		await editor(providerPage).fill(githubMessage);
+		await editor(providerPage).press("Enter");
+		await providerPage.locator("#turns").getByText(githubMessage, { exact: true }).waitFor();
+		const githubThread = new URL(providerPage.url()).hash;
+		assert.match(githubThread, /^#[a-f0-9-]{36}$/);
+		await signOut(providerPage);
+
+		stage = "return to the original workspace after GitHub renames its email-less login";
+		await writeFile(join(scratch, "github-renamed"), "", { flag: "wx" });
+		await githubSignIn(providerPage, { consent });
+		await expect(usernameScreen(providerPage)).toHaveCount(0);
+		await providerPage.evaluate((thread) => { location.hash = thread; }, githubThread);
+		await expect(providerPage.locator("#turns").getByText(githubMessage, { exact: true })).toBeVisible();
+		await checkAccountSettings(providerPage, { mode: "registration", hasPassword: false });
+		await screens(providerPage, "github-account-settings");
+		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"),
+			["denied", "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-renamed"]);
+		console.log("Chromium passed SMTP enrollment/verification/binding, GitHub deny/cancel/rename, and same-origin account switch.");
+
+		stage = "restart without providers and resume both existing browser devices";
+		await writeFile(join(scratch, "disable-registration"), "", { flag: "wx" });
+		await expect.poll(() => readFile(join(scratch, "registration-disabled")).then(() => true, () => false),
+			{ timeout: 30_000 }).toBe(true);
+		await checkAccountSettings(providerPage, { mode: "providers-disabled", hasPassword: false });
+		await expect(emailSection(providerPage).getByText("No verified email is bound to this account.")).toBeVisible();
+		await checkAccountSettings(observer, { mode: "providers-disabled", hasPassword: true });
+		await expect(emailSection(observer).getByText(newEmail, { exact: true })).toBeVisible();
+		await screens(providerPage, "github-account-settings-registration-off");
+		const guestContext = await browser.newContext();
+		observeNetwork(guestContext, traffic);
+		const guest = await guestContext.newPage();
+		await guest.goto(origin);
+		await expect(login(guest)).toBeVisible();
+		await expect(create(guest)).toHaveCount(0);
+		await expect(github(guest)).toHaveCount(0);
+		assert.deepEqual(traffic.unexpected, []);
+		assert.ok(traffic.noiseSockets > 0, "No same-origin Noise WebSocket was observed");
+		console.log("Chromium passed provider-disabled restart: the same pinned accounts restored with correct password UI and no guest onboarding.");
+	} finally {
+		await browser.close();
+	}
+}
+
+main().catch((error) => {
+	const where = error.stack?.split("\n").find((line) => /browser-host(ed-account-switch|-onboarding)\.cjs:/.test(line));
+	// Playwright errors can include inputs, OAuth URLs and rendered text. Report only the stage/source.
+	console.error(`${error.name}: ${stage}${where ? ` (${where.trim()})` : ""}`);
+	process.exitCode = 1;
+});

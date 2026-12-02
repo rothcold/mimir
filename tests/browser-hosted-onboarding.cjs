@@ -61,51 +61,39 @@ async function bindEmail(page, { current, replacement }, readCode) {
 	await expect(emailSection.getByText(`Verified email: ${replacement}`, { exact: true })).toBeVisible();
 }
 
-async function githubSignIn(page, { returnFromGitHub, occupied, username }) {
+async function githubSignIn(page, { consent, occupied, username }) {
 	await signIn(page).waitFor();
 	const origin = new URL(page.url()).origin;
-	const authorization = "https://github.com/login/oauth/authorize?**";
-	const redirect = async (route) => {
-		const provider = new URL(route.request().url());
-		assert.equal(provider.searchParams.get("redirect_uri"), `${origin}/`);
-		const callback = await returnFromGitHub(provider.searchParams.get("state"));
-		assert.equal(new URL(callback).origin, origin);
-		await route.fulfill({ status: 303, headers: { location: callback } });
-	};
-	await page.route(authorization, redirect);
-	try {
-		await submit(page, "Continue with GitHub");
-		if (username !== undefined) {
-			const field = page.getByLabel("Workspace username", { exact: true });
-			await expect(field).toBeFocused();
-			assert.equal(page.url(), `${origin}/`);
-			assert.equal(await page.evaluate(() => sessionStorage.getItem("rothcold.github-onboarding")), null);
-			await screens(page, "github-username");
-			if (username === null) {
-				await submit(page, "Cancel");
-				await signIn(page).waitFor();
-				await page.reload();
-				await signIn(page).waitFor();
-				return;
-			}
-			if (occupied) {
-				await field.fill(occupied);
-				await submit(page, "Open workspace");
-				await expect(page.locator("#notice")).toContainText("username is already taken");
-				assert.equal(await settings(page).count(), 0);
-			}
-			await field.fill(username);
-			await field.press("Enter");
+	await submit(page, "Continue with GitHub");
+	await consent(page);
+	assert.equal(page.url(), `${origin}/`);
+	assert.equal(await page.evaluate(() => sessionStorage.getItem("rothcold.github-onboarding")), null);
+	if (username !== undefined) {
+		const field = page.getByLabel("Workspace username", { exact: true });
+		await expect(field).toBeFocused();
+		await screens(page, "github-username");
+		if (username === null) {
+			await submit(page, "Cancel");
+			await signIn(page).waitFor();
+			await page.reload();
+			await signIn(page).waitFor();
+			return;
 		}
-		await settings(page).click();
-		await page.getByRole("region", { name: "Email address" }).waitFor();
-		assert.equal(await page.getByRole("heading", { name: "Change password" }).count(), 0);
-		await page.reload();
-		await page.getByRole("region", { name: "Email address" }).waitFor();
-		assert.equal(await page.getByRole("heading", { name: "Change password" }).count(), 0);
-	} finally {
-		await page.unroute(authorization, redirect);
+		if (occupied) {
+			await field.fill(occupied);
+			await submit(page, "Open workspace");
+			await expect(page.locator("#notice")).toContainText("username is already taken");
+			assert.equal(await settings(page).count(), 0);
+		}
+		await field.fill(username);
+		await field.press("Enter");
 	}
+	await settings(page).click();
+	await page.getByRole("region", { name: "Email address" }).waitFor();
+	assert.equal(await page.getByRole("heading", { name: "Change password" }).count(), 0);
+	await page.reload();
+	await page.getByRole("region", { name: "Email address" }).waitFor();
+	assert.equal(await page.getByRole("heading", { name: "Change password" }).count(), 0);
 }
 
 async function checkAccountSettings(page, { mode, hasPassword }) {
