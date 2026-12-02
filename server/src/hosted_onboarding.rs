@@ -35,9 +35,9 @@ pub(crate) enum GuestOutcome {
 }
 
 impl HostedOnboarding {
-    /// Only construct after the Hosted isolation migration has completed. An explicitly invalid
-    /// operator configuration fails startup rather than falling back to another mode.
-    pub(crate) fn enable(browser_origin: Option<&str>) -> io::Result<Option<Self>> {
+    /// Validate opted-in settings before workspace changes, without contacting providers.
+    /// Expose these handlers only after the Hosted isolation schema is ready.
+    pub(crate) fn preflight(browser_origin: Option<&str>) -> io::Result<Option<Self>> {
         match env::var(REGISTRATION) {
             Err(env::VarError::NotPresent) => return Ok(None),
             Ok(value) if value == "0" => return Ok(None),

@@ -30,11 +30,12 @@ const INTEGRATION_HOST: &str = "hermes.fixture.example:8443";
 struct Workspace {
     dir: PathBuf,
     dsn: String,
+    binary: PathBuf,
 }
 
 impl Workspace {
     fn command(&self) -> Command {
-        let mut cmd = Command::new(BINARY);
+        let mut cmd = Command::new(&self.binary);
         cmd.env_clear()
             .env("ROTHCOLD_AGENT_MODE", "hosted")
             .env("ROTHCOLD_HOST_DATA_DIR", &self.dir)
@@ -635,9 +636,7 @@ fn assert_private_tree(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires script/test-host-runtime disposable PG 17 and network namespace"]
-fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result<()> {
+fn disposable_pg_socket() -> io::Result<String> {
     let outer = env::var("ROTHCOLD_HOST_RUNTIME_TEST_NETNS").map_err(io::Error::other)?;
     let namespace = fs::read_link("/proc/self/ns/net")?;
     assert_ne!(
@@ -647,8 +646,124 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     );
     let socket = env::var("ROTHCOLD_HOST_RUNTIME_TEST_PG_SOCKET").map_err(io::Error::other)?;
     assert!(socket.starts_with("/tmp/rothcold-runtime.") && socket.ends_with("/socket"));
+    Ok(socket)
+}
+
+fn legacy_snapshot(db: &mut rothcold_host_store::postgres::Client) -> io::Result<String> {
+    let row = db
+        .query_one(
+            "SELECT jsonb_build_object(
+            'versions', (SELECT jsonb_agg(version ORDER BY version) FROM public.host_schema),
+            'account', (SELECT to_jsonb(a) FROM public.host_account a),
+            'thread', (SELECT to_jsonb(t) FROM public.host_threads t),
+            'turn', (SELECT to_jsonb(t) FROM public.host_turns t),
+            'integration', (SELECT to_jsonb(i) FROM public.host_integration i),
+            'push', (SELECT to_jsonb(p) FROM public.host_push_handles p)
+         )::text",
+            &[],
+        )
+        .map_err(io::Error::other)?;
+    row.try_get(0).map_err(io::Error::other)
+}
+
+#[test]
+#[ignore = "requires script/test-host-runtime disposable PG 17, network namespace and v6 binary"]
+fn invalid_onboarding_config_leaves_v6_usable() -> io::Result<()> {
+    use rothcold_host_store::postgres::{Client as PgClient, NoTls};
+    let socket = disposable_pg_socket()?;
+    let database = format!("preflight_{}", Uuid::new_v4().simple());
+    PgClient::connect(
+        &format!("host={socket} user=postgres dbname=postgres sslmode=disable"),
+        NoTls,
+    )
+    .and_then(|mut admin| admin.batch_execute(&format!("CREATE DATABASE {database}")))
+    .map_err(io::Error::other)?;
+    let old_binary = env::var_os("ROTHCOLD_HOST_RUNTIME_TEST_M2_BINARY")
+        .ok_or_else(|| io::Error::other("missing v6 fixture executable"))?;
+    let temp = tempfile::tempdir()?;
+    let mut workspace = Workspace {
+        binary: old_binary.into(),
+        dir: temp.path().join("workspace"),
+        dsn: format!("host={socket} user=postgres dbname={database} sslmode=disable"),
+    };
+    let pin = workspace.pin()?;
+    workspace.administer(&["create-account", USERNAME], PASSWORD)?;
+    let mut db = PgClient::connect(&workspace.dsn, NoTls).map_err(io::Error::other)?;
+    db.batch_execute(
+        "INSERT INTO host_threads(id,channel,original_channel,title)
+            VALUES ('00000000-0000-4000-8000-000000000001','general','general','fixture thread');
+         UPDATE host_integration SET generation=5,epoch=7,connection=decode(repeat('11',32),'hex');
+         INSERT INTO host_turns(id,chat,text,state,origin,claim_id,claim_generation,claim_epoch,claim_handle)
+            VALUES ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001',
+                'fixture opening','accepted','start','00000000-0000-4000-8000-000000000003',5,7,decode(repeat('11',32),'hex'));
+         INSERT INTO host_push_handles(verifier,expires_at) VALUES (decode(repeat('22',32),'hex'), 4102444800)",
+    ).map_err(io::Error::other)?;
+    let before = legacy_snapshot(&mut db)?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&before)?["versions"],
+        json!([1, 2, 3, 4, 5, 6])
+    );
+    let workspace_entries = || -> io::Result<Vec<_>> {
+        let mut entries: Vec<_> = fs::read_dir(&workspace.dir)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<io::Result<_>>()?;
+        entries.sort();
+        Ok(entries)
+    };
+    let entries_before = workspace_entries()?;
+    let old_binary = std::mem::replace(&mut workspace.binary, BINARY.into());
+    let output = workspace
+        .command()
+        .env("ROTHCOLD_HOST_REGISTRATION", "1")
+        .env(
+            "ROTHCOLD_HOST_ONBOARDING_KEY",
+            base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, [41; 32]),
+        )
+        .envs([
+            ("ROTHCOLD_HOST_SMTP_HOST", "mail.fixture.invalid"),
+            ("ROTHCOLD_HOST_SMTP_PORT", "465"),
+            ("ROTHCOLD_HOST_SMTP_TLS", "implicit"),
+            ("ROTHCOLD_HOST_SMTP_USERNAME", "fixture-user"),
+            ("ROTHCOLD_HOST_SMTP_PASSWORD", "fixture-password"),
+            ("ROTHCOLD_HOST_SMTP_FROM", "signup@example.test"),
+            ("ROTHCOLD_HOST_GITHUB_CLIENT_ID", "fixture-client"),
+            ("ROTHCOLD_HOST_GITHUB_CLIENT_SECRET", "fixture-secret"),
+            (
+                "ROTHCOLD_HOST_GITHUB_CALLBACK",
+                "https://unmatched.fixture.invalid/",
+            ),
+        ])
+        .output()?;
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ROTHCOLD_HOST_GITHUB_CALLBACK"));
+    let row = db.query_one("SELECT to_regnamespace('rothcold_host') IS NULL AND to_regnamespace('rothcold_onboarding') IS NULL", &[]).map_err(io::Error::other)?;
+    assert!(
+        row.get::<_, bool>(0),
+        "invalid settings must not install the isolated or onboarding schema"
+    );
+    assert!(
+        legacy_snapshot(&mut db)? == before,
+        "invalid settings must not change v6 records, version or in-flight claim"
+    );
+    assert_eq!(workspace_entries()?, entries_before);
+
+    workspace.binary = old_binary;
+    let (_old, addr, _, _) = workspace.serve()?;
+    let (mut owner, _, _) = login(addr, pin, PASSWORD)?;
+    assert!(matches!(request(&mut owner, Request::LatestHistory {
+        chat: "00000000-0000-4000-8000-000000000001".into(), older: None,
+    })?, Outcome::LatestHistory { page } if page.items.len() == 1 && matches!(page.items[0].turn.state, v1::TurnState::Unknown)));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires script/test-host-runtime disposable PG 17 and network namespace"]
+fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result<()> {
+    let socket = disposable_pg_socket()?;
     let temp = tempfile::tempdir()?;
     let workspace = Workspace {
+        binary: BINARY.into(),
         dir: temp.path().join("workspace"),
         dsn: format!("host={socket} user=postgres dbname=postgres sslmode=disable"),
     };
@@ -952,6 +1067,7 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
 
     // Same PostgreSQL workspace with deliberately separate pins verifies responder scoping.
     let separate = Workspace {
+        binary: BINARY.into(),
         dir: temp.path().join("separate"),
         dsn: workspace.dsn.clone(),
     };

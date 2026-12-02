@@ -12,6 +12,12 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+# Build the last v6 source separately; the test must verify the actual old binary can still open the database.
+git archive --output="$scratch/m2.tar" 3d68cc97313af98b103c3367f6b92c911ffb1a92 server tests
+mkdir "$scratch/m2"
+tar -xf "$scratch/m2.tar" -C "$scratch/m2"
+cargo build --locked --offline --manifest-path "$scratch/m2/server/Cargo.toml" --target-dir "$scratch/m2-target" --bin rothcold-agent
+export ROTHCOLD_HOST_RUNTIME_TEST_M2_BINARY="$scratch/m2-target/debug/rothcold-agent"
 mkdir "$scratch/socket"
 chmod 777 "$scratch/socket"
 container=$(docker run -d --pull=never --network none --name "rothcold-host-runtime-${scratch##*.}" \
@@ -27,6 +33,8 @@ export ROTHCOLD_HOST_RUNTIME_TEST_PG_SOCKET="$scratch/socket"
 export ROTHCOLD_HOST_RUNTIME_TEST_NETNS="$(readlink /proc/self/ns/net)"
 timeout 120 unshare -Urn sh -ec '
     ip link set lo up
+    cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
+        -- --exact hosted_runtime::invalid_onboarding_config_leaves_v6_usable --ignored
     cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
         -- --exact hosted_runtime::normal_binary_scopes_hosted_devices_and_persists_pg_workspace --ignored
     exec cargo test --locked --offline --manifest-path server/Cargo.toml --bin rothcold-agent \

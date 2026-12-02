@@ -100,6 +100,8 @@ async fn serve() -> io::Result<()> {
     let integration_bind = integration_bind(&required(INTEGRATION_BIND)?)?;
     let integration_host = integration_authority(&required(INTEGRATION_HOST)?)?;
     let dsn = required(DATABASE_URL)?;
+    let onboarding =
+        HostedOnboarding::preflight(config.browser.as_ref().map(|browser| browser.origin()))?;
     let dir = data_dir()?;
     let _workspace = identity::workspace_lock(&dir)?;
     let identity = identity::load_required(&dir)?;
@@ -115,7 +117,6 @@ async fn serve() -> io::Result<()> {
         .run(|host| host.recover_attachment_paths(noise::recover_hosted_paths))
         .await
         .map_err(service_error)?;
-    let onboarding = HostedOnboarding::enable(ws.as_ref().map(|(_, config)| config.origin()))?;
     let router = hosted_bridge::router(state.clone(), integration_host);
     let service = Service::new_hosted(state, identity, onboarding);
     println!(
