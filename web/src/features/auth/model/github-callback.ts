@@ -1,5 +1,6 @@
 const pendingKey = "rothcold.github-onboarding";
 const githubIssuer = "https://github.com/login/oauth";
+const githubCallbackPath = "/auth/callback";
 
 export type GitHubCallback =
 	| { scope: string; nonce: number[]; state: string; code: string }
@@ -14,10 +15,14 @@ export function discardPendingGitHubIntent() {
 }
 
 export function takeGitHubCallback(): GitHubCallback | undefined {
-	const params = new URLSearchParams(location.search);
+	const { pathname, search, hash } = location;
+	const params = new URLSearchParams(search);
 	if (
-		location.pathname !== "/" ||
-		!["code", "state", "error"].some((key) => params.has(key))
+		pathname !== githubCallbackPath &&
+		!(
+			pathname === "/" &&
+			["code", "state", "error"].some((key) => params.has(key))
+		)
 	) {
 		discardPendingGitHubIntent();
 		return;
@@ -34,7 +39,10 @@ export function takeGitHubCallback(): GitHubCallback | undefined {
 		if (
 			(issuer === undefined || issuer === githubIssuer) &&
 			extraIssuer === undefined &&
+			!hash &&
 			pending &&
+			// Records created by the old Web client are valid only at the old callback path.
+			pathname === (pending.path === undefined ? "/" : pending.path) &&
 			typeof pending.scope === "string" &&
 			Array.isArray(pending.nonce) &&
 			pending.nonce.length === 32 &&
@@ -70,6 +78,13 @@ export function redirectToGitHub(
 ) {
 	const target = URL.parse(url);
 	const state = target?.searchParams.get("state");
+	const redirect = target?.searchParams.get("redirect_uri");
+	const path =
+		redirect === `${location.origin}${githubCallbackPath}`
+			? githubCallbackPath
+			: redirect === `${location.origin}/`
+				? "/"
+				: undefined;
 	if (
 		target?.origin !== "https://github.com" ||
 		target.pathname !== "/login/oauth/authorize" ||
@@ -77,7 +92,7 @@ export function redirectToGitHub(
 		target.password ||
 		target.hash ||
 		target.searchParams.getAll("redirect_uri").length !== 1 ||
-		target.searchParams.get("redirect_uri") !== `${location.origin}/` ||
+		!path ||
 		target.searchParams.getAll("state").length !== 1 ||
 		!state ||
 		!Number.isSafeInteger(expires) ||
@@ -89,7 +104,7 @@ export function redirectToGitHub(
 	// Only a short-lived correlation record crosses the provider navigation, not a code or proof.
 	sessionStorage.setItem(
 		pendingKey,
-		JSON.stringify({ scope, nonce, state, expires }),
+		JSON.stringify({ scope, nonce, state, expires, path }),
 	);
 	location.assign(target.href);
 }

@@ -11,6 +11,7 @@ use lettre::{
     },
 };
 use reqwest::{Client, Response, Url, redirect::Policy};
+use rothcold_host_store::onboarding::GithubCallbackPath;
 use serde::{Deserialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
@@ -44,7 +45,8 @@ pub(super) struct Github {
     http: Client,
     client_id: String,
     client_secret: Zeroizing<String>,
-    callback: String,
+    browser_origin: String,
+    pub(super) callback_path: GithubCallbackPath,
     token_url: Url,
     user_url: Url,
 }
@@ -108,10 +110,8 @@ impl Providers {
         if !opaque(&client_secret, 256) {
             return Err(setting(GITHUB_CLIENT_SECRET));
         }
-        let callback = get(GITHUB_CALLBACK)?;
-        if !valid_callback(browser_origin, &callback) {
-            return Err(setting(GITHUB_CALLBACK));
-        }
+        let callback_path = callback_path(browser_origin, &get(GITHUB_CALLBACK)?)
+            .ok_or_else(|| setting(GITHUB_CALLBACK))?;
         let http = github_client(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
             .map_err(|_| io::Error::other("Cannot initialize GitHub TLS client"))?;
         Ok(Self {
@@ -120,7 +120,8 @@ impl Providers {
                 http,
                 client_id,
                 client_secret,
-                callback,
+                browser_origin: browser_origin.into(),
+                callback_path,
                 token_url: Url::parse(GITHUB_TOKEN).expect("fixed GitHub endpoint"),
                 user_url: Url::parse(GITHUB_USER).expect("fixed GitHub endpoint"),
             }),
@@ -165,11 +166,16 @@ impl Smtp {
 }
 
 impl Github {
+    fn callback_uri(&self, path: GithubCallbackPath) -> String {
+        format!("{}{}", self.browser_origin, path.as_str())
+    }
+
     pub(super) fn authorize_url(&self, state: &str, s256_challenge: &str) -> String {
         let mut url = Url::parse(GITHUB_AUTHORIZE).expect("fixed GitHub endpoint");
+        let callback = self.callback_uri(self.callback_path);
         url.query_pairs_mut().extend_pairs([
             ("client_id", self.client_id.as_str()),
-            ("redirect_uri", self.callback.as_str()),
+            ("redirect_uri", callback.as_str()),
             ("scope", ""),
             ("state", state),
             ("code_challenge", s256_challenge),
@@ -178,10 +184,16 @@ impl Github {
         url.into()
     }
 
-    pub(super) async fn identify(&self, code: &str, verifier: &str) -> Result<i64, ProviderError> {
+    pub(super) async fn identify(
+        &self,
+        code: &str,
+        verifier: &str,
+        callback_path: GithubCallbackPath,
+    ) -> Result<i64, ProviderError> {
         if !opaque(code, 512) {
             return Err(ProviderError);
         }
+        let callback = self.callback_uri(callback_path);
         let token = self
             .http
             .post(self.token_url.clone())
@@ -190,7 +202,7 @@ impl Github {
                 ("client_id", self.client_id.as_str()),
                 ("client_secret", self.client_secret.as_str()),
                 ("code", code),
-                ("redirect_uri", self.callback.as_str()),
+                ("redirect_uri", callback.as_str()),
                 ("code_verifier", verifier),
             ])
             .send()
@@ -320,18 +332,24 @@ fn dns_name(value: &str) -> bool {
         })
 }
 
-fn valid_callback(origin: &str, callback: &str) -> bool {
-    callback.strip_suffix('/') == Some(origin)
-        && Url::parse(callback).is_ok_and(|url| {
-            url.scheme() == "https"
-                && url.as_str() == callback
-                && url.host_str().is_some_and(dns_name)
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.path() == "/"
-                && url.query().is_none()
-                && url.fragment().is_none()
-        })
+fn callback_path(origin: &str, callback: &str) -> Option<GithubCallbackPath> {
+    let path = [
+        GithubCallbackPath::AuthCallback,
+        GithubCallbackPath::LegacyRoot,
+    ]
+    .into_iter()
+    .find(|path| callback.strip_prefix(origin) == Some(path.as_str()))?;
+    let url = Url::parse(callback).ok()?;
+    (url.scheme() == "https"
+        && url.as_str() == callback
+        && url.origin().ascii_serialization() == origin
+        && url.host_str().is_some_and(dns_name)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == path.as_str()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(path)
 }
 
 pub(super) fn mail_address(value: &str) -> Option<Address> {

@@ -345,8 +345,13 @@ impl HostedOnboarding {
             .ok_or(HostedError::Unauthorized)?;
         let nonce = Zeroizing::new(nonce);
         let key = self.key.clone();
+        let callback_path = github.callback_path;
         let intent = host
-            .run(move |host| host.store().onboarding(&key, &pin).github_begin(&nonce))
+            .run(move |host| {
+                host.store()
+                    .onboarding(&key, &pin)
+                    .github_begin(&nonce, callback_path)
+            })
             .await?;
         Ok(Outcome::GithubAuthorize {
             url: github.authorize_url(&intent.state, &intent.s256_challenge),
@@ -383,7 +388,7 @@ impl HostedOnboarding {
             })
             .await?;
         let id = github
-            .identify(&code, &context.code_verifier)
+            .identify(&code, &context.code_verifier, context.callback_path)
             .await
             .map_err(|_| {
                 HostedError::Invalid("GitHub sign-in could not be verified; start again")

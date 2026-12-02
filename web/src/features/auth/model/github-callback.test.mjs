@@ -8,7 +8,10 @@ const nonce = Array(32).fill(7);
 const state = "synthetic-state";
 const code = "synthetic-code";
 const issuer = encodeURIComponent("https://github.com/login/oauth");
-const authorize = `https://github.com/login/oauth/authorize?redirect_uri=${encodeURIComponent(`${origin}/`)}&state=${state}`;
+const callbackPath = "/auth/callback";
+const authorizeAt = (path) =>
+	`https://github.com/login/oauth/authorize?redirect_uri=${encodeURIComponent(`${origin}${path}`)}&state=${state}`;
+const authorize = authorizeAt(callbackPath);
 const expires = () => Math.ceil(Date.now() / 1000) + 60;
 
 function browser(t) {
@@ -47,16 +50,18 @@ function browser(t) {
 	return { location, history, data };
 }
 
-test("GitHub root callback is scrubbed, correlated and consumed only once", (t) => {
+test("GitHub dedicated callback is scrubbed, correlated and consumed only once", (t) => {
 	const { location, history, data } = browser(t);
 	redirectToGitHub(scope, nonce, authorize, expires());
 	assert.deepEqual(location.assign.mock.calls[0].arguments, [authorize]);
 	assert.deepEqual(Object.keys(JSON.parse([...data.values()][0])).sort(), [
 		"expires",
 		"nonce",
+		"path",
 		"scope",
 		"state",
 	]);
+	location.pathname = callbackPath;
 	location.search = `?code=${code}&state=${state}`;
 	assert.deepEqual(takeGitHubCallback(), { scope, nonce, state, code });
 	assert.deepEqual(history.replaceState.mock.calls[0].arguments, [
@@ -68,9 +73,11 @@ test("GitHub root callback is scrubbed, correlated and consumed only once", (t) 
 	assert.deepEqual(takeGitHubCallback(), { cancelled: true });
 });
 
-test("GitHub root callback accepts the exact optional issuer without returning it for exchange", (t) => {
+test("a pre-upgrade tab accepts the exact optional issuer on the legacy root only", (t) => {
 	const { location, history, data } = browser(t);
-	redirectToGitHub(scope, nonce, authorize, expires());
+	redirectToGitHub(scope, nonce, authorizeAt("/"), expires());
+	const [key] = [...data.keys()];
+	data.set(key, JSON.stringify({ scope, nonce, state, expires: expires() }));
 	location.search = `?code=${code}&state=${state}&iss=${issuer}`;
 	assert.deepEqual(takeGitHubCallback(), { scope, nonce, state, code });
 	assert.deepEqual(history.replaceState.mock.calls[0].arguments, [
@@ -81,8 +88,9 @@ test("GitHub root callback accepts the exact optional issuer without returning i
 	assert.equal(data.size, 0);
 });
 
-test("GitHub root callback scrubs and consumes intents with invalid or duplicate issuers", (t) => {
+test("GitHub callback scrubs and consumes intents with invalid or duplicate issuers", (t) => {
 	const { location, history, data } = browser(t);
+	location.pathname = callbackPath;
 	const badIssuers = [
 		"iss=",
 		"iss=https://other.example.test/login/oauth",
@@ -104,6 +112,7 @@ test("GitHub root callback scrubs and consumes intents with invalid or duplicate
 
 test("GitHub pending state rejects wrong, ambiguous, expired and denied callbacks", (t) => {
 	const { location, history, data } = browser(t);
+	location.pathname = callbackPath;
 	for (const search of [
 		`?code=${code}&state=wrong&iss=${issuer}`,
 		`?code=${code}&state=&iss=${issuer}`,
@@ -135,13 +144,58 @@ test("returning without a callback abandons the pending GitHub intent", (t) => {
 	assert.deepEqual(takeGitHubCallback(), { cancelled: true });
 });
 
-test("only GitHub's exact HTTPS authorization page and this site's exact root redirect", (t) => {
+test("GitHub does not exchange a code on the other callback path or with a fragment", (t) => {
+	const { location, history, data } = browser(t);
+	location.search = `?code=${code}&state=${state}`;
+	for (const [expected, actual, hash] of [
+		[callbackPath, "/", ""],
+		["/", callbackPath, ""],
+		[callbackPath, callbackPath, "#fragment"],
+	]) {
+		redirectToGitHub(scope, nonce, authorizeAt(expected), expires());
+		if (expected === "/") {
+			const [key] = [...data.keys()];
+			data.set(
+				key,
+				JSON.stringify({ scope, nonce, state, expires: expires() }),
+			);
+		}
+		location.pathname = actual;
+		location.hash = hash;
+		assert.deepEqual(takeGitHubCallback(), { cancelled: true });
+		assert.equal(data.size, 0);
+	}
+	assert.equal(history.replaceState.mock.callCount(), 3);
+});
+
+test("opening the dedicated callback without a query cancels without restoring a session", (t) => {
+	const { location, history, data } = browser(t);
+	redirectToGitHub(scope, nonce, authorize, expires());
+	location.pathname = callbackPath;
+	assert.deepEqual(takeGitHubCallback(), { cancelled: true });
+	assert.deepEqual(history.replaceState.mock.calls[0].arguments, [
+		null,
+		"",
+		"/",
+	]);
+	assert.equal(data.size, 0);
+	location.pathname = "/";
+	assert.equal(takeGitHubCallback(), undefined);
+});
+
+test("only GitHub's exact HTTPS authorization page and this site's two exact redirect URIs", (t) => {
 	const { location, data } = browser(t);
 	for (const url of [
 		authorize.replace("github.com", "github.com.evil.test"),
 		authorize.replace("https://github.com", "http://github.com"),
 		authorize.replace("/oauth/authorize", "/oauth/access_token"),
-		authorize.replace("example.test%2F", "example.test%2Fcallback"),
+		authorizeAt("/callback"),
+		authorizeAt("/auth/callback/"),
+		authorizeAt("/auth/%63allback"),
+		authorizeAt("/auth/other/../callback"),
+		authorizeAt("/auth/callback?"),
+		authorizeAt("/auth/callback#fragment"),
+		authorize.replace("example.test", "other.example.test"),
 		`${authorize}&redirect_uri=${encodeURIComponent(`${origin}/`)}`,
 		`${authorize}&state=duplicate`,
 		`${authorize}#fragment`,

@@ -53,10 +53,16 @@ assets.set("/backends.json", {
 });
 
 const githubIssuer = "https://github.com/login/oauth";
+const githubCallbackPath = "/auth/callback";
 
 function isGitHubCallback(target) {
-	if (!publicConfig.official || !target.startsWith("/?")) return false;
-	const params = new URLSearchParams(target.slice(2));
+	if (!publicConfig.official) return false;
+	if (target === githubCallbackPath) return true;
+	const split = target.indexOf("?");
+	if (split < 0 || target.includes("#")) return false;
+	const path = target.slice(0, split);
+	if (path !== githubCallbackPath && path !== "/") return false;
+	const params = new URLSearchParams(target.slice(split + 1));
 	const [issuer, extraIssuer] = params.getAll("iss");
 	return (
 		(params.has("code") || params.has("error") || params.has("state")) &&
@@ -90,9 +96,8 @@ const server = createServer(
 		res.setHeader("Referrer-Policy", "no-referrer");
 		res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 		res.setHeader("Cache-Control", "no-store");
-		const asset =
-			req.method === "GET" &&
-			assets.get(isGitHubCallback(req.url) ? "/" : req.url);
+		const callback = req.method === "GET" && isGitHubCallback(req.url);
+		const asset = req.method === "GET" && assets.get(callback ? "/" : req.url);
 		if (!only(req, "host", origin.host)) res.writeHead(403).end();
 		else if (asset)
 			res.writeHead(200, { "Content-Type": asset.type }).end(asset.body);

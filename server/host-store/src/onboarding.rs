@@ -51,6 +51,29 @@ pub struct MailChallenge {
     pub code: Zeroizing<String>,
 }
 
+#[derive(Clone, Copy)]
+pub enum GithubCallbackPath {
+    LegacyRoot,
+    AuthCallback,
+}
+
+impl GithubCallbackPath {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LegacyRoot => "/",
+            Self::AuthCallback => "/auth/callback",
+        }
+    }
+
+    fn state_domain(self) -> &'static [u8] {
+        match self {
+            // Keep pre-upgrade intent IDs and their derived PKCE verifiers valid.
+            Self::LegacyRoot => b"github-state",
+            Self::AuthCallback => b"github-state-auth-callback",
+        }
+    }
+}
+
 pub struct OAuthIntent {
     pub state: String,
     pub s256_challenge: String,
@@ -66,6 +89,7 @@ pub struct GithubProof {
 pub struct GithubExchangeContext {
     nonce: Key,
     pub code_verifier: Zeroizing<String>,
+    pub callback_path: GithubCallbackPath,
 }
 
 pub enum GithubEnrollment<'a> {
@@ -380,7 +404,11 @@ impl Onboarding<'_> {
         result
     }
 
-    pub fn github_begin(&mut self, client_nonce: &Key) -> Result<OAuthIntent> {
+    pub fn github_begin(
+        &mut self,
+        client_nonce: &Key,
+        callback_path: GithubCallbackPath,
+    ) -> Result<OAuthIntent> {
         if client_nonce.iter().all(|byte| *byte == 0) {
             return Err(Error::Invalid("Invalid login intent"));
         }
@@ -414,7 +442,9 @@ impl Onboarding<'_> {
             3,
         )?;
         let state = random::<32>()?;
-        let id = self.key.mac(b"github-state", &[self.pin, &state]);
+        let id = self
+            .key
+            .mac(callback_path.state_domain(), &[self.pin, &state]);
         let verifier = verifier(self.key, &id, &nonce);
         let s256_challenge =
             URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, verifier.as_bytes()));
@@ -438,19 +468,27 @@ impl Onboarding<'_> {
         state: &str,
     ) -> Result<GithubExchangeContext> {
         let state = token(state)?;
-        let id = self.key.mac(b"github-state", &[self.pin, &state]);
         let nonce = self.key.mac(b"github-nonce", &[self.pin, client_nonce]);
         let mut tx = self.store.client.transaction()?;
         lock(&mut tx)?;
         let now = auth::now();
-        if tx.execute("DELETE FROM rothcold_onboarding.oauth_intents WHERE id=$1 AND nonce=$2 AND expires_at>$3", &[&&id[..], &&nonce[..], &now])? != 1 {
-            return Err(Error::Unauthorized);
+        for callback_path in [
+            GithubCallbackPath::AuthCallback,
+            GithubCallbackPath::LegacyRoot,
+        ] {
+            let id = self
+                .key
+                .mac(callback_path.state_domain(), &[self.pin, &state]);
+            if tx.execute("DELETE FROM rothcold_onboarding.oauth_intents WHERE id=$1 AND nonce=$2 AND expires_at>$3", &[&&id[..], &&nonce[..], &now])? == 1 {
+                tx.commit()?;
+                return Ok(GithubExchangeContext {
+                    nonce,
+                    code_verifier: verifier(self.key, &id, &nonce),
+                    callback_path,
+                });
+            }
         }
-        tx.commit()?;
-        Ok(GithubExchangeContext {
-            nonce,
-            code_verifier: verifier(self.key, &id, &nonce),
-        })
+        Err(Error::Unauthorized)
     }
 
     pub fn github_verified(
