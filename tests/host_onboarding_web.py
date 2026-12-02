@@ -195,7 +195,7 @@ def run(directory, node, shots):
             host = enabled.enter_context(process(directory, 'host-on', [binary], env=registration_env))
             wait_port(host, ws_port, 'registration-enabled Host')
             browser_env = dict(os.environ) | {'FIXTURE_ORIGIN': origin, 'FIXTURE_DIR': str(directory),
-                                              'FIXTURE_SCREENSHOTS': shots}
+                                              'FIXTURE_SCREENSHOTS': shots, 'SHOTS': shots}
             browser = fixed.enter_context(process(directory, 'chromium', [node, test_dir / 'browser-host-onboarding.cjs'],
                                                   env=browser_env))
 

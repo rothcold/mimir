@@ -40,7 +40,7 @@ git ls-files -z -- server tests | tar -c --null -T - | tar -x -C "$scratch/sourc
 python3 -B tests/host_onboarding_web.py prepare "$scratch"
 CARGO_TARGET_DIR="$scratch/target" cargo build --offline --locked --manifest-path "$scratch/source/server/Cargo.toml" --bin rothcold-agent
 script/pnpm install --frozen-lockfile --ignore-scripts --offline
-script/pnpm build
+unshare -Urn script/pnpm build  # Missing build dependencies must fail, not hit the network.
 install -m600 web/server.mjs web/deployment.mjs web/default-web-config.json "$scratch/web"
 cp -R web/dist "$scratch/web/dist"
 
