@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import select
 import shutil
 import socket
 import stat
@@ -59,49 +58,9 @@ def check_dir(path):
         raise SetupRefused('Use the existing user-owned Hermes profile, not a shared writable directory.')
 
 
-def process_ancestors():
-    pid = os.getpid()
-    while pid > 1:
-        proc = Path('/proc') / str(pid)
-        yield proc
-        # /proc stat places the parent after the closing parenthesis of the process name.
-        stat_line = (proc / 'stat').read_text()
-        pid = int(stat_line.rsplit(')', 1)[-1].split()[1])
-
-
-def native_chat_ancestor(home):
-    """An import can set _HERMES_GATEWAY in CLI chat; trust its actual local launcher, not that marker."""
-    launcher = Path(sys.executable).parent / 'hermes'
-    matched = False
-    try:
-        for proc in process_ancestors():
-            if proc.stat().st_uid != os.getuid():
-                break
-            with (proc / 'cmdline').open('rb') as stream:
-                argv = stream.read(65536).split(b'\0')
-            if len(argv) < 3 or not argv[1] or not os.path.samefile(proc / 'exe', sys.executable):
-                continue
-            invoked = Path(os.fsdecode(argv[1]))
-            if not invoked.is_absolute():
-                invoked = proc / 'cwd' / invoked
-            if invoked.resolve() != launcher.resolve():
-                continue
-            # A nested local chat under a Gateway does not acquire installer permission.
-            if argv[2] == b'gateway':
-                return False
-            if argv[2] == b'chat':
-                with (proc / 'environ').open('rb') as stream:
-                    entries = stream.read(1024 * 1024).split(b'\0')
-                launch_home = next((entry[12:] for entry in entries if entry.startswith(b'HERMES_HOME=')), b'')
-                if launch_home and Path(os.fsdecode(launch_home)).resolve(strict=True) == home.resolve(strict=True):
-                    matched = True
-    except (OSError, ValueError, IndexError):
-        return False
-    return matched
-
-
 def authorize_local_context(home):
     """Hermes exports these context guards to the local execution tool, not as grant authority."""
+    from gateway.control_socket import identify_gateway
     from hermes_constants import profile_name_for_home
 
     env = os.environ
@@ -110,10 +69,8 @@ def authorize_local_context(home):
         'HERMES_SESSION_PARENT_CHAT_ID', 'HERMES_SESSION_THREAD_ID',
     )):
         raise SetupRefused('Rothcold setup is not allowed in delegated, background, or nested sessions.')
-    if (env.get('HERMES_SESSION_PLATFORM') not in (None, '', 'cli', 'local')
-            or (env.get('_HERMES_GATEWAY') and not native_chat_ancestor(home))):
+    if env.get('HERMES_SESSION_PLATFORM') not in (None, '', 'cli', 'local') or env.get('_HERMES_GATEWAY'):
         raise SetupRefused('Use the current profile’s authorized local Hermes installer outside the Gateway.')
-    from gateway.control_socket import identify_gateway
     identity = identify_gateway(home, timeout=2)
     if identity and type(identity.get('pid')) is int and gateway_is_ancestor(identity['pid']):
         raise SetupRefused('Use the current profile’s authorized local Hermes installer outside the Gateway.')
@@ -192,10 +149,17 @@ def load_release(wheel):
 
 def gateway_is_ancestor(pid):
     """Reject a terminal child of the live gateway even if it lost a Hermes env marker."""
-    try:
-        return any(proc.name == str(pid) for proc in process_ancestors())
-    except (OSError, ValueError, IndexError):
-        return True
+    ancestor = os.getpid()
+    while ancestor > 1:
+        if ancestor == pid:
+            return True
+        try:
+            # /proc stat places the parent after the closing parenthesis of the process name.
+            stat_line = (Path('/proc') / str(ancestor) / 'stat').read_text()
+            ancestor = int(stat_line.rsplit(')', 1)[-1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return True
+    return False
 
 
 def gateway_target(home):
@@ -214,15 +178,12 @@ def gateway_target(home):
     return identity['instance_id']
 
 
-async def handoff(wheel, expected_instance, ready_fd):
+async def handoff(wheel, expected_instance):
     home, _, store, _, _, _ = load_release(wheel)
     from gateway.control_socket import pause_gateway_for_update, query_gateway_control
 
     if gateway_target(home) != expected_instance:
         return
-    # The invoking bootstrap stays alive until we independently verified its real ancestry.
-    os.write(ready_fd, b'1')
-    os.close(ready_fd)
     with store.locked('handoff'):
         # Approval requires the human to have received and opened the public link. No pause is
         # requested before it, and Hermes waits for all foreground/background work to go idle.
@@ -279,26 +240,10 @@ def safe_label(name):
     return ''.join(ch for ch in name if ch.isascii() and (ch.isalnum() or ch in '-.'))[:45] or 'Local profile'
 
 
-def start_handoff(target):
-    ready, notification = os.pipe()
-    try:
-        try:
-            worker = subprocess.Popen([sys.executable, '-I', str(Path(sys.argv[0]).absolute()), '--handoff',
-                                       str(Path(sys.argv[1]).absolute()), target, str(notification)],
-                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                      pass_fds=(notification,), start_new_session=True)
-        finally:
-            os.close(notification)
-        if not select.select([ready], [], [], 10)[0] or os.read(ready, 1) != b'1':
-            worker.terminate()
-    finally:
-        os.close(ready)
-
-
 def main():
-    if len(sys.argv) == 5 and sys.argv[1] == '--handoff':
+    if len(sys.argv) == 4 and sys.argv[1] == '--handoff':
         try:
-            asyncio.run(handoff(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])))
+            asyncio.run(handoff(Path(sys.argv[2]), sys.argv[3]))
         except (OSError, SetupRefused, TypeError, ValueError):
             return 1
         return 0
@@ -321,8 +266,12 @@ def main():
         print(url)
         print(code, flush=True)
     if target:
+        # This outlives the terminal action without holding its stdout/stderr (or the original turn).
+        # Arguments are local artifact paths and the Gateway instance ID, never a pairing secret.
         with suppress(OSError):  # Otherwise pending resumes on the next same-profile Gateway start.
-            start_handoff(target)
+            subprocess.Popen([sys.executable, '-I', str(Path(sys.argv[0]).absolute()), '--handoff',
+                              str(Path(sys.argv[1]).absolute()), target], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return 0
 
 

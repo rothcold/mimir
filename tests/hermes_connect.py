@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import secrets
+import shlex
 import shutil
 import socket
 import ssl
@@ -170,14 +171,42 @@ class Authority(BaseHTTPRequestHandler):
 class Model(fixture_model.Handler):
     holding = threading.Event()
     release = threading.Event()
+    local_install = ''
+    denied_gateway_install = False
 
     def do_POST(self):
         request = self.rfile.read(int(self.headers['Content-Length']))
         assert all(value.encode() not in request for value in (SECRET, TOKEN))
+        body = json.loads(request)
+        stream = body.get('stream')
+        if b'fixture install from Gateway-backed local chat' in request:
+            outputs = [message['content'] for message in body['messages'] if message['role'] == 'tool']
+            if not outputs:
+                return self.completion(None, stream=stream, tool=(0, {'command': self.local_install}),
+                                       tool_name='terminal')
+            output = json.loads(outputs[-1])
+            type(self).denied_gateway_install = (
+                output['exit_code'] == 1 and 'fixture-runtime-marker=1' in output['output']
+                and 'authorized local Hermes installer outside the Gateway' in output['output']
+                and LINK not in output['output'] and CODE not in output['output']
+            )
+            return self.completion('Gateway-backed installer refused.', stream=stream)
         if b'hold for safe handoff' in request:
             self.holding.set()
             assert self.release.wait(timeout=30)
-        self.completion(fixture_model.ANSWER, stream=json.loads(request).get('stream'))
+        return self.completion(fixture_model.ANSWER, stream=stream)
+
+
+def deny_install_from_gateway_backed_local_chat(env, bootstrap, wheel):
+    # Only the fixture records that Hermes itself exports the marker. Never set or unset it in launch.
+    Model.local_install = ('printf "fixture-runtime-marker=%s\\n" "$_HERMES_GATEWAY"; '
+                           + shlex.join([sys.executable, '-I', str(bootstrap), str(wheel)]))
+    assert '_HERMES_GATEWAY' not in env
+    run = subprocess.run([str(CORE / 'venv/bin/hermes'), 'chat', '-t', 'terminal', '-q',
+                          'fixture install from Gateway-backed local chat'], env=env, cwd=TMP, stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, timeout=45, check=False)
+    assert not any(value in run.stdout + run.stderr for value in (SECRET, TOKEN))
+    assert run.returncode == 0 and Model.denied_gateway_install, (run.returncode, run.stdout, run.stderr)
 
 
 def original_chat_turn(results):
@@ -383,7 +412,9 @@ tools:
             (corrupt / wheel.name).write_bytes(wheel.read_bytes() + b'bad')
             install(artifact=corrupt / wheel.name)
             manifest_failures(bootstrap, wheel, install)
+            deny_install_from_gateway_backed_local_chat(options, bootstrap, wheel)
             assert (PROFILE / 'config.yaml').read_text() == original and not STATE.exists()
+            assert not (PROFILE / 'plugins' / 'rothcold_agent').exists() and Authority.start == 0
             install({key: value for key, value in options.items() if key != 'SSL_CERT_FILE'})
             assert Authority.start == 0
             install()  # a redirect must not reach the redirected URL
