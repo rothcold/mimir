@@ -44,6 +44,23 @@ async function preview(page, origin, pair, allow) {
 	return approve;
 }
 
+async function screenshots(page, name, locator) {
+	const directory = process.env.HOST_PAIR_FIXTURE_SHOTS;
+	if (!directory) return;
+	const original = page.viewportSize();
+	assert.ok(original);
+	try {
+		for (const width of [1100, 375, 390]) {
+			await page.setViewportSize({ width, height: 820 });
+			const path = join(directory, `${name}-${width}.png`);
+			if (locator) await locator.screenshot({ path, animations: "disabled" });
+			else await page.screenshot({ path, animations: "disabled" });
+		}
+	} finally {
+		await page.setViewportSize(original);
+	}
+}
+
 async function settingsPrompt(page, sentence, pairing) {
 	await page.getByRole("link", { name: "Settings", exact: true }).click();
 	await page.getByRole("region", { name: "Change password" }).waitFor();
@@ -98,6 +115,7 @@ async function main() {
 		assert.ok(wss, "browser opened the verified WSS transport");
 		assert.equal(unexpectedHttp, 0, "Web HTTP must be same-origin static GETs only");
 		if (!pairing) return;
+		await screenshots(page, "settings", page.getByRole("region", { name: "Connect agent", exact: true }));
 		await command.click();
 		await page.getByText("Connection instructions copied.", { exact: true }).waitFor({ state: "attached" });
 		const copied = await page.evaluate(() => navigator.clipboard.readText());
@@ -107,6 +125,7 @@ async function main() {
 		stage = "preview exact Hermes link, code, instance and workspace before approval";
 		const pair = await receive(directory, "pair.json");
 		const approve = await preview(page, origin, pair, "Allow connection");
+		await screenshots(page, "consent");
 		await publish(directory, "preview.json", true);
 		await receive(directory, "approve-once.json");
 		stage = "one first-party approval; wait for Gateway claim readiness";

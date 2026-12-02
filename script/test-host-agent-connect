@@ -9,4 +9,10 @@ for input in script/build-hermes-connect script/install-hermes-connect.py hermes
         exit 2
     fi
 done
+HOST_PAIR_FIXTURE_SHOTS=''
+if [ "${SCREENSHOTS:-0}" = 1 ]; then
+    HOST_PAIR_FIXTURE_SHOTS="$PWD/.screenshots/host-agent-connect"
+    (umask 077; mkdir -p "$HOST_PAIR_FIXTURE_SHOTS")
+fi
+export HOST_PAIR_FIXTURE_SHOTS
 exec timeout --kill-after=15s 12m script/test-host-e2e --agent-connect

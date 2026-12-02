@@ -126,5 +126,5 @@ done
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$scratch/home" HERMES_HOME="$scratch/profile" \
   TMPDIR="$scratch/tmp" SCRATCH="$scratch" CORE="$core" ROOT="$root" OWNER_HOME="$HOME" \
   HOST_E2E_NODE="$node" PLAYWRIGHT_DIR="${PLAYWRIGHT_DIR:-}" CHROMIUM="${CHROMIUM:-}" \
-  PYTHONDONTWRITEBYTECODE=1 timeout --kill-after=15s "$budget" unshare -Urn \
+  HOST_PAIR_FIXTURE_SHOTS="${HOST_PAIR_FIXTURE_SHOTS:-}" PYTHONDONTWRITEBYTECODE=1 timeout --kill-after=15s "$budget" unshare -Urn \
   "$core/venv/bin/python" -B "$root/$entrypoint"
