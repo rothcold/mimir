@@ -338,11 +338,13 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
             wait_for(web_ready, 'staged Web listener', 8)
             with process([NODE, ROOT / 'tests' / 'browser-host-e2e.cjs'], 'chromium', env=browser_env,
                          stdin=private_input) as browser:
-                grant = browser_dir / 'grant.json'
-                wait_for(lambda: self.browser_ready(browser, grant), 'browser issues and hides the first grant', 50)
-                original = json.loads(grant.read_text())
-                grant.unlink()
-                with self.gateway_process(gateway, 'gateway-first', original):
+                signed_in = browser_dir / 'signed-in.json'
+                wait_for(lambda: self.browser_ready(browser, signed_in), 'browser signs in over Noise', 50)
+                # This legacy gate still covers the manual protocol independently of browser Settings.
+                original = self.issue(device)
+                with self.gateway_process(gateway, 'gateway-first', original) as active:
+                    wait_for(lambda: self.gateway_seen(device, active), 'native observer sees first real Gateway contact')
+                    (browser_dir / 'gateway-ready').touch()
                     done = browser_dir / 'first-turn.json'
                     wait_for(lambda: self.browser_ready(browser, done), 'browser renders the first Gateway final', 65)
                     fail_unless(browser.wait(10) == 0, 'Chromium did not finish its M1 assertions')
@@ -350,7 +352,7 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
                     chat, expected = first['chat'], [(first['id'], ANSWER)]
                     fail_unless(self.answers(device, chat, expected) and self.model_count() == 1,
                                 'Browser and Noise observer did not see the same first committed final')
-        print('Hosted Chromium: password sign-in, Settings grant, real Gateway contact, and first prompt/final in the original thread.',
+        print('Hosted Chromium: password sign-in, independent native legacy grant, and first real Gateway final in the original thread.',
               flush=True)
         return original, chat, expected
 

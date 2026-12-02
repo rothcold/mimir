@@ -131,6 +131,7 @@ async function main() {
 	execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", keyPath, "-out", certPath], { stdio: "ignore" });
 	const webPort = await freePort();
 	const wsPort = await freePort();
+	const nativePort = process.env.HOST_NOISE_FIXTURE ? await freePort() : 0;
 	const integrationPort = await freePort();
 	const cert = await readFile(certPath);
 	const key = await readFile(keyPath);
@@ -146,7 +147,7 @@ async function main() {
 			ROTHCOLD_HOST_DATABASE_URL: `host=${path.join(scratch, "socket")} user=postgres dbname=postgres`,
 			ROTHCOLD_HOST_INTEGRATION_BIND: `${address}:${integrationPort}`,
 			ROTHCOLD_HOST_INTEGRATION_HOST: `${address}:${integrationPort}`,
-			ROTHCOLD_NOISE_NATIVE_BIND: `${address}:0`,
+			ROTHCOLD_NOISE_NATIVE_BIND: `${address}:${nativePort}`,
 			ROTHCOLD_NOISE_WS_BIND: `${address}:${wsPort}`,
 			ROTHCOLD_NOISE_WS_HOST: `${address}:${wsPort}`,
 			ROTHCOLD_NOISE_WS_ORIGIN: origin,
@@ -173,6 +174,7 @@ async function main() {
 				PLAYWRIGHT_DIR: process.env.PLAYWRIGHT_DIR, CHROMIUM: process.env.CHROMIUM, SHOTS: process.env.SHOTS,
 				HOSTED_WEB_CHECKPOINT: process.env.HOSTED_WEB_CHECKPOINT,
 				HOSTED_WEB_ORIGIN: origin, HOSTED_WEB_INTEGRATION_ORIGIN: connectorOrigin, HOSTED_WEB_CERT: certPath, HOSTED_WEB_USERNAME: username, HOSTED_WEB_PASSWORD: password,
+				HOST_NOISE_FIXTURE: process.env.HOST_NOISE_FIXTURE, HOSTED_WEB_NATIVE_ADDR: `${address}:${nativePort}`, HOSTED_WEB_PIN: pin,
 			},
 			stdio: "inherit",
 		});

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const { createHash, createPublicKey, randomUUID } = require("node:crypto");
 const { mkdir, readFile } = require("node:fs/promises");
 const { request } = require("node:https");
@@ -81,31 +82,51 @@ async function checkStoredProof(page) {
 	assert.ok(!state.preferences.includes(password), "password is not persisted");
 }
 
-async function checkIntegration(page) {
+// The legacy grant operations are still real authenticated Noise calls, but never run in Web.
+function legacyGrant(...operations) {
+	const addr = process.env.HOSTED_WEB_NATIVE_ADDR;
+	const pin = process.env.HOSTED_WEB_PIN;
+	assert.match(addr, /^127\.0\.0\.1:[1-9][0-9]+$/);
+	assert.match(pin, /^[0-9a-f]{64}$/);
+	const input = [
+		{ type: "login_native_password", pin: [...Buffer.from(pin, "hex")], username, password, name: "Legacy integration fixture" },
+		...operations.map((type) => ({ type })),
+	];
+	const result = spawnSync(process.env.HOST_NOISE_FIXTURE, [addr, pin], {
+		input: input.map((command) => JSON.stringify(command) + "\n").join(""), encoding: "utf8", timeout: 8000,
+	});
+	assert.equal(result.status, 0, "native Noise fixture failed");
+	const [login, ...replies] = result.stdout.trim().split("\n").map(JSON.parse);
+	assert.equal(login.type, "native_login");
+	assert.equal(replies.length, operations.length);
+	return replies;
+}
+
+function integrationToken(reply) {
+	assert.equal(reply.type, "integration_issued");
+	assert.ok(/^[A-Za-z0-9_-]{43}$/.test(reply.token), "native grant is a one-time bearer");
+	return reply.token;
+}
+
+async function checkLegacyIntegration(page, cert) {
+	const [initial, issued, bound, rotated, revoked, empty] = legacyGrant(
+		"integration_status", "issue_integration", "integration_status", "issue_integration", "revoke_integration", "integration_status",
+	);
+	assert.equal(initial.bound, false);
+	const original = integrationToken(issued);
+	const newToken = integrationToken(rotated);
+	assert.ok(newToken !== original, "rotation issued a different bearer");
+	assert.equal(bound.bound, true);
+	assert.equal(bound.last_seen, null);
+	assert.equal(revoked.type, "ok");
+	assert.equal(empty.bound, false);
+	for (const status of [initial, bound, empty]) assert.ok(!Object.hasOwn(status, "token"));
+	for (const secret of [original, newToken]) await connectorPost(cert, secret, "connect", {}, undefined, 401);
 	await settingsLink(page).click();
-	const token = page.locator("#hermes-integration-token");
-	await page.getByText("Not authorized.", { exact: true }).waitFor();
-	await page.getByRole("button", { name: "Connect Hermes", exact: true }).click();
-	await token.waitFor();
-	const original = await token.textContent();
-	assert.ok(original.length > 24, "integration issued a bearer");
-	const persistent = await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.cookie);
-	assert.ok(!persistent.includes(original), "integration bearer is not persisted");
-	await page.getByText("Authorized. Hermes has not contacted Host yet.").waitFor();
-	await page.getByRole("button", { name: "Hide token" }).click();
-	await token.waitFor({ state: "detached" });
-	await page.reload();
-	await page.getByRole("button", { name: "Reconnect Hermes" }).click();
-	assert.equal(await token.count(), 0, "existing bearer is not recovered by status or reload");
-	await page.getByRole("button", { name: "Rotate integration token" }).click();
-	await token.waitFor();
-	assert.ok((await token.textContent()) !== original, "rotation issued a different bearer");
-	await page.getByRole("button", { name: "Revoke", exact: true }).click();
-	await page.getByRole("button", { name: "Revoke Hermes access" }).click();
-	await page.getByText("Not authorized.", { exact: true }).waitFor();
-	await token.waitFor({ state: "detached" });
+	const { preferences } = await browserState(page);
+	for (const secret of [original, newToken]) assert.ok(!preferences.includes(secret));
 	await checkStoredProof(page);
-	await screenshots(page, "official-settings-integration");
+	await screenshots(page, "official-settings");
 }
 
 async function openHash(page, hash) {
@@ -264,18 +285,14 @@ async function checkLateFinal(primary, reader, fixture, cert) {
 	const latest = reader.locator("#turns").getByText(fixture.label(fixture.count), { exact: true });
 	await latest.waitFor();
 	assert.ok(drop, "reader uses a controllable WSS session");
-	await settingsLink(primary).click();
-	await primary.getByRole("button", { name: "Connect Hermes", exact: true }).click();
-	const token = await primary.locator("#hermes-integration-token").textContent();
-	assert.ok(token.length > 24);
-	await primary.getByRole("button", { name: "Hide token" }).click();
+	const token = integrationToken(legacyGrant("issue_integration")[0]);
 	const { connection } = await connectorPost(cert, token, "connect");
 	assert.ok(connection, "connector obtains a current-generation handle");
 	const turn = await connectorPost(cert, token, "claim", { backend: "hermes" }, connection);
 	assert.equal(turn.id, fixture.firstTurn, "the connector claimed the first FIFO turn");
 	assert.equal(turn.chat, fixture.chat);
 	await connectorPost(cert, token, "admission", { id: turn.id, accepted: true }, connection);
-	await primary.getByText(/^Authorized\. Last contact /).waitFor();
+	assert.ok(legacyGrant("integration_status")[0].last_seen, "native observer sees connector contact");
 	await openHash(primary, fixture.chat);
 	const primaryRow = turns(primary).filter({ hasText: fixture.label(1) });
 	const earlier = primary.getByRole("button", { name: "Load earlier messages", exact: true });
@@ -349,10 +366,7 @@ async function checkLateFinal(primary, reader, fixture, cert) {
 	await checkTimeLayout(reader, deliveryRow);
 	await screenshots(reader, "official-history-delivery-time", ".assistant-turn .speaker time.message-time");
 
-	await settingsLink(primary).click();
-	await primary.getByRole("region", { name: "Hermes integration" }).getByRole("button", { name: "Revoke", exact: true }).click();
-	await primary.getByRole("button", { name: "Revoke Hermes access" }).click();
-	await primary.getByText("Not authorized.", { exact: true }).waitFor();
+	assert.equal(legacyGrant("revoke_integration")[0].type, "ok");
 	await connectorPost(cert, token, "connect", {}, undefined, 401);
 	console.log("Hosted late final: authenticated FIFO claim, original turn restored after reconnect, unread until actually visible, old connector denied after revoke");
 }
@@ -475,7 +489,7 @@ async function main() {
 		await screenshots(primary, "official-account-sign-in");
 		await checkDeniedPassword(primary);
 		await signIn(primary, `Hosted writer ${nonce}`);
-		if (checkpoint === "full") await checkIntegration(primary);
+		if (checkpoint === "full") await checkLegacyIntegration(primary, cert);
 		else {
 			await settingsLink(primary).click();
 			await primary.getByText(`Hosted writer ${nonce} (this device)`).waitFor();
@@ -483,7 +497,7 @@ async function main() {
 			await checkStoredProof(primary);
 			await primary.reload();
 			await primary.getByText(`Hosted writer ${nonce} (this device)`).waitFor();
-			console.log("Hosted account/history checkpoint: integration capability not advertised; token UI not exercised");
+			console.log("Hosted account/history checkpoint: verified browser proof restores after reload");
 		}
 		const first = await createHistory(primary, 48);
 		const second = await createHistory(primary, 128);
@@ -532,7 +546,7 @@ async function main() {
 			await checkLostPasswordReceipt(primary, page, next);
 			console.log("Hosted password Settings: masked fields, mismatch and wrong-password feedback, all-device revocation, new sign-in, lost receipt with no replay");
 		}
-		console.log(`Hosted Chromium (${checkpoint}) passed: verified sign-in and proof restore, 48/128-turn history with warm reopen and prepend anchor, device revocation${checkpoint === "full" ? ", one-time integration rotate/revoke" : ""}`);
+		console.log(`Hosted Chromium (${checkpoint}) passed: verified sign-in and proof restore, 48/128-turn history with warm reopen and prepend anchor, device revocation${checkpoint === "full" ? ", native legacy integration rotate/revoke" : ""}`);
 	} finally {
 		await browser.close();
 	}
