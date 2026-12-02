@@ -17,10 +17,10 @@ out="$PWD/mobile/core/target/ios-native-tests"
 generated="$PWD/mobile/ios/Generated"
 xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D DEBUG \
     -I "$generated" -Xcc "-fmodule-map-file=$generated/rothcold_mobileFFI.modulemap" \
-    "$generated/rothcold_mobile.swift" mobile/ios/App/NativeAPI.swift mobile/ios/App/NoiseSocket.swift \
-    mobile/ios/App/HostedOnboarding.swift mobile/ios/App/NoiseMessages.swift mobile/ios/App/NoiseFiles.swift mobile/ios/App/HistoryWindow.swift \
-    mobile/ios/App/Workspace.swift mobile/ios/App/SessionKeychain.swift \
-    tests/ios-native.swift tests/ios-onboarding.swift mobile/core/target/debug/librothcold_mobile.a -o "$out"
+    "$generated/rothcold_mobile.swift" mobile/ios/Core/Networking/*.swift mobile/ios/Core/Storage/*.swift \
+    mobile/ios/Features/*/Models/*.swift mobile/ios/Features/*/ViewModels/*.swift \
+    mobile/ios/Tests/UnitTests/*.swift mobile/ios/Tests/IntegrationTests/*.swift \
+    mobile/core/target/debug/librothcold_mobile.a -o "$out"
 "$out" --hosted "$PWD/mobile/core/target/debug/examples/hosted-ios-fixture"
 if "$onboarding"; then python3 -B tests/ios_onboarding.py; fi
 artifacts="$PWD/mobile/core/target/ios-evidence-$(date +%Y%m%d-%H%M%S)-$$"

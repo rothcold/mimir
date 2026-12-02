@@ -8,24 +8,39 @@
 
 /* Begin PBXBuildFile section */
 		101000000000000000000001 /* RothcoldApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000001 /* RothcoldApp.swift */; };
-		101000000000000000000002 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000002 /* Workspace.swift */; };
+		7E07D58430A033B8A8F9D323 /* WorkspaceBackNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B52AE0538CC920A3B12FBBBB /* WorkspaceBackNavigation.swift */; };
+		0F0F407F411CC52F163BB295 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E64D9A68FCCCE82CD5FC3D3 /* WorkspaceView.swift */; };
 		101000000000000000000003 /* NativeAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000003 /* NativeAPI.swift */; };
-		101000000000000000000004 /* SessionKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000004 /* SessionKeychain.swift */; };
-		101000000000000000000005 /* rothcold_mobile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000005 /* rothcold_mobile.swift */; };
-		101000000000000000000008 /* NoiseSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000008 /* NoiseSocket.swift */; };
-		101000000000000000000009 /* NoiseMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000009 /* NoiseMessages.swift */; };
 		101000000000000000000010 /* NoiseFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000010 /* NoiseFiles.swift */; };
-		101000000000000000000011 /* DirectoryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000011 /* DirectoryViews.swift */; };
-		101000000000000000000012 /* ConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000012 /* ConversationView.swift */; };
-		101000000000000000000013 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000013 /* SettingsView.swift */; };
+		101000000000000000000009 /* NoiseMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000009 /* NoiseMessages.swift */; };
+		101000000000000000000008 /* NoiseSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000008 /* NoiseSocket.swift */; };
+		551A528BE815B4C9104CE64F /* OnboardingResponses.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78F9D4B71929831E1AD0B448 /* OnboardingResponses.swift */; };
+		101000000000000000000004 /* SessionKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000004 /* SessionKeychain.swift */; };
 		101000000000000000000014 /* FilePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000014 /* FilePreview.swift */; };
-		101000000000000000000015 /* ios-workspace-ui.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000015 /* ios-workspace-ui.swift */; };
-		101000000000000000000017 /* OrbitalInstruments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000017 /* OrbitalInstruments.swift */; };
-		101000000000000000000018 /* Rothcold.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000018 /* Rothcold.xcassets */; };
-		101000000000000000000019 /* HistoryWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000019 /* HistoryWindow.swift */; };
+		6DA1C6DE8310AC7B8F2D1455 /* GitHubIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 284FFEA21E096AD601E4C7E4 /* GitHubIntent.swift */; };
 		101000000000000000000020 /* HostedOnboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000020 /* HostedOnboarding.swift */; };
+		13505C053590C678AA52D9B0 /* ChangeServerButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99AD5606219A87DBB38746EF /* ChangeServerButton.swift */; };
 		101000000000000000000021 /* OnboardingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000021 /* OnboardingViews.swift */; };
+		F4EC9EB5C0A2D59B59BB0D56 /* ServerAccessView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05AC840B275FE938F55D35EA /* ServerAccessView.swift */; };
+		101000000000000000000019 /* HistoryWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000019 /* HistoryWindow.swift */; };
+		101000000000000000000012 /* ConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000012 /* ConversationView.swift */; };
+		9614AD0D0AF028F93488A41C /* MessageComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F35F3EA55533C9B73D5DCA9 /* MessageComposer.swift */; };
+		101000000000000000000011 /* DirectoryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000011 /* DirectoryViews.swift */; };
+		5AD0AAB088B230C7433BD37A /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 424D84EAA492B2FE82BE021D /* InboxView.swift */; };
+		BA9D6C92182D901553FD5CD5 /* ProfileAvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45881CC54D3619663AE27056 /* ProfileAvatarView.swift */; };
+		101000000000000000000013 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000013 /* SettingsView.swift */; };
+		101000000000000000000002 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000002 /* Workspace.swift */; };
+		F0977AF9D22AB8313DF0E142 /* ControlStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = C53259BA66B5061F656295E8 /* ControlStyles.swift */; };
+		1320C52A52AF5C0B7925A83F /* EditName.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31E77CBF17D0F190040DCA9 /* EditName.swift */; };
+		101000000000000000000017 /* OrbitalInstruments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000017 /* OrbitalInstruments.swift */; };
+		4D52D7DB707169349D718839 /* WorkspaceCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B922618D77645E9D5AF54EC /* WorkspaceCard.swift */; };
+		DE09BFAB78B682E8AF023085 /* WorkspaceHeading.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ADA68CF1BE4DF3648F0F2E3 /* WorkspaceHeading.swift */; };
+		0E2700246D973F030AA31CBF /* WorkspaceTimestamp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AB71E6F11B42917FCE957C2 /* WorkspaceTimestamp.swift */; };
+		4DBE64F646877244CFEA534E /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC28409773D1623A1A442A43 /* Palette.swift */; };
+		101000000000000000000005 /* rothcold_mobile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000005 /* rothcold_mobile.swift */; };
 		101000000000000000000022 /* ios-onboarding-ui.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000022 /* ios-onboarding-ui.swift */; };
+		101000000000000000000015 /* ios-workspace-ui.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000015 /* ios-workspace-ui.swift */; };
+		101000000000000000000018 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000018 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -39,28 +54,49 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		102000000000000000000001 /* RothcoldApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RothcoldApp.swift; sourceTree = "<group>"; };
-		102000000000000000000002 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
-		102000000000000000000003 /* NativeAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAPI.swift; sourceTree = "<group>"; };
-		102000000000000000000004 /* SessionKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionKeychain.swift; sourceTree = "<group>"; };
-		102000000000000000000005 /* rothcold_mobile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rothcold_mobile.swift; sourceTree = "<group>"; };
+		102000000000000000000001 /* RothcoldApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RothcoldApp.swift"; sourceTree = "<group>"; };
+		B52AE0538CC920A3B12FBBBB /* WorkspaceBackNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceBackNavigation.swift"; sourceTree = "<group>"; };
+		7E64D9A68FCCCE82CD5FC3D3 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceView.swift"; sourceTree = "<group>"; };
+		102000000000000000000007 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "App.xcconfig"; sourceTree = "<group>"; };
+		102000000000000000000003 /* NativeAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NativeAPI.swift"; sourceTree = "<group>"; };
+		102000000000000000000010 /* NoiseFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoiseFiles.swift"; sourceTree = "<group>"; };
+		102000000000000000000009 /* NoiseMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoiseMessages.swift"; sourceTree = "<group>"; };
+		102000000000000000000008 /* NoiseSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoiseSocket.swift"; sourceTree = "<group>"; };
+		78F9D4B71929831E1AD0B448 /* OnboardingResponses.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OnboardingResponses.swift"; sourceTree = "<group>"; };
+		102000000000000000000004 /* SessionKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SessionKeychain.swift"; sourceTree = "<group>"; };
+		102000000000000000000014 /* FilePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FilePreview.swift"; sourceTree = "<group>"; };
+		284FFEA21E096AD601E4C7E4 /* GitHubIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GitHubIntent.swift"; sourceTree = "<group>"; };
+		102000000000000000000020 /* HostedOnboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HostedOnboarding.swift"; sourceTree = "<group>"; };
+		99AD5606219A87DBB38746EF /* ChangeServerButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChangeServerButton.swift"; sourceTree = "<group>"; };
+		102000000000000000000021 /* OnboardingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OnboardingViews.swift"; sourceTree = "<group>"; };
+		05AC840B275FE938F55D35EA /* ServerAccessView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ServerAccessView.swift"; sourceTree = "<group>"; };
+		102000000000000000000019 /* HistoryWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HistoryWindow.swift"; sourceTree = "<group>"; };
+		102000000000000000000012 /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ConversationView.swift"; sourceTree = "<group>"; };
+		6F35F3EA55533C9B73D5DCA9 /* MessageComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MessageComposer.swift"; sourceTree = "<group>"; };
+		102000000000000000000011 /* DirectoryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DirectoryViews.swift"; sourceTree = "<group>"; };
+		424D84EAA492B2FE82BE021D /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "InboxView.swift"; sourceTree = "<group>"; };
+		45881CC54D3619663AE27056 /* ProfileAvatarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProfileAvatarView.swift"; sourceTree = "<group>"; };
+		102000000000000000000013 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
+		102000000000000000000002 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace.swift"; sourceTree = "<group>"; };
+		102000000000000000000005 /* rothcold_mobile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "rothcold_mobile.swift"; sourceTree = "<group>"; };
+		58C6C4E16E60E8C4155E662B /* GitHub.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "GitHub.entitlements"; sourceTree = "<group>"; };
+		2FAD566AB97C9CDEF9AAE9BD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
+		102000000000000000000018 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
+		E9298F28A65F38A567E4B688 /* ios-native.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ios-native.swift"; sourceTree = "<group>"; };
+		9A726A55C6635C1744F46405 /* ios-onboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ios-onboarding.swift"; sourceTree = "<group>"; };
+		88C484CD87943FD7F9943E6D /* ios_packaging_ocr.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ios_packaging_ocr.swift"; sourceTree = "<group>"; };
+		102000000000000000000022 /* ios-onboarding-ui.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ios-onboarding-ui.swift"; sourceTree = "<group>"; };
+		102000000000000000000015 /* ios-workspace-ui.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ios-workspace-ui.swift"; sourceTree = "<group>"; };
+		AE1B6F000400BC5ABB2168FC /* OnboardingVectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OnboardingVectorTests.swift"; sourceTree = "<group>"; };
+		C53259BA66B5061F656295E8 /* ControlStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControlStyles.swift"; sourceTree = "<group>"; };
+		F31E77CBF17D0F190040DCA9 /* EditName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EditName.swift"; sourceTree = "<group>"; };
+		102000000000000000000017 /* OrbitalInstruments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OrbitalInstruments.swift"; sourceTree = "<group>"; };
+		6B922618D77645E9D5AF54EC /* WorkspaceCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceCard.swift"; sourceTree = "<group>"; };
+		1ADA68CF1BE4DF3648F0F2E3 /* WorkspaceHeading.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceHeading.swift"; sourceTree = "<group>"; };
+		4AB71E6F11B42917FCE957C2 /* WorkspaceTimestamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceTimestamp.swift"; sourceTree = "<group>"; };
+		EC28409773D1623A1A442A43 /* Palette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Palette.swift"; sourceTree = "<group>"; };
 		102000000000000000000006 /* Rothcold.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Rothcold.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		102000000000000000000007 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
-		102000000000000000000008 /* NoiseSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoiseSocket.swift; sourceTree = "<group>"; };
-		102000000000000000000009 /* NoiseMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoiseMessages.swift; sourceTree = "<group>"; };
-		102000000000000000000010 /* NoiseFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoiseFiles.swift; sourceTree = "<group>"; };
-		102000000000000000000011 /* DirectoryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryViews.swift; sourceTree = "<group>"; };
-		102000000000000000000012 /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationView.swift; sourceTree = "<group>"; };
-		102000000000000000000013 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
-		102000000000000000000014 /* FilePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilePreview.swift; sourceTree = "<group>"; };
-		102000000000000000000015 /* ios-workspace-ui.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../tests/ios-workspace-ui.swift; sourceTree = SOURCE_ROOT; };
 		102000000000000000000016 /* RothcoldUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = RothcoldUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		102000000000000000000017 /* OrbitalInstruments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitalInstruments.swift; sourceTree = "<group>"; };
-		102000000000000000000018 /* Rothcold.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Rothcold.xcassets; path = ../../assets/brand/Rothcold.xcassets; sourceTree = SOURCE_ROOT; };
-		102000000000000000000019 /* HistoryWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryWindow.swift; sourceTree = "<group>"; };
-		102000000000000000000020 /* HostedOnboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostedOnboarding.swift; sourceTree = "<group>"; };
-		102000000000000000000021 /* OnboardingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingViews.swift; sourceTree = "<group>"; };
-		102000000000000000000022 /* ios-onboarding-ui.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../tests/ios-onboarding-ui.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -68,11 +104,15 @@
 			isa = PBXGroup;
 			children = (
 				103000000000000000000002 /* App */,
+				26865C40154F0D7A6C2538CD /* Core */,
+				6211FDF60122E2507D956B77 /* Features */,
 				103000000000000000000003 /* Generated */,
-				102000000000000000000018 /* Rothcold.xcassets */,
+				506F7BBCF8B7451EF244C38E /* Resources */,
+				A7F4BD9DA21AE4F01252D81F /* Tests */,
+				026C5FB27EEB9AA1D37ECC87 /* UI */,
 				102000000000000000000007 /* App.xcconfig */,
-				102000000000000000000015 /* ios-workspace-ui.swift */,
-				102000000000000000000022 /* ios-onboarding-ui.swift */,
+				58C6C4E16E60E8C4155E662B /* GitHub.entitlements */,
+				2FAD566AB97C9CDEF9AAE9BD /* Info.plist */,
 				103000000000000000000004 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -81,22 +121,212 @@
 			isa = PBXGroup;
 			children = (
 				102000000000000000000001 /* RothcoldApp.swift */,
-				102000000000000000000017 /* OrbitalInstruments.swift */,
-				102000000000000000000002 /* Workspace.swift */,
-				102000000000000000000003 /* NativeAPI.swift */,
-				102000000000000000000004 /* SessionKeychain.swift */,
-				102000000000000000000008 /* NoiseSocket.swift */,
-				102000000000000000000009 /* NoiseMessages.swift */,
-				102000000000000000000019 /* HistoryWindow.swift */,
-				102000000000000000000020 /* HostedOnboarding.swift */,
-				102000000000000000000021 /* OnboardingViews.swift */,
-				102000000000000000000010 /* NoiseFiles.swift */,
-				102000000000000000000011 /* DirectoryViews.swift */,
-				102000000000000000000012 /* ConversationView.swift */,
-				102000000000000000000013 /* SettingsView.swift */,
-				102000000000000000000014 /* FilePreview.swift */,
+				B52AE0538CC920A3B12FBBBB /* WorkspaceBackNavigation.swift */,
+				7E64D9A68FCCCE82CD5FC3D3 /* WorkspaceView.swift */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		26865C40154F0D7A6C2538CD /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				A97F2F7AF44E31EF9CEEE362 /* Networking */,
+				1CFC657E47727509D5F771BA /* Storage */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		A97F2F7AF44E31EF9CEEE362 /* Networking */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000003 /* NativeAPI.swift */,
+				102000000000000000000010 /* NoiseFiles.swift */,
+				102000000000000000000009 /* NoiseMessages.swift */,
+				102000000000000000000008 /* NoiseSocket.swift */,
+				78F9D4B71929831E1AD0B448 /* OnboardingResponses.swift */,
+			);
+			path = Networking;
+			sourceTree = "<group>";
+		};
+		1CFC657E47727509D5F771BA /* Storage */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000004 /* SessionKeychain.swift */,
+			);
+			path = Storage;
+			sourceTree = "<group>";
+		};
+		6211FDF60122E2507D956B77 /* Features */ = {
+			isa = PBXGroup;
+			children = (
+				BB30E72FB3BEEC4A13B8B9FE /* Attachments */,
+				2DBFA07E633D6F5338CF866B /* Auth */,
+				B5425F076594E129406EDE70 /* Conversation */,
+				6F3B1709AAFC68C0B477CFFE /* Directory */,
+				B472D117615B216A99CE6C95 /* Inbox */,
+				8B44986BE42FA68AABF16FDB /* Profile */,
+				540F1A8E6C5EB0573CA4C57D /* Settings */,
+				3A2479CD4F84084550333DE3 /* Workspace */,
+			);
+			path = Features;
+			sourceTree = "<group>";
+		};
+		BB30E72FB3BEEC4A13B8B9FE /* Attachments */ = {
+			isa = PBXGroup;
+			children = (
+				BE36EAE0D91EEE836612BE69 /* Views */,
+			);
+			path = Attachments;
+			sourceTree = "<group>";
+		};
+		BE36EAE0D91EEE836612BE69 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000014 /* FilePreview.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		2DBFA07E633D6F5338CF866B /* Auth */ = {
+			isa = PBXGroup;
+			children = (
+				6A7792D6300954083F7E352C /* Models */,
+				8B064A5DB3EABC3D8B9D7FB9 /* ViewModels */,
+				2BEA5FA696EDF6D7E59ACB31 /* Views */,
+			);
+			path = Auth;
+			sourceTree = "<group>";
+		};
+		6A7792D6300954083F7E352C /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				284FFEA21E096AD601E4C7E4 /* GitHubIntent.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		8B064A5DB3EABC3D8B9D7FB9 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000020 /* HostedOnboarding.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		2BEA5FA696EDF6D7E59ACB31 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				99AD5606219A87DBB38746EF /* ChangeServerButton.swift */,
+				102000000000000000000021 /* OnboardingViews.swift */,
+				05AC840B275FE938F55D35EA /* ServerAccessView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		B5425F076594E129406EDE70 /* Conversation */ = {
+			isa = PBXGroup;
+			children = (
+				91B87CF9C0AB7308803DA325 /* Models */,
+				B38CAA691F2CAEC09EC09F54 /* Views */,
+			);
+			path = Conversation;
+			sourceTree = "<group>";
+		};
+		91B87CF9C0AB7308803DA325 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000019 /* HistoryWindow.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		B38CAA691F2CAEC09EC09F54 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000012 /* ConversationView.swift */,
+				6F35F3EA55533C9B73D5DCA9 /* MessageComposer.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		6F3B1709AAFC68C0B477CFFE /* Directory */ = {
+			isa = PBXGroup;
+			children = (
+				D7020CB839130CC68DF6097D /* Views */,
+			);
+			path = Directory;
+			sourceTree = "<group>";
+		};
+		D7020CB839130CC68DF6097D /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000011 /* DirectoryViews.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		B472D117615B216A99CE6C95 /* Inbox */ = {
+			isa = PBXGroup;
+			children = (
+				AB33E29077B914A9AD387C84 /* Views */,
+			);
+			path = Inbox;
+			sourceTree = "<group>";
+		};
+		AB33E29077B914A9AD387C84 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				424D84EAA492B2FE82BE021D /* InboxView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		8B44986BE42FA68AABF16FDB /* Profile */ = {
+			isa = PBXGroup;
+			children = (
+				D68313796C7D3573AC1F5EDA /* Views */,
+			);
+			path = Profile;
+			sourceTree = "<group>";
+		};
+		D68313796C7D3573AC1F5EDA /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				45881CC54D3619663AE27056 /* ProfileAvatarView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		540F1A8E6C5EB0573CA4C57D /* Settings */ = {
+			isa = PBXGroup;
+			children = (
+				451451E441AE4C246EE492BF /* Views */,
+			);
+			path = Settings;
+			sourceTree = "<group>";
+		};
+		451451E441AE4C246EE492BF /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000013 /* SettingsView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		3A2479CD4F84084550333DE3 /* Workspace */ = {
+			isa = PBXGroup;
+			children = (
+				F185AB7911C4180C7678F01C /* ViewModels */,
+			);
+			path = Workspace;
+			sourceTree = "<group>";
+		};
+		F185AB7911C4180C7678F01C /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000002 /* Workspace.swift */,
+			);
+			path = ViewModels;
 			sourceTree = "<group>";
 		};
 		103000000000000000000003 /* Generated */ = {
@@ -105,6 +335,89 @@
 				102000000000000000000005 /* rothcold_mobile.swift */,
 			);
 			path = Generated;
+			sourceTree = "<group>";
+		};
+		506F7BBCF8B7451EF244C38E /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000018 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		A7F4BD9DA21AE4F01252D81F /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				CEB351FCD4F248FF0709835A /* IntegrationTests */,
+				F1D20C865AAC7BDC1C331960 /* Support */,
+				D34D4B25D940EAC03ED263C8 /* UITests */,
+				3AA0CDC2CED3375F82A5E2DA /* UnitTests */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		CEB351FCD4F248FF0709835A /* IntegrationTests */ = {
+			isa = PBXGroup;
+			children = (
+				E9298F28A65F38A567E4B688 /* ios-native.swift */,
+				9A726A55C6635C1744F46405 /* ios-onboarding.swift */,
+			);
+			path = IntegrationTests;
+			sourceTree = "<group>";
+		};
+		F1D20C865AAC7BDC1C331960 /* Support */ = {
+			isa = PBXGroup;
+			children = (
+				88C484CD87943FD7F9943E6D /* ios_packaging_ocr.swift */,
+			);
+			path = Support;
+			sourceTree = "<group>";
+		};
+		D34D4B25D940EAC03ED263C8 /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000022 /* ios-onboarding-ui.swift */,
+				102000000000000000000015 /* ios-workspace-ui.swift */,
+			);
+			path = UITests;
+			sourceTree = "<group>";
+		};
+		3AA0CDC2CED3375F82A5E2DA /* UnitTests */ = {
+			isa = PBXGroup;
+			children = (
+				AE1B6F000400BC5ABB2168FC /* OnboardingVectorTests.swift */,
+			);
+			path = UnitTests;
+			sourceTree = "<group>";
+		};
+		026C5FB27EEB9AA1D37ECC87 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				AFE8AEF949AE0A9C11648198 /* Components */,
+				8181F556866C6CD19AF15001 /* Theme */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		AFE8AEF949AE0A9C11648198 /* Components */ = {
+			isa = PBXGroup;
+			children = (
+				C53259BA66B5061F656295E8 /* ControlStyles.swift */,
+				F31E77CBF17D0F190040DCA9 /* EditName.swift */,
+				102000000000000000000017 /* OrbitalInstruments.swift */,
+				6B922618D77645E9D5AF54EC /* WorkspaceCard.swift */,
+				1ADA68CF1BE4DF3648F0F2E3 /* WorkspaceHeading.swift */,
+				4AB71E6F11B42917FCE957C2 /* WorkspaceTimestamp.swift */,
+			);
+			path = Components;
+			sourceTree = "<group>";
+		};
+		8181F556866C6CD19AF15001 /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				EC28409773D1623A1A442A43 /* Palette.swift */,
+			);
+			path = Theme;
 			sourceTree = "<group>";
 		};
 		103000000000000000000004 /* Products */ = {
@@ -177,7 +490,9 @@
 		104000000000000000000003 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (101000000000000000000018 /* Rothcold.xcassets in Resources */,);
+			files = (
+				101000000000000000000018 /* Assets.xcassets in Resources */,
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
@@ -188,21 +503,36 @@
 			buildActionMask = 2147483647;
 			files = (
 				101000000000000000000001 /* RothcoldApp.swift in Sources */,
-				101000000000000000000017 /* OrbitalInstruments.swift in Sources */,
-				101000000000000000000002 /* Workspace.swift in Sources */,
+				7E07D58430A033B8A8F9D323 /* WorkspaceBackNavigation.swift in Sources */,
+				0F0F407F411CC52F163BB295 /* WorkspaceView.swift in Sources */,
 				101000000000000000000003 /* NativeAPI.swift in Sources */,
-				101000000000000000000004 /* SessionKeychain.swift in Sources */,
-				101000000000000000000005 /* rothcold_mobile.swift in Sources */,
-				101000000000000000000008 /* NoiseSocket.swift in Sources */,
-				101000000000000000000009 /* NoiseMessages.swift in Sources */,
-				101000000000000000000019 /* HistoryWindow.swift in Sources */,
-				101000000000000000000020 /* HostedOnboarding.swift in Sources */,
-				101000000000000000000021 /* OnboardingViews.swift in Sources */,
 				101000000000000000000010 /* NoiseFiles.swift in Sources */,
-				101000000000000000000011 /* DirectoryViews.swift in Sources */,
-				101000000000000000000012 /* ConversationView.swift in Sources */,
-				101000000000000000000013 /* SettingsView.swift in Sources */,
+				101000000000000000000009 /* NoiseMessages.swift in Sources */,
+				101000000000000000000008 /* NoiseSocket.swift in Sources */,
+				551A528BE815B4C9104CE64F /* OnboardingResponses.swift in Sources */,
+				101000000000000000000004 /* SessionKeychain.swift in Sources */,
 				101000000000000000000014 /* FilePreview.swift in Sources */,
+				6DA1C6DE8310AC7B8F2D1455 /* GitHubIntent.swift in Sources */,
+				101000000000000000000020 /* HostedOnboarding.swift in Sources */,
+				13505C053590C678AA52D9B0 /* ChangeServerButton.swift in Sources */,
+				101000000000000000000021 /* OnboardingViews.swift in Sources */,
+				F4EC9EB5C0A2D59B59BB0D56 /* ServerAccessView.swift in Sources */,
+				101000000000000000000019 /* HistoryWindow.swift in Sources */,
+				101000000000000000000012 /* ConversationView.swift in Sources */,
+				9614AD0D0AF028F93488A41C /* MessageComposer.swift in Sources */,
+				101000000000000000000011 /* DirectoryViews.swift in Sources */,
+				5AD0AAB088B230C7433BD37A /* InboxView.swift in Sources */,
+				BA9D6C92182D901553FD5CD5 /* ProfileAvatarView.swift in Sources */,
+				101000000000000000000013 /* SettingsView.swift in Sources */,
+				101000000000000000000002 /* Workspace.swift in Sources */,
+				F0977AF9D22AB8313DF0E142 /* ControlStyles.swift in Sources */,
+				1320C52A52AF5C0B7925A83F /* EditName.swift in Sources */,
+				101000000000000000000017 /* OrbitalInstruments.swift in Sources */,
+				4D52D7DB707169349D718839 /* WorkspaceCard.swift in Sources */,
+				DE09BFAB78B682E8AF023085 /* WorkspaceHeading.swift in Sources */,
+				0E2700246D973F030AA31CBF /* WorkspaceTimestamp.swift in Sources */,
+				4DBE64F646877244CFEA534E /* Palette.swift in Sources */,
+				101000000000000000000005 /* rothcold_mobile.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -210,8 +540,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				101000000000000000000015 /* ios-workspace-ui.swift in Sources */,
 				101000000000000000000022 /* ios-onboarding-ui.swift in Sources */,
+				101000000000000000000015 /* ios-workspace-ui.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

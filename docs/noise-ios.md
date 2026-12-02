@@ -71,6 +71,10 @@ After an interrupted send, reconnect intentionally. The in-memory draft locks it
 - Native history displays independent server-recorded message, reply and activity times in the viewer’s locale and time zone, for both SQLite v8 and hosted PG 006 projections. Missing times are omitted, not fabricated. Late finals on released turns keep their own reply time. Times do not order history or acknowledge a read. Device expiry is a separate localized date.
 - Not implemented: full Web block Markdown rendering, automatic foreground alert banners, durable drafts across termination, APNs or Android. Native playback depends on system codecs.
 
+## Source layout
+
+Start at `mobile/ios/App/RothcoldApp.swift` for app startup and `App/WorkspaceView.swift` for routing. Account entry and onboarding live in `Features/Auth/`; thread history and the composer live in `Features/Conversation/`. Shared Noise transport and Keychain storage are in `Core/Networking/` and `Core/Storage/`. The Xcode navigator follows the same directories as the filesystem. See the [project conventions](../AGENTS.md) when adding a feature or a test.
+
 ## Run locally on Apple silicon
 
 Use Xcode 27.2, Python 3, the local `rustup` toolchain, and installed arm64 iOS/simulator Rust targets. `script/test-ios` builds the normal Rust server and runs the production Swift/UniFFI host harness with synthetic credentials, an OS-assigned localhost Noise port, and a disposable data directory. It needs exclusive access to adapter port `8766`. Its mock adapter uses the unchanged loopback HTTP contract; it is not a real Hermes Gateway run.

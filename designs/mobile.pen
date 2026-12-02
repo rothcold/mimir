@@ -760,7 +760,7 @@
               "fill": "#4B5D66",
               "textGrowth": "fixed-width",
               "width": 1380,
-              "content": "对照  /  mobile/ios/App  ·  tests/ios-workspace-ui.swift     |     图像引用  /  references/ios/   ·   模拟器实测，非真机验收",
+              "content": "对照  /  mobile/ios/Features  ·  mobile/ios/Tests/UITests/ios-workspace-ui.swift     |     图像引用  /  references/ios/   ·   模拟器实测，非真机验收",
               "fontFamily": "Noto Sans SC",
               "fontSize": 16,
               "fontWeight": "normal"

@@ -1,0 +1,45 @@
+import Foundation
+
+extension IOSNoiseHarness {
+    static func onboardingVectors() throws {
+        let url = URL(filePath: "server/noise-protocol/vectors/host-onboarding-v1.json")
+        guard let vectors = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [[String: Any]]],
+              let requests = vectors["requests"], let outcomes = vectors["outcomes"] else { throw CheckFailed(description: "Missing vectors") }
+        let pin = Data(1...32), nonce = Array(pin.reversed()), token = String(repeating: "A", count: 43)
+        let actual: [NativeRequest] = [.signup(pin: pin, username: "fixture-owner", password: "vector-password", email: "owner@example.test"),
+            .resend(pin: pin, challenge: token), .verifySignup(pin: pin, challenge: token, code: "01234567"), .accountEmail,
+            .bindEmail("other@example.test"), .resend(pin: nil, challenge: token), .verifyBinding(token, code: "01234567"),
+            .githubBegin(pin: pin, nonce: nonce), .githubExchange(pin: pin, nonce: nonce, state: token, code: "vector-code"),
+            .githubEnroll(pin: pin, nonce: nonce, proof: token, username: "fixture-only", name: "Fixture iPhone"),
+            .githubEnroll(pin: pin, nonce: nonce, proof: token, username: nil, name: "Fixture iPhone")]
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        try verify(actual.count == requests.count, "M3 request vector count")
+        for (index, request) in actual.enumerated() {
+            var expected = requests[index]
+            if index == actual.count - 1 { expected["device"] = ["type": "native", "name": "Fixture iPhone"] }
+            let encoded = try JSONSerialization.jsonObject(with: encoder.encode(request)) as? NSDictionary
+            try verify(encoded?.isEqual(to: expected) == true, "M3 wire vector \(index)")
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let auth = try decoder.decode(GitHubAuthorize.self, from: JSONSerialization.data(withJSONObject: outcomes[7]))
+        let host = "host.example.test", now = Date(timeIntervalSince1970: 1700000000)
+        let intent = try GitHubIntent(auth, callbackHost: host, now: now)
+        try verify((try? GitHubIntent(auth, callbackHost: "other.example.test", now: now)) == nil, "reject untrusted redirect")
+        let foreign = GitHubAuthorize(url: auth.url.replacingOccurrences(of: "//github.com/", with: "//example.test/"), expiresAt: auth.expiresAt)
+        try verify((try? GitHubIntent(foreign, callbackHost: host, now: now)) == nil, "reject non-GitHub authorization origin")
+        let valid = "https://\(host)/?code=test-code&state=\(token)"
+        guard let callback = URL(string: valid) else { throw CheckFailed(description: "Fixture callback") }
+        try verify(try intent.code(from: callback, now: now) == "test-code", "valid callback")
+        try verify((try? intent.code(from: callback, now: Date(timeIntervalSince1970: Double(auth.expiresAt)))) == nil, "expired intent")
+        for invalid in [valid + "&state=\(token)", valid + "&code=other", valid + "&error=denied", valid + "#fragment",
+                        valid.replacingOccurrences(of: token, with: "foreign"), valid.replacingOccurrences(of: "/?", with: "/other?"),
+                        valid.replacingOccurrences(of: host, with: "user@\(host)"), valid.replacingOccurrences(of: host, with: "\(host):443"),
+                        valid.replacingOccurrences(of: host, with: "wrong.test"), valid.replacingOccurrences(of: "https:", with: "http:")] {
+            guard let url = URL(string: invalid) else { throw CheckFailed(description: "Invalid fixture URL") }
+            try verify((try? intent.code(from: url, now: now)) == nil, "reject foreign or ambiguous callback")
+        }
+        print("Native M3 wire vectors and callback validation passed")
+    }
+}
