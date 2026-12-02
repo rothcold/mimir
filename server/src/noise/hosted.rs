@@ -11,8 +11,8 @@ use rothcold_host_store::{
 use rothcold_noise_protocol::{
     Key,
     v1::{
-        self, Capability, Cursor, LatestHistoryPage, Message, Outcome, Page, Record, Request,
-        TurnUpdate, WindowTurn,
+        self, AgentPairPlatform, Capability, Cursor, LatestHistoryPage, Message, Outcome, Page,
+        Record, Request, TurnUpdate, WindowTurn,
     },
 };
 use std::{sync::Arc, time::Duration};
@@ -61,6 +61,9 @@ pub(super) async fn serve(
                     Capability::ChangePasswordV1,
                     Capability::HostedAccountMetadataV1,
                 ];
+                if host.pairing_origin().is_some() {
+                    capabilities.push(Capability::AgentPairingV1);
+                }
                 if let Some(onboarding) = onboarding {
                     capabilities.push(Capability::HostedRegistrationV1);
                     if onboarding.email_only() {
@@ -389,6 +392,46 @@ fn execute(
         },
         Request::RevokeIntegration => {
             host.revoke_integration(scope)?;
+            Outcome::Ok
+        }
+        Request::AgentPairPreview { user_code } => {
+            let preview = store.pair_preview(scope, &user_code)?;
+            Outcome::AgentPairPreview {
+                instance_name: preview.instance_name,
+                platform: AgentPairPlatform::Hermes,
+                user_code,
+                expires_at: preview.expires_at,
+                workspace: preview.workspace,
+                replacing: preview.replacing,
+                generation: preview.generation,
+            }
+        }
+        Request::AgentPairDecide {
+            user_code,
+            generation,
+            decision,
+        } => {
+            store.pair_decide(scope, &user_code, &generation, decision)?;
+            Outcome::Ok
+        }
+        Request::AgentPairProgress { user_code } => Outcome::AgentPairProgress {
+            status: store.pair_progress(scope, &user_code)?,
+        },
+        Request::AgentPairCancel { user_code } => {
+            store.pair_cancel(scope, &user_code)?;
+            Outcome::Ok
+        }
+        Request::AgentConnection {} => {
+            let connection = store.agent_connection(scope)?;
+            Outcome::AgentConnection {
+                generation: connection.generation,
+                bound: connection.bound,
+                instance_name: connection.instance_name,
+                last_seen: connection.last_seen,
+            }
+        }
+        Request::AgentDisconnect { generation } => {
+            host.agent_disconnect(scope, &generation)?;
             Outcome::Ok
         }
         Request::SlashCatalog => Outcome::SlashCatalog {

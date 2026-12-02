@@ -259,6 +259,24 @@ pub enum Request {
     IntegrationStatus,
     IssueIntegration,
     RevokeIntegration,
+    AgentPairPreview {
+        user_code: String,
+    },
+    AgentPairDecide {
+        user_code: String,
+        generation: String,
+        decision: AgentPairDecision,
+    },
+    AgentPairProgress {
+        user_code: String,
+    },
+    AgentPairCancel {
+        user_code: String,
+    },
+    AgentConnection {},
+    AgentDisconnect {
+        generation: String,
+    },
     Profile,
     ProfileBackends {
         #[serde(default)]
@@ -459,6 +477,7 @@ pub enum ErrorCode {
 pub enum Capability {
     HostedAccountV1,
     HermesIntegrationV1,
+    AgentPairingV1,
     HistoryWindowV1,
     ChangePasswordV1,
     HostedAccountMetadataV1,
@@ -466,6 +485,29 @@ pub enum Capability {
     HostedEmailOnlyV1,
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPairPlatform {
+    Hermes,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPairDecision {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPairProgress {
+    Waiting,
+    Connected,
+    Denied,
+    Expired,
+    Superseded,
 }
 
 /// Typed JSON of a bounded `ResultStart`/chunks/`ResultComplete` sequence.
@@ -526,6 +568,24 @@ pub enum Outcome {
     },
     IntegrationIssued {
         token: String,
+    },
+    AgentPairPreview {
+        instance_name: String,
+        platform: AgentPairPlatform,
+        user_code: String,
+        expires_at: i64,
+        workspace: String,
+        replacing: bool,
+        generation: String,
+    },
+    AgentPairProgress {
+        status: AgentPairProgress,
+    },
+    AgentConnection {
+        generation: String,
+        bound: bool,
+        instance_name: Option<String>,
+        last_seen: Option<i64>,
     },
     Profile {
         profile: Profile,

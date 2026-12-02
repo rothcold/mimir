@@ -1,5 +1,6 @@
 //! Dedicated HTTP ingress for the outbound Hermes connector. Client business traffic uses Noise.
 mod files;
+mod pairing;
 
 use crate::host_state::{ApprovalCard, HostedError, HostedState, HostedStore};
 use axum::{
@@ -43,7 +44,13 @@ pub fn router(host: HostedState, authority: Authority) -> Router {
         uploads: Arc::new(Semaphore::new(2)),
         downloads: Arc::new(Semaphore::new(4)),
     };
-    Router::new()
+    let router = Router::new();
+    let router = if bridge.host.pairing_origin().is_some() {
+        pairing::routes(router)
+    } else {
+        router
+    };
+    router
         .route("/integration/v1/connect", post(command))
         .route("/integration/v1/claim", post(command))
         .route("/integration/v1/admission", post(command))
@@ -369,22 +376,23 @@ impl Command {
                 backend: Hermes::Hermes,
                 approvals,
             }) => {
-                if let Some(decision) = host.poll_approvals(&integration, approvals)? {
-                    return Ok(
-                        json!({"approval": decision.id, "chat": decision.chat, "choice": decision.choice}),
-                    );
-                }
-                if let Some(sync) = host.store().claim_profile_sync(&integration)? {
-                    return Ok(json!({"sync_profile": true, "sync_id": sync.id}));
-                }
-                return Ok(host
-                    .store()
-                    .claim(&integration)?
-                    .map_or(Value::Null, |claim| {
-                        json!({"id": claim.id, "chat": claim.chat, "text": claim.text,
+                let response = if let Some(decision) =
+                    host.poll_approvals(&integration, approvals)?
+                {
+                    json!({"approval": decision.id, "chat": decision.chat, "choice": decision.choice})
+                } else if let Some(sync) = host.store().claim_profile_sync(&integration)? {
+                    json!({"sync_profile": true, "sync_id": sync.id})
+                } else {
+                    host.store()
+                        .claim(&integration)?
+                        .map_or(Value::Null, |claim| {
+                            json!({"id": claim.id, "chat": claim.chat, "text": claim.text,
                         "title": claim.title, "attachments": claim.attachments,
                         "workspace_capability": claim.workspace_capability})
-                    }));
+                        })
+                };
+                host.store().mark_agent_pair_ready(&integration)?;
+                return Ok(response);
             }
             Self::Admission(v) => host.store().admit_wire(&integration, v.id, v.accepted)?,
             Self::Update(v) => {
