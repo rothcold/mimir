@@ -79,6 +79,8 @@ class Authority(BaseHTTPRequestHandler):
     delivered = False
     lost_approval = False
     stale_claim = False
+    forbid_next_connect = False
+    ingress_denials = 0
     revoked = False
     endpoint = ''
 
@@ -111,6 +113,10 @@ class Authority(BaseHTTPRequestHandler):
         assert auth == 'Bearer ' + TOKEN
         if self.path == '/integration/v1/connect':
             assert body == {} and connection is None
+            if cls.forbid_next_connect:
+                cls.forbid_next_connect = False
+                cls.ingress_denials += 1
+                return 403, {}  # The ingress has not checked the grant.
             if cls.revoked:
                 return 401, {}
             assert json.loads(STATE.read_text())['token'] == TOKEN
@@ -436,8 +442,10 @@ tools:
             install(expected=f'Existing setup: {SITE}/connect\n')
             assert Authority.start == 4 and Authority.polls == polls
             before, claims = Authority.connects, Authority.claims
+            Authority.forbid_next_connect = True  # The first reconnect hits a temporary ingress denial.
             Authority.stale_claim = True  # The Host discarded its old connection handle, not the grant.
             wait_for(lambda: Authority.connects > before and Authority.claims >= claims + 2)
+            assert Authority.ingress_denials == 1
             assert json.loads(STATE.read_text()) == {'phase': 'active', 'token': TOKEN}
             assert Authority.polls == polls and len(Authority.finals) == 1
             Authority.stale_claim = Authority.revoked = True
