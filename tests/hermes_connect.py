@@ -242,9 +242,25 @@ def gateway(env, *, supervised=False):
 def promote_candidate(origin):
     wheel, = TMP.glob('*.whl')
     source = TMP / 'candidate'
-    subprocess.run([str(SOURCE / 'script/build-hermes-connect'), '--wheel', str(wheel),
-                    '--hermes-source', str(CORE), '--site-origin', SITE,
-                    '--integration-origin', origin, '--out', str(source)], check=True, timeout=10)
+    command = [str(SOURCE / 'script/build-hermes-connect'), '--wheel', str(wheel),
+               '--site-origin', SITE, '--integration-origin', origin]
+    unsupported = TMP / 'unqualified'
+    try_unqualified = subprocess.run([*command, '--hermes-source', str(TMP), '--out', str(unsupported)],
+                                     capture_output=True, timeout=10, check=False)
+    assert try_unqualified.returncode and b'unsupported Hermes source' in try_unqualified.stderr
+    assert not unsupported.exists()
+    bad_record = TMP / 'bad-record'
+    bad_record.mkdir()
+    with ZipFile(wheel) as archive, ZipFile(bad_record / wheel.name, 'w') as invalid:
+        for name in archive.namelist():
+            body = archive.read(name)
+            invalid.writestr(name, body + b'\n# changed' if name == 'rothcold_agent/adapter.py' else body)
+    verify_result = subprocess.run([sys.executable, '-I', '-S', str(SOURCE / 'script/stage-wheel.py'),
+                                    str(bad_record / wheel.name), str(bad_record / 'plugins')],
+                                   capture_output=True, timeout=10, check=False)
+    assert verify_result.returncode and b'Invalid wheel RECORD' in verify_result.stderr
+    assert not (bad_record / 'plugins').exists()
+    subprocess.run([*command, '--hermes-source', str(CORE), '--out', str(source)], check=True, timeout=10)
     manifest = json.loads((source / 'manifest.json').read_bytes())
     assert manifest['site_origin'] == SITE and manifest['integration_origin'] == origin
     assert manifest['wheel_sha256'] == hashlib.sha256(wheel.read_bytes()).hexdigest()
@@ -325,8 +341,6 @@ def main():
     options = dict(os.environ, SSL_CERT_FILE=str(TMP / 'ca.pem'), API_SERVER_KEY=API_TOKEN,
                    CUSTOM_API_KEY=secrets.token_urlsafe(24))
     (PROFILE / 'config.yaml').write_text('''\
-plugins:
-  isolation: in_process
 gateway:
   multiplex_profiles: false
 platforms:
@@ -355,6 +369,7 @@ tools:
         with gateway(options, supervised=True) as initial:
             install(options | {'HERMES_DELEGATED_CHILD_CONTEXT': '1'})
             install(options | {'HERMES_KANBAN_TASK': 'fixture'})
+            install(options | {'HERMES_SESSION_PLATFORM': 'cli', '_HERMES_GATEWAY': '1'})
             install(options | {'HERMES_SESSION_PLATFORM': 'telegram', 'HERMES_SESSION_CHAT_TYPE': 'dm',
                                'HERMES_SESSION_ACTOR_ID': 'other', 'HERMES_SESSION_USER_ID': 'owner'})
             corrupt = TMP / 'tampered'

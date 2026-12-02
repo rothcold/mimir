@@ -33,7 +33,7 @@ from .integration import (
     _printable,
 )
 
-CODE = re.compile(r'[A-Z2-9]{4}-[A-Z2-9]{4}')
+CODE = re.compile(r'[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}')
 STATE_LIMIT = 8192
 
 
