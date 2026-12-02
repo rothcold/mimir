@@ -63,6 +63,25 @@ fn status_negotiation_preserves_v1() -> TestResult {
     assert!(matches!(serde_json::from_value::<Outcome>(future)?,
         Outcome::Status { capabilities, .. }
         if capabilities == [Capability::Unknown, Capability::HostedAccountV1]));
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum BeforeEmailOnly {
+        HostedRegistrationV1,
+        #[serde(other)]
+        Unknown,
+    }
+    let email_only = serde_json::to_value(outcome(vec![
+        Capability::HostedRegistrationV1,
+        Capability::HostedEmailOnlyV1,
+    ]))?;
+    assert_eq!(
+        serde_json::from_value::<Vec<BeforeEmailOnly>>(email_only["capabilities"].clone())?,
+        [
+            BeforeEmailOnly::HostedRegistrationV1,
+            BeforeEmailOnly::Unknown
+        ]
+    );
     Ok(())
 }
 

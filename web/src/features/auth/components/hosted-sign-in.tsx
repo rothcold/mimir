@@ -110,28 +110,34 @@ export function HostedSignIn({
 				>
 					Create account
 				</button>
-				<form
-					method="post"
-					onSubmit={submit(async () => {
-						try {
-							const nonce = githubNonce();
-							const { url, expires_at } = await client.onboarding(
-								"github_begin",
-								{ client_nonce: nonce },
-							);
-							client.signal.throwIfAborted();
-							redirectToGitHub(client.key, nonce, url, expires_at);
-						} catch {
-							throw new Error(
-								"Could not open GitHub sign-in. Try again from this workspace.",
-							);
-						}
-					})}
-				>
-					<button type="submit" className="quiet" disabled={signInBusy || busy}>
-						Continue with GitHub
-					</button>
-				</form>
+				{client.supportsGitHubSignIn && (
+					<form
+						method="post"
+						onSubmit={submit(async () => {
+							try {
+								const nonce = githubNonce();
+								const { url, expires_at } = await client.onboarding(
+									"github_begin",
+									{ client_nonce: nonce },
+								);
+								client.signal.throwIfAborted();
+								redirectToGitHub(client.key, nonce, url, expires_at);
+							} catch {
+								throw new Error(
+									"Could not open GitHub sign-in. Try again from this workspace.",
+								);
+							}
+						})}
+					>
+						<button
+							type="submit"
+							className="quiet"
+							disabled={signInBusy || busy}
+						>
+							Continue with GitHub
+						</button>
+					</form>
+				)}
 			</div>,
 			busy,
 		);

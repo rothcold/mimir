@@ -32,7 +32,7 @@ const MAX_RESPONSE: usize = 16 * 1024;
 
 pub(super) struct Providers {
     pub(super) smtp: Smtp,
-    pub(super) github: Github,
+    pub(super) github: Option<Github>,
 }
 
 pub(super) struct Smtp {
@@ -53,12 +53,15 @@ pub(super) struct Github {
 pub(super) struct ProviderError;
 
 impl Providers {
-    pub(super) fn load(browser_origin: &str) -> io::Result<Self> {
-        Self::from_settings(browser_origin, |name| std::env::var(name).ok())
+    pub(super) fn load(browser_origin: &str, github_enabled: bool) -> io::Result<Self> {
+        Self::from_settings(browser_origin, github_enabled, |name| {
+            std::env::var(name).ok()
+        })
     }
 
     fn from_settings(
         browser_origin: &str,
+        github_enabled: bool,
         get: impl Fn(&str) -> Option<String>,
     ) -> io::Result<Self> {
         let get = |name| {
@@ -94,6 +97,9 @@ impl Providers {
         let from = get(SMTP_FROM)?;
         let from = mail_address(&from).ok_or_else(|| setting(SMTP_FROM))?;
         let smtp = Smtp::new(host, port, tls, user, password, from);
+        if !github_enabled {
+            return Ok(Self { smtp, github: None });
+        }
         let client_id = get(GITHUB_CLIENT_ID)?;
         if !opaque(&client_id, 128) {
             return Err(setting(GITHUB_CLIENT_ID));
@@ -110,14 +116,14 @@ impl Providers {
             .map_err(|_| io::Error::other("Cannot initialize GitHub TLS client"))?;
         Ok(Self {
             smtp,
-            github: Github {
+            github: Some(Github {
                 http,
                 client_id,
                 client_secret,
                 callback,
                 token_url: Url::parse(GITHUB_TOKEN).expect("fixed GitHub endpoint"),
                 user_url: Url::parse(GITHUB_USER).expect("fixed GitHub endpoint"),
-            },
+            }),
         })
     }
 }

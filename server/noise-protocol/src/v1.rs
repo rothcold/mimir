@@ -463,6 +463,7 @@ pub enum Capability {
     ChangePasswordV1,
     HostedAccountMetadataV1,
     HostedRegistrationV1,
+    HostedEmailOnlyV1,
     #[serde(other)]
     Unknown,
 }

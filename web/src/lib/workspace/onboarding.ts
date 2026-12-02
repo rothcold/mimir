@@ -1,4 +1,5 @@
 export const hostedRegistration = "hosted_registration_v1";
+export const hostedEmailOnly = "hosted_email_only_v1";
 export const hostedAccountMetadata = "hosted_account_metadata_v1";
 
 export type EmailChallenge = {

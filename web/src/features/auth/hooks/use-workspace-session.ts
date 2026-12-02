@@ -178,12 +178,14 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 					clearDrafts();
 					clearWorkspaceRoute();
 				}
-				if (incoming && !client.supportsOnboarding)
+				if (incoming && !client.supportsGitHubSignIn) {
+					if ("code" in incoming) incoming.code = "";
 					report("GitHub sign-in is unavailable on this verified server.");
+				}
 				setGate({
 					page: "login",
 					client,
-					callback: client.supportsOnboarding ? incoming : undefined,
+					callback: client.supportsGitHubSignIn ? incoming : undefined,
 				});
 			}
 		},

@@ -15,6 +15,7 @@
   "outcomes": [
     {"type":"status","service":"rothcold-agent","version":1,"capabilities":["hosted_account_v1","hermes_integration_v1","history_window_v1","change_password_v1","hosted_account_metadata_v1"]},
     {"type":"status","service":"rothcold-agent","version":1,"capabilities":["hosted_account_v1","hermes_integration_v1","history_window_v1","change_password_v1","hosted_account_metadata_v1","hosted_registration_v1"]},
+    {"type":"status","service":"rothcold-agent","version":1,"capabilities":["hosted_account_v1","hermes_integration_v1","history_window_v1","change_password_v1","hosted_account_metadata_v1","hosted_registration_v1","hosted_email_only_v1"]},
     {"type":"signup_challenge","challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expires_at":1700000900,"resend_at":1700000060,"delivery_accepted":true},
     {"type":"signup_verified"},
     {"type":"account_email","email":"owner@example.test","has_password":true},

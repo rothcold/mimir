@@ -104,7 +104,10 @@ async fn providers_fixture(origin: &str) -> TestResult<ProvidersFixture> {
     Ok(ProvidersFixture {
         onboarding: HostedOnboarding {
             key: Arc::new(key),
-            providers: Providers { smtp, github },
+            providers: Providers {
+                smtp,
+                github: Some(github),
+            },
             mail_slots: Semaphore::new(4),
             exchange_slots: Semaphore::new(8),
         },

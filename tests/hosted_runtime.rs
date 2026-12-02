@@ -712,8 +712,8 @@ fn invalid_onboarding_config_leaves_v6_usable() -> io::Result<()> {
     };
     let entries_before = workspace_entries()?;
     let old_binary = std::mem::replace(&mut workspace.binary, BINARY.into());
-    let output = workspace
-        .command()
+    let mut command = workspace.command();
+    command
         .env("ROTHCOLD_HOST_REGISTRATION", "1")
         .env(
             "ROTHCOLD_HOST_ONBOARDING_KEY",
@@ -726,17 +726,22 @@ fn invalid_onboarding_config_leaves_v6_usable() -> io::Result<()> {
             ("ROTHCOLD_HOST_SMTP_USERNAME", "fixture-user"),
             ("ROTHCOLD_HOST_SMTP_PASSWORD", "fixture-password"),
             ("ROTHCOLD_HOST_SMTP_FROM", "signup@example.test"),
-            ("ROTHCOLD_HOST_GITHUB_CLIENT_ID", "fixture-client"),
-            ("ROTHCOLD_HOST_GITHUB_CLIENT_SECRET", "fixture-secret"),
-            (
-                "ROTHCOLD_HOST_GITHUB_CALLBACK",
-                "https://unmatched.fixture.invalid/",
-            ),
-        ])
-        .output()?;
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("ROTHCOLD_HOST_GITHUB_CALLBACK"));
+        ]);
+    let reject = |output: std::process::Output, setting: &str| {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(setting));
+    };
+    reject(command.output()?, "ROTHCOLD_HOST_GITHUB_CLIENT_ID");
+    command.envs([
+        ("ROTHCOLD_HOST_GITHUB_CLIENT_ID", "fixture-client"),
+        ("ROTHCOLD_HOST_GITHUB_CLIENT_SECRET", "fixture-secret"),
+        (
+            "ROTHCOLD_HOST_GITHUB_CALLBACK",
+            "https://unmatched.fixture.invalid/",
+        ),
+    ]);
+    reject(command.output()?, "ROTHCOLD_HOST_GITHUB_CALLBACK");
     let row = db.query_one("SELECT to_regnamespace('rothcold_host') IS NULL AND to_regnamespace('rothcold_onboarding') IS NULL", &[]).map_err(io::Error::other)?;
     assert!(
         row.get::<_, bool>(0),

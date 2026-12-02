@@ -497,12 +497,66 @@ async fn run() -> TestResult {
         mut mail,
         _tasks,
     } = providers_fixture("https://official.example.test").await?;
+    let key = onboarding.key.clone();
     let (addr, _enabled) = listen(state.clone(), identity, Some(onboarding)).await?;
-    let mut email = Client::connect(addr, pin).await?;
+    let mut full = Client::connect(addr, pin).await?;
     assert!(
-        matches!(email.call(Request::Status).await?, Outcome::Status { capabilities, .. } if capabilities.contains(&Capability::HostedRegistrationV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
+        matches!(full.call(Request::Status).await?, Outcome::Status { capabilities, .. } if capabilities.contains(&Capability::HostedRegistrationV1) && !capabilities.contains(&Capability::HostedEmailOnlyV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
     );
-    let email_credential = email_signup(&mut email, &mut mail, &cfg, pin).await?;
+    let (verified_state, verified_code) = authorization(&mut full, pin, 9181).await?;
+    let Outcome::GithubVerified {
+        proof,
+        needs_username: true,
+        ..
+    } = full
+        .call(exchange(pin, NONCE, &verified_state, &verified_code))
+        .await?
+    else {
+        return Err("missing live proof before switching modes".into());
+    };
+    let (pending_state, pending_code) = authorization(&mut full, pin, 9182).await?;
+
+    let ProvidersFixture {
+        onboarding: mut email_only,
+        mail: mut email_only_mail,
+        _tasks: _email_only_tasks,
+    } = providers_fixture("https://official.example.test").await?;
+    email_only.key = key;
+    email_only.providers.github = None;
+    let (email_addr, _email_only) = listen(
+        state.clone(),
+        noise::identity::load_required(&workspace)?,
+        Some(email_only),
+    )
+    .await?;
+    let mut email = Client::connect(email_addr, pin).await?;
+    assert!(
+        matches!(email.call(Request::Status).await?, Outcome::Status { capabilities, .. } if capabilities.contains(&Capability::HostedRegistrationV1) && capabilities.contains(&Capability::HostedEmailOnlyV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
+    );
+    for request in [
+        Request::GithubBegin {
+            pin,
+            client_nonce: NONCE,
+        },
+        exchange(pin, NONCE, &pending_state, &pending_code),
+        enroll(pin, &proof, Some("previously-verified")),
+    ] {
+        email.reject(request, ErrorCode::Unauthorized).await?;
+    }
+    sql(&cfg, "DO $$ BEGIN IF (SELECT count(*) FROM rothcold_onboarding.oauth_intents) <> 1 OR (SELECT count(*) FROM rothcold_onboarding.github_proofs) <> 1 OR EXISTS (SELECT FROM rothcold_host.accounts) THEN RAISE EXCEPTION 'email-only GitHub requests changed the database'; END IF; END $$;").await?;
+    assert!(matches!(
+        full.call(exchange(pin, NONCE, &pending_state, &pending_code))
+            .await?,
+        Outcome::GithubVerified { .. }
+    ));
+    assert!(matches!(
+        full.call(enroll(pin, &proof, Some("previously-verified")))
+            .await?,
+        Outcome::NativeLogin { .. }
+    ));
+    let email_credential = email_signup(&mut email, &mut email_only_mail, &cfg, pin).await?;
+    drop(_email_only);
+    drop(_email_only_tasks);
     let mut github = Client::connect(addr, pin).await?;
     let github_credential = github_signup(&mut github, &cfg, pin).await?;
     bind_email(&mut github, &mut mail, &cfg).await?;
@@ -512,7 +566,7 @@ async fn run() -> TestResult {
         listen(state, noise::identity::load_required(&workspace)?, None).await?;
     let mut guest = Client::connect(disabled_addr, pin).await?;
     assert!(
-        matches!(guest.call(Request::Status).await?, Outcome::Status { capabilities, .. } if !capabilities.contains(&Capability::HostedRegistrationV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
+        matches!(guest.call(Request::Status).await?, Outcome::Status { capabilities, .. } if !capabilities.contains(&Capability::HostedRegistrationV1) && !capabilities.contains(&Capability::HostedEmailOnlyV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
     );
     guest
         .reject(Request::AccountEmail, ErrorCode::Unauthorized)

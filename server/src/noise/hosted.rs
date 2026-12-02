@@ -61,8 +61,11 @@ pub(super) async fn serve(
                     Capability::ChangePasswordV1,
                     Capability::HostedAccountMetadataV1,
                 ];
-                if onboarding.is_some() {
+                if let Some(onboarding) = onboarding {
                     capabilities.push(Capability::HostedRegistrationV1);
+                    if onboarding.email_only() {
+                        capabilities.push(Capability::HostedEmailOnlyV1);
+                    }
                 }
                 Ok(Outcome::Status {
                     service: "rothcold-agent".into(),

@@ -56,18 +56,15 @@ fn onboarding_provider_settings_require_tls_auth_and_exact_first_party_callback(
         (GITHUB_CALLBACK, "https://host.example.test/"),
     ]);
     let parse = |values: &BTreeMap<&str, &str>| {
-        Providers::from_settings("https://host.example.test", |name| {
+        Providers::from_settings("https://host.example.test", true, |name| {
             values.get(name).map(|value| (*value).to_owned())
         })
     };
     let providers = parse(&values)?;
-    assert_eq!(providers.github.user_url.as_str(), GITHUB_USER);
-    assert_eq!(providers.github.token_url.as_str(), GITHUB_TOKEN);
-    let url = Url::parse(
-        &providers
-            .github
-            .authorize_url("fixture-state", "fixture-s256"),
-    )?;
+    let github = providers.github.ok_or("full mode must configure GitHub")?;
+    assert_eq!(github.user_url.as_str(), GITHUB_USER);
+    assert_eq!(github.token_url.as_str(), GITHUB_TOKEN);
+    let url = Url::parse(&github.authorize_url("fixture-state", "fixture-s256"))?;
     assert_eq!(url.origin().ascii_serialization(), "https://github.com");
     assert_eq!(url.path(), "/login/oauth/authorize");
     let query: BTreeMap<_, _> = url.query_pairs().collect();
@@ -87,6 +84,20 @@ fn onboarding_provider_settings_require_tls_auth_and_exact_first_party_callback(
         "fixture-state"
     );
     assert!(!query.contains_key("client_secret"));
+
+    let ip_origin = "https://192.168.31.183:8765";
+    let email_only = Providers::from_settings(ip_origin, false, |name| {
+        assert!(!name.starts_with("ROTHCOLD_HOST_GITHUB_"));
+        values.get(name).map(|value| (*value).to_owned())
+    })?;
+    assert!(email_only.github.is_none());
+    let without_password = Providers::from_settings(ip_origin, false, |name| {
+        (name != SMTP_PASSWORD)
+            .then(|| values.get(name).map(|value| (*value).to_owned()))
+            .flatten()
+    });
+    assert!(without_password.is_err_and(|error| error.to_string().ends_with(SMTP_PASSWORD)));
+
     let original = values.clone();
     for (name, value) in [
         (SMTP_TLS, "opportunistic"),

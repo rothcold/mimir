@@ -38,12 +38,17 @@ impl HostedOnboarding {
     /// Validate opted-in settings before workspace changes, without contacting providers.
     /// Expose these handlers only after the Hosted isolation schema is ready.
     pub(crate) fn preflight(browser_origin: Option<&str>) -> io::Result<Option<Self>> {
-        match env::var(REGISTRATION) {
+        let github_enabled = match env::var(REGISTRATION) {
             Err(env::VarError::NotPresent) => return Ok(None),
             Ok(value) if value == "0" => return Ok(None),
-            Ok(value) if value == "1" => (),
-            _ => return Err(io::Error::other(format!("{REGISTRATION} must be 0 or 1"))),
-        }
+            Ok(value) if value == "1" => true,
+            Ok(value) if value == "email" => false,
+            _ => {
+                return Err(io::Error::other(format!(
+                    "{REGISTRATION} must be 0, 1 or email"
+                )));
+            }
+        };
         let origin = browser_origin.ok_or_else(|| {
             io::Error::other("Registration requires a configured official Web Origin")
         })?;
@@ -53,13 +58,17 @@ impl HostedOnboarding {
         );
         let key = OnboardingKey::parse(&value)
             .ok_or_else(|| io::Error::other(format!("Missing or invalid {ONBOARDING_KEY}")))?;
-        let providers = providers::Providers::load(origin)?;
+        let providers = providers::Providers::load(origin, github_enabled)?;
         Ok(Some(Self {
             key: Arc::new(key),
             providers,
             mail_slots: Semaphore::new(4),
             exchange_slots: Semaphore::new(8),
         }))
+    }
+
+    pub(crate) fn email_only(&self) -> bool {
+        self.providers.github.is_none()
     }
 
     pub(crate) fn guest_request(request: &Request) -> bool {
@@ -148,7 +157,7 @@ impl HostedOnboarding {
                 proof,
                 username,
                 device,
-            } if requested == pin => {
+            } if requested == pin && !self.email_only() => {
                 let key = self.key.clone();
                 let nonce = Zeroizing::new(client_nonce);
                 let proof = Zeroizing::new(proof);
@@ -329,16 +338,18 @@ impl HostedOnboarding {
         pin: Key,
         nonce: Key,
     ) -> Result<Outcome, HostedError> {
+        let github = self
+            .providers
+            .github
+            .as_ref()
+            .ok_or(HostedError::Unauthorized)?;
         let nonce = Zeroizing::new(nonce);
         let key = self.key.clone();
         let intent = host
             .run(move |host| host.store().onboarding(&key, &pin).github_begin(&nonce))
             .await?;
         Ok(Outcome::GithubAuthorize {
-            url: self
-                .providers
-                .github
-                .authorize_url(&intent.state, &intent.s256_challenge),
+            url: github.authorize_url(&intent.state, &intent.s256_challenge),
             expires_at: intent.expires_at,
         })
     }
@@ -351,6 +362,11 @@ impl HostedOnboarding {
         state: String,
         code: String,
     ) -> Result<Outcome, HostedError> {
+        let github = self
+            .providers
+            .github
+            .as_ref()
+            .ok_or(HostedError::Unauthorized)?;
         if !providers::opaque(&code, 512) {
             return Err(HostedError::Invalid("Invalid GitHub authorization"));
         }
@@ -366,9 +382,7 @@ impl HostedOnboarding {
                     .github_claim(&nonce, &state)
             })
             .await?;
-        let id = self
-            .providers
-            .github
+        let id = github
             .identify(&code, &context.code_verifier)
             .await
             .map_err(|_| {

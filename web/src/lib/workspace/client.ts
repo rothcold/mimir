@@ -36,6 +36,7 @@ import {
 	type AccountEmailCommands,
 	accountEmailOutcomes,
 	hostedAccountMetadata,
+	hostedEmailOnly,
 	hostedRegistration,
 	type OnboardingRequests,
 	onboardingOutcomes,
@@ -434,19 +435,25 @@ export class WorkspaceClient {
 			this.selection.official && this.supports(hostedRegistration),
 		);
 	}
+	get supportsGitHubSignIn() {
+		return this.supportsOnboarding && !this.supports(hostedEmailOnly);
+	}
 	get supportsAccountMetadata() {
 		return Boolean(
 			this.selection.official &&
 				(this.supports(hostedAccountMetadata) || this.supportsOnboarding),
 		);
 	}
-	async #onboardingLink() {
+	async #onboardingLink(github: boolean) {
 		this.signal.throwIfAborted();
-		if (this.authorized || !this.supportsOnboarding)
-			throw new Error("This verified workspace does not offer public sign-in.");
+		const available = () =>
+			github ? this.supportsGitHubSignIn : this.supportsOnboarding;
+		if (this.authorized || !available())
+			throw new Error(
+				"This verified workspace does not offer this sign-in method.",
+			);
 		const link = this.#link?.open ? this.#link : await this.#verifyService();
-		if (!this.supportsOnboarding)
-			throw new Error("Public sign-in is unavailable.");
+		if (!available()) throw new Error("This sign-in method is unavailable.");
 		return link;
 	}
 	async onboarding<K extends keyof OnboardingRequests>(
@@ -458,7 +465,9 @@ export class WorkspaceClient {
 			if ("code" in fields) fields.code = "";
 		};
 		try {
-			const link = await this.#onboardingLink();
+			const link = await this.#onboardingLink(
+				type === "github_begin" || type === "github_exchange",
+			);
 			const reply = link.outcome(
 				Object.assign(fields, { type, pin: this.#pin }),
 				onboardingOutcomes[type],
@@ -507,7 +516,7 @@ export class WorkspaceClient {
 		proof: string;
 		username?: string;
 	}) {
-		const link = await this.#onboardingLink();
+		const link = await this.#onboardingLink(true);
 		const device = await createBrowserDevice();
 		const message = {
 			...fields,

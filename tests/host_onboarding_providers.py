@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 AUTHORIZE = '/login/oauth/authorize'
 OAUTH_EXCHANGE = '/login/oauth/access_token'
-INBOXES = {'alpha@example.test', 'alpha-new@example.test', 'beta@example.test'}
+INBOXES = {'alpha@example.test', 'alpha-new@example.test', 'beta@example.test', 'only@example.test'}
 SMTP_FROM = 'fixture-sender@example.test'
 
 

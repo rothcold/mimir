@@ -209,6 +209,34 @@ async function main() {
 			["denied", "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-renamed"]);
 		console.log("Chromium passed SMTP enrollment/verification/binding, GitHub deny/cancel/rename, and same-origin account switch.");
 
+		stage = "offer email signup and discard a pending GitHub callback after switching to email-only";
+		const emailContext = await browser.newContext();
+		observeNetwork(emailContext, traffic);
+		const emailPage = await emailContext.newPage();
+		await emailPage.goto(origin);
+		await github(emailPage).click();
+		await emailPage.getByRole("heading", { name: "Synthetic GitHub consent" }).waitFor();
+		const pendingState = new URL(emailPage.url()).searchParams.get("state");
+		assert.ok(pendingState);
+		const githubEvents = await readFile(join(scratch, "github-events"), "utf8");
+		await writeFile(join(scratch, "email-only-restart"), "", { flag: "wx" });
+		await expect.poll(() => readFile(join(scratch, "email-only-ready")).then(() => true, () => false),
+			{ timeout: 30_000 }).toBe(true);
+		await emailPage.goto(`${origin}/?${new URLSearchParams({ code: "synthetic-prior-code", state: pendingState })}`);
+		await expect(emailPage).toHaveURL(`${origin}/`);
+		await expect(login(emailPage)).toBeVisible();
+		await expect(emailPage.locator("#notice")).toContainText("GitHub sign-in is unavailable");
+		await expect(create(emailPage)).toBeVisible();
+		await expect(github(emailPage)).toHaveCount(0);
+		assert.equal(await emailPage.evaluate(() => sessionStorage.getItem("rothcold.github-onboarding")), null);
+		await screens(emailPage, "email-only-sign-in");
+		await signup(emailPage, { username: "fixture-email-only", password, email: "only@example.test" }, emailCode);
+		await submitPassword(emailPage, "fixture-email-only", "Synthetic email-only enrollment");
+		await settings(emailPage).waitFor();
+		assert.equal(await readFile(join(scratch, "github-events"), "utf8"), githubEvents);
+		await emailContext.close();
+		console.log("Chromium passed email-only SMTP signup and password login; the pending GitHub callback was discarded.");
+
 		stage = "restart without providers and resume both existing browser devices";
 		await writeFile(join(scratch, "disable-registration"), "", { flag: "wx" });
 		await expect.poll(() => readFile(join(scratch, "registration-disabled")).then(() => true, () => false),
