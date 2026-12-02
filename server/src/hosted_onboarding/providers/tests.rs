@@ -10,41 +10,38 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-fn tls_fixture() -> (CertificateDer<'static>, TlsAcceptor) {
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+fn tls_fixture() -> TestResult<(CertificateDer<'static>, TlsAcceptor)> {
     let mut root = CertificateParams::default();
     root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let root = CertifiedIssuer::self_signed(root, KeyPair::generate().unwrap()).unwrap();
-    let key = KeyPair::generate().unwrap();
-    let leaf = CertificateParams::new(vec!["localhost".into()])
-        .unwrap()
-        .signed_by(&key, &root)
-        .unwrap();
+    let root = CertifiedIssuer::self_signed(root, KeyPair::generate()?)?;
+    let key = KeyPair::generate()?;
+    let leaf = CertificateParams::new(vec!["localhost".into()])?.signed_by(&key, &root)?;
     let config = rustls::ServerConfig::builder_with_provider(
         rustls::crypto::ring::default_provider().into(),
     )
-    .with_safe_default_protocol_versions()
-    .unwrap()
+    .with_safe_default_protocol_versions()?
     .with_no_client_auth()
     .with_single_cert(
         vec![leaf.der().clone()],
         PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap();
-    (
+    )?;
+    Ok((
         root.der().clone(),
         TlsAcceptor::from(std::sync::Arc::new(config)),
-    )
+    ))
 }
 
-async fn line(read: &mut (impl AsyncBufRead + Unpin)) -> String {
+async fn line(read: &mut (impl AsyncBufRead + Unpin)) -> TestResult<String> {
     let mut line = String::new();
-    assert!(read.read_line(&mut line).await.unwrap() > 0);
+    assert!(read.read_line(&mut line).await? > 0);
     assert!(line.len() < 4096);
-    line
+    Ok(line)
 }
 
 #[test]
-fn onboarding_provider_settings_require_tls_auth_and_exact_first_party_callback() {
+fn onboarding_provider_settings_require_tls_auth_and_exact_first_party_callback() -> TestResult {
     let mut values = BTreeMap::from([
         (SMTP_HOST, "mail.example.test"),
         (SMTP_PORT, "587"),
@@ -61,25 +58,32 @@ fn onboarding_provider_settings_require_tls_auth_and_exact_first_party_callback(
             values.get(name).map(|value| (*value).to_owned())
         })
     };
-    let providers = parse(&values).unwrap();
+    let providers = parse(&values)?;
     assert_eq!(providers.github.user_url.as_str(), GITHUB_USER);
     assert_eq!(providers.github.token_url.as_str(), GITHUB_TOKEN);
     let url = Url::parse(
         &providers
             .github
             .authorize_url("fixture-state", "fixture-s256"),
-    )
-    .unwrap();
+    )?;
     assert_eq!(url.origin().ascii_serialization(), "https://github.com");
     assert_eq!(url.path(), "/login/oauth/authorize");
     let query: BTreeMap<_, _> = url.query_pairs().collect();
     assert_eq!(
-        query.get("redirect_uri").unwrap(),
+        query.get("redirect_uri").ok_or("fixture callback query")?,
         "https://host.example.test/"
     );
-    assert_eq!(query.get("scope").unwrap(), "");
-    assert_eq!(query.get("code_challenge_method").unwrap(), "S256");
-    assert_eq!(query.get("state").unwrap(), "fixture-state");
+    assert_eq!(query.get("scope").ok_or("fixture scope query")?, "");
+    assert_eq!(
+        query
+            .get("code_challenge_method")
+            .ok_or("fixture PKCE query")?,
+        "S256"
+    );
+    assert_eq!(
+        query.get("state").ok_or("fixture state query")?,
+        "fixture-state"
+    );
     assert!(!query.contains_key("client_secret"));
     let original = values.clone();
     for (name, value) in [
@@ -98,19 +102,20 @@ fn onboarding_provider_settings_require_tls_auth_and_exact_first_party_callback(
         assert!(parse(&values).is_err_and(|error| error.to_string().ends_with(name)));
         values = original.clone();
     }
+    Ok(())
 }
 
 async fn http_request(
     stream: &mut BufReader<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>,
-) -> (String, BTreeMap<String, String>, Vec<u8>) {
-    let request = line(stream).await;
+) -> TestResult<(String, BTreeMap<String, String>, Vec<u8>)> {
+    let request = line(stream).await?;
     let mut headers = BTreeMap::new();
     loop {
-        let header = line(stream).await;
+        let header = line(stream).await?;
         if header == "\r\n" {
             break;
         }
-        let (name, value) = header.split_once(':').unwrap();
+        let (name, value) = header.split_once(':').ok_or("malformed HTTP header")?;
         headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
     }
     let mut body = vec![
@@ -120,47 +125,49 @@ async fn http_request(
             .and_then(|n| n.parse().ok())
             .unwrap_or(0)
     ];
-    stream.read_exact(&mut body).await.unwrap();
-    (request, headers, body)
+    stream.read_exact(&mut body).await?;
+    Ok((request, headers, body))
 }
 
-fn fixture_github(root: CertificateDer<'static>, listener: &TcpListener) -> Github {
+fn fixture_github(root: CertificateDer<'static>, listener: &TcpListener) -> TestResult<Github> {
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(root).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    Github {
-        http: github_client(roots.roots).unwrap(),
+    roots.add(root)?;
+    let port = listener.local_addr()?.port();
+    Ok(Github {
+        http: github_client(roots.roots).map_err(|_| "fixture GitHub TLS client")?,
         client_id: "fixture-client".into(),
         client_secret: Zeroizing::new("fixture-only-secret".into()),
         callback: "https://host.example.test/".into(),
-        token_url: Url::parse(&format!("https://localhost:{port}/token")).unwrap(),
-        user_url: Url::parse(&format!("https://localhost:{port}/user")).unwrap(),
-    }
+        token_url: Url::parse(&format!("https://localhost:{port}/token"))?,
+        user_url: Url::parse(&format!("https://localhost:{port}/user"))?,
+    })
 }
 
 #[tokio::test]
-async fn github_uses_tls_form_pkce_and_bearer_only_to_fetch_numeric_identity() {
-    let (root, tls) = tls_fixture();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let github = fixture_github(root, &listener);
+async fn github_uses_tls_form_pkce_and_bearer_only_to_fetch_numeric_identity() -> TestResult {
+    let (root, tls) = tls_fixture()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let github = fixture_github(root, &listener)?;
     let server = tokio::spawn(async move {
         for path in ["token", "user"] {
-            let stream = listener.accept().await.unwrap().0;
-            let mut stream = BufReader::new(tls.accept(stream).await.unwrap());
-            let (request, headers, body) = http_request(&mut stream).await;
+            let stream = listener.accept().await?.0;
+            let mut stream = BufReader::new(tls.accept(stream).await?);
+            let (request, headers, body) = http_request(&mut stream).await?;
             let json: &str = if path == "token" {
                 assert_eq!(request, "POST /token HTTP/1.1\r\n");
-                assert_eq!(headers.get("accept").unwrap(), "application/json");
                 assert_eq!(
-                    headers.get("content-type").unwrap(),
+                    headers.get("accept").ok_or("missing accept header")?,
+                    "application/json"
+                );
+                assert_eq!(
+                    headers.get("content-type").ok_or("missing content type")?,
                     "application/x-www-form-urlencoded"
                 );
                 assert!(!headers.contains_key("authorization"));
                 let form: BTreeMap<_, _> = Url::parse(&format!(
                     "https://fixture.test/?{}",
-                    std::str::from_utf8(&body).unwrap()
-                ))
-                .unwrap()
+                    std::str::from_utf8(&body)?
+                ))?
                 .query_pairs()
                 .into_owned()
                 .collect();
@@ -188,31 +195,38 @@ async fn github_uses_tls_form_pkce_and_bearer_only_to_fetch_numeric_identity() {
                         .is_some_and(|v| v == "Bearer local-example-token")
                 );
                 assert_eq!(
-                    headers.get("accept").unwrap(),
+                    headers.get("accept").ok_or("missing accept header")?,
                     "application/vnd.github+json"
                 );
-                assert_eq!(headers.get("x-github-api-version").unwrap(), "2022-11-28");
+                assert_eq!(
+                    headers
+                        .get("x-github-api-version")
+                        .ok_or("missing GitHub API version")?,
+                    "2022-11-28"
+                );
                 r#"{"id":987654321,"login":"not-a-site-username"}"#
             };
-            stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len()).as_bytes()).await.unwrap();
-            stream.get_mut().shutdown().await.unwrap();
+            stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len()).as_bytes()).await?;
+            stream.get_mut().shutdown().await?;
         }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     });
     assert_eq!(
         github
             .identify("sample-code", "sample-verifier")
             .await
-            .unwrap(),
+            .map_err(|_| "fixture GitHub identity exchange")?,
         987654321
     );
-    server.await.unwrap();
+    server.await??;
+    Ok(())
 }
 
 #[tokio::test]
-async fn github_rejects_redirects_excess_scope_and_oversized_provider_responses() {
-    let (root, tls) = tls_fixture();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let github = fixture_github(root, &listener);
+async fn github_rejects_redirects_excess_scope_and_oversized_provider_responses() -> TestResult {
+    let (root, tls) = tls_fixture()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let github = fixture_github(root, &listener)?;
     let target = github.user_url.to_string();
     let server = tokio::spawn(async move {
         let scoped =
@@ -231,27 +245,20 @@ async fn github_rejects_redirects_excess_scope_and_oversized_provider_responses(
             ),
         ];
         for response in responses {
-            let mut stream = BufReader::new(
-                tls.accept(listener.accept().await.unwrap().0)
-                    .await
-                    .unwrap(),
-            );
+            let mut stream = BufReader::new(tls.accept(listener.accept().await?.0).await?);
             assert_eq!(
-                http_request(&mut stream).await.0,
+                http_request(&mut stream).await?.0,
                 "POST /token HTTP/1.1\r\n"
             );
-            stream
-                .get_mut()
-                .write_all(response.as_bytes())
-                .await
-                .unwrap();
-            stream.get_mut().shutdown().await.unwrap();
+            stream.get_mut().write_all(response.as_bytes()).await?;
+            stream.get_mut().shutdown().await?;
         }
         assert!(
             tokio::time::timeout(Duration::from_millis(100), listener.accept())
                 .await
                 .is_err()
         );
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     });
     for _ in 0..3 {
         assert!(
@@ -261,71 +268,63 @@ async fn github_rejects_redirects_excess_scope_and_oversized_provider_responses(
                 .is_err()
         );
     }
-    server.await.unwrap();
+    server.await??;
+    Ok(())
 }
 
 async fn smtp_exchange(
     mut stream: BufReader<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>,
-) {
-    assert!(line(&mut stream).await.starts_with("EHLO "));
+) -> TestResult {
+    assert!(line(&mut stream).await?.starts_with("EHLO "));
     stream
         .get_mut()
         .write_all(b"250-fixture.local\r\n250 AUTH PLAIN\r\n")
-        .await
-        .unwrap();
-    let auth = line(&mut stream).await;
+        .await?;
+    let auth = line(&mut stream).await?;
     let payload = auth
         .trim_end()
         .strip_prefix("AUTH PLAIN ")
         .and_then(|encoded| STANDARD.decode(encoded).ok())
-        .unwrap();
+        .ok_or("missing SMTP AUTH PLAIN payload")?;
     assert!(payload == b"\0fixture-auth-user\0fixture-auth-pass");
-    stream
-        .get_mut()
-        .write_all(b"235 authenticated\r\n")
-        .await
-        .unwrap();
+    stream.get_mut().write_all(b"235 authenticated\r\n").await?;
     assert!(
         line(&mut stream)
-            .await
+            .await?
             .starts_with("MAIL FROM:<sender@example.test>")
     );
-    stream.get_mut().write_all(b"250 ok\r\n").await.unwrap();
+    stream.get_mut().write_all(b"250 ok\r\n").await?;
     assert!(
         line(&mut stream)
-            .await
+            .await?
             .starts_with("RCPT TO:<owner@example.test>")
     );
-    stream.get_mut().write_all(b"250 ok\r\n").await.unwrap();
-    assert_eq!(line(&mut stream).await, "DATA\r\n");
-    stream.get_mut().write_all(b"354 send\r\n").await.unwrap();
+    stream.get_mut().write_all(b"250 ok\r\n").await?;
+    assert_eq!(line(&mut stream).await?, "DATA\r\n");
+    stream.get_mut().write_all(b"354 send\r\n").await?;
     let mut seen = false;
     loop {
-        let part = line(&mut stream).await;
+        let part = line(&mut stream).await?;
         if part == ".\r\n" {
             break;
         }
         seen |= part.contains("verification code is: 01234567");
     }
     assert!(seen);
-    stream
-        .get_mut()
-        .write_all(b"250 accepted\r\n")
-        .await
-        .unwrap();
-    assert_eq!(line(&mut stream).await, "QUIT\r\n");
-    stream.get_mut().write_all(b"221 done\r\n").await.unwrap();
+    stream.get_mut().write_all(b"250 accepted\r\n").await?;
+    assert_eq!(line(&mut stream).await?, "QUIT\r\n");
+    stream.get_mut().write_all(b"221 done\r\n").await?;
+    Ok(())
 }
 
 #[tokio::test]
-async fn smtp_requires_verified_tls_before_auth_and_sends_real_message() {
-    let (root, tls) = tls_fixture();
+async fn smtp_requires_verified_tls_before_auth_and_sends_real_message() -> TestResult {
+    let (root, tls) = tls_fixture()?;
     for starttls in [false, true] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let params = TlsParameters::builder("localhost".to_owned())
-            .add_root_certificate(Certificate::from_der(root.to_vec()).unwrap())
-            .build_rustls()
-            .unwrap();
+            .add_root_certificate(Certificate::from_der(root.to_vec())?)
+            .build_rustls()?;
         let mode = if starttls {
             Tls::Required(params)
         } else {
@@ -333,58 +332,50 @@ async fn smtp_requires_verified_tls_before_auth_and_sends_real_message() {
         };
         let smtp = Smtp::new(
             "127.0.0.1".into(),
-            listener.local_addr().unwrap().port(),
+            listener.local_addr()?.port(),
             mode,
             "fixture-auth-user".into(),
             "fixture-auth-pass".into(),
-            mail_address("sender@example.test").unwrap(),
+            mail_address("sender@example.test").ok_or("fixture sender mailbox")?,
         );
         let tls = tls.clone();
         let server = tokio::spawn(async move {
-            let mut stream = listener.accept().await.unwrap().0;
+            let mut stream = listener.accept().await?.0;
             if starttls {
-                stream
-                    .write_all(b"220 fixture.local ready\r\n")
-                    .await
-                    .unwrap();
+                stream.write_all(b"220 fixture.local ready\r\n").await?;
                 let mut stream = BufReader::new(&mut stream);
-                assert!(line(&mut stream).await.starts_with("EHLO "));
+                assert!(line(&mut stream).await?.starts_with("EHLO "));
                 stream
                     .get_mut()
                     .write_all(b"250-fixture.local\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
-                    .await
-                    .unwrap();
-                assert_eq!(line(&mut stream).await, "STARTTLS\r\n");
-                stream
-                    .get_mut()
-                    .write_all(b"220 start TLS\r\n")
-                    .await
-                    .unwrap();
+                    .await?;
+                assert_eq!(line(&mut stream).await?, "STARTTLS\r\n");
+                stream.get_mut().write_all(b"220 start TLS\r\n").await?;
             }
-            let mut stream = BufReader::new(tls.accept(stream).await.unwrap());
+            let mut stream = BufReader::new(tls.accept(stream).await?);
             if !starttls {
                 stream
                     .get_mut()
                     .write_all(b"220 fixture.local ready\r\n")
-                    .await
-                    .unwrap();
+                    .await?;
             }
-            smtp_exchange(stream).await;
+            smtp_exchange(stream).await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         });
         assert!(smtp.send("owner@example.test", "01234567").await.is_ok());
-        server.await.unwrap();
+        server.await??;
     }
+    Ok(())
 }
 
 #[tokio::test]
-async fn smtp_never_authenticates_when_starttls_is_missing_or_identity_is_wrong() {
-    let (root, tls) = tls_fixture();
+async fn smtp_never_authenticates_when_starttls_is_missing_or_identity_is_wrong() -> TestResult {
+    let (root, tls) = tls_fixture()?;
     for missing_starttls in [false, true] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
         let params = TlsParameters::builder("wrong-name.test".to_owned())
-            .add_root_certificate(Certificate::from_der(root.to_vec()).unwrap())
-            .build_rustls()
-            .unwrap();
+            .add_root_certificate(Certificate::from_der(root.to_vec())?)
+            .build_rustls()?;
         let mode = if missing_starttls {
             Tls::Required(params)
         } else {
@@ -392,35 +383,35 @@ async fn smtp_never_authenticates_when_starttls_is_missing_or_identity_is_wrong(
         };
         let smtp = Smtp::new(
             "127.0.0.1".into(),
-            listener.local_addr().unwrap().port(),
+            listener.local_addr()?.port(),
             mode,
             "fixture-auth-user".into(),
             "fixture-auth-pass".into(),
-            mail_address("sender@example.test").unwrap(),
+            mail_address("sender@example.test").ok_or("fixture sender mailbox")?,
         );
         let tls = tls.clone();
         let server = tokio::spawn(async move {
-            let stream = listener.accept().await.unwrap().0;
+            let stream = listener.accept().await?.0;
             if missing_starttls {
                 let mut stream = BufReader::new(stream);
                 stream
                     .get_mut()
                     .write_all(b"220 fixture.local ready\r\n")
-                    .await
-                    .unwrap();
-                assert!(line(&mut stream).await.starts_with("EHLO "));
+                    .await?;
+                assert!(line(&mut stream).await?.starts_with("EHLO "));
                 stream
                     .get_mut()
                     .write_all(b"250-fixture.local\r\n250 AUTH PLAIN\r\n")
-                    .await
-                    .unwrap();
+                    .await?;
                 let mut data = [0_u8];
-                assert_eq!(stream.read(&mut data).await.unwrap(), 0);
+                assert_eq!(stream.read(&mut data).await?, 0);
             } else {
                 assert!(tls.accept(stream).await.is_err());
             }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         });
         assert!(smtp.send("owner@example.test", "01234567").await.is_err());
-        server.await.unwrap();
+        server.await??;
     }
+    Ok(())
 }

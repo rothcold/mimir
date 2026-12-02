@@ -283,11 +283,9 @@ fn hosted_onboarding_vectors_round_trip_and_prevent_pin_drift() -> TestResult {
         };
         assert_eq!(serde_json::to_value(decoded)?, expected);
     }
-    let mut invalid = samples["requests"]
-        .as_array()
-        .unwrap()
+    let mut invalid = array(&samples["requests"])?
         .last()
-        .unwrap()
+        .ok_or("missing onboarding browser enrollment vector")?
         .clone();
     invalid["device"]["owner_token"] = json!("not-a-device-proof");
     assert!(serde_json::from_value::<Request>(invalid).is_err());
