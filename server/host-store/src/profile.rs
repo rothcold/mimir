@@ -18,6 +18,13 @@ pub struct ProfileRequest {
     pub backend: String,
 }
 
+pub(crate) fn send_profile_sync(
+    tx: &mut Transaction<'_>,
+    i: &Integration,
+) -> Result<Option<ProfileRequest>> {
+    Ok(tx.query_opt("UPDATE host_profile_sync SET state='sent' WHERE state='pending' AND generation=$1 AND epoch=$2 AND deadline>$3 RETURNING id,backend", &[&i.generation,&i.epoch,&millis()])?.map(|r| ProfileRequest {id:r.get(0),backend:r.get(1)}))
+}
+
 impl Store {
     pub fn profile(&mut self, scope: &DeviceScope) -> Result<Profile> {
         self.with_device(scope, |tx| profile(tx, None))
@@ -91,7 +98,7 @@ impl Store {
         &mut self,
         integration: &Integration,
     ) -> Result<Option<ProfileRequest>> {
-        self.with_integration(integration,false,|tx,i| Ok(tx.query_opt("UPDATE host_profile_sync SET state='sent' WHERE state='pending' AND generation=$1 AND epoch=$2 AND deadline>$3 RETURNING id,backend", &[&i.generation,&i.epoch,&millis()])?.map(|r| ProfileRequest {id:r.get(0),backend:r.get(1)})))
+        self.with_integration(integration, false, send_profile_sync)
     }
     pub fn report_profile(
         &mut self,

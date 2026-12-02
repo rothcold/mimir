@@ -1,6 +1,6 @@
 use super::{PASSWORD, PIN, TestResult, USER, database, host_pg_schema};
 use rothcold_host_store::{
-    Enqueue, Error, Store,
+    Enqueue, Error, IntegrationPoll, Store,
     pairing::PairPoll,
     postgres::{Config, NoTls},
 };
@@ -150,7 +150,7 @@ fn agent_pairing_candidate_replaces_only_on_normal_connect_and_fences_current_cl
     assert!(activation.last_seen.is_some());
     assert_eq!(
         store.pair_progress(&owner.scope, &pair.user_code)?,
-        Progress::Waiting
+        Progress::Connecting
     );
     assert!(matches!(
         store.pair_cancel(&owner.scope, &pair.user_code),
@@ -170,21 +170,23 @@ fn agent_pairing_candidate_replaces_only_on_normal_connect_and_fences_current_cl
         activation.generation
     );
     assert!(matches!(
-        store.mark_agent_pair_ready(&first_lease),
+        store.poll_integration(&first_lease),
         Err(Error::Unauthorized)
     ));
     let push = store.connect_integration(&token, true)?;
     let push_lease = store.authenticate_integration(&token, &push)?;
     assert!(matches!(
-        store.mark_agent_pair_ready(&push_lease),
+        store.poll_integration(&push_lease),
         Err(Error::Unauthorized)
     ));
     let current_lease = store.authenticate_integration(&token, &current)?;
     assert!(
-        store.claim(&current_lease)?.is_none(),
+        matches!(
+            store.poll_integration(&current_lease)?,
+            IntegrationPoll::Turn(None)
+        ),
         "uncertain old task must not be replayed"
     );
-    store.mark_agent_pair_ready(&current_lease)?;
     assert_eq!(
         store.pair_progress(&owner.scope, &pair.user_code)?,
         Progress::Connected

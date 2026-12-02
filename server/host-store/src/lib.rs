@@ -15,7 +15,7 @@ pub mod pairing;
 mod profile;
 mod workspaces;
 pub use auth::{BrowserProof, DeviceScope, NativeLogin};
-pub use delivery::{Claim, Enqueue, Receipt, TitleJob};
+pub use delivery::{Claim, Enqueue, IntegrationPoll, Receipt, TitleJob};
 pub use directory::{DirectoryCommand, DirectoryResult};
 pub use files::Upload;
 pub use history::{HistoryChanges, LatestHistory, WindowTurn};

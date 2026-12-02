@@ -504,6 +504,7 @@ pub enum AgentPairDecision {
 #[serde(rename_all = "snake_case")]
 pub enum AgentPairProgress {
     Waiting,
+    Connecting,
     Connected,
     Denied,
     Expired,

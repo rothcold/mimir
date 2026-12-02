@@ -194,11 +194,19 @@ impl Store {
         })
     }
 
-    pub fn mark_agent_pair_ready(&mut self, integration: &Integration) -> Result<()> {
-        if self.pairing {
-            self.inspect_integration(integration, crate::pairing::ready)?;
-        }
-        Ok(())
+    pub(crate) fn with_integration_poll<T>(
+        &mut self,
+        integration: &Integration,
+        f: impl FnOnce(&mut Transaction<'_>, &Integration) -> Result<T>,
+    ) -> Result<T> {
+        let pairing = self.pairing;
+        self.with_integration(integration, false, |tx, i| {
+            let result = f(tx, i)?;
+            if pairing {
+                crate::pairing::ready(tx, i)?;
+            }
+            Ok(result)
+        })
     }
 
     /// Call once on starting the hosted service, never when opening a request connection.

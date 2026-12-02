@@ -1355,7 +1355,7 @@ fn normal_binary_negotiates_pairing_and_only_reports_connected_after_claim() -> 
     assert!(matches!(
         request(&mut owner, progress())?,
         Outcome::AgentPairProgress {
-            status: AgentPairProgress::Waiting
+            status: AgentPairProgress::Connecting
         }
     ));
     let (code, reconnect) = integration(ingress, "connect", token, None, json!({}))?;
@@ -1378,7 +1378,7 @@ fn normal_binary_negotiates_pairing_and_only_reports_connected_after_claim() -> 
     assert!(matches!(
         request(&mut owner, progress())?,
         Outcome::AgentPairProgress {
-            status: AgentPairProgress::Waiting
+            status: AgentPairProgress::Connecting
         }
     ));
     assert_eq!(
