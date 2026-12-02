@@ -1,4 +1,9 @@
-use crate::{Error, Result, Store, new_id, random};
+use crate::{
+    AccountId, Error, Result, Store, new_id, random,
+    workspaces::{
+        account_for_username, control_path, create_workspace, directory_lock, lock_workspace,
+    },
+};
 use argon2::{Algorithm, Argon2, Params, Version};
 use postgres::{Row, Transaction};
 use ring::{digest, signature};
@@ -16,10 +21,17 @@ const LOGIN_WINDOW: i64 = 60;
 const MAX_PASSWORD_BYTES: usize = 512;
 
 pub struct DeviceScope {
+    account: AccountId,
     pub(crate) id: Uuid,
     pin: Key,
     connector: &'static str,
     verifier: Key,
+}
+
+impl DeviceScope {
+    pub fn account(&self) -> AccountId {
+        self.account
+    }
 }
 
 pub struct NativeLogin {
@@ -58,22 +70,44 @@ impl BrowserProof<'_> {
 impl Store {
     /// Local administration only. Never expose through Noise or a connector.
     pub fn create_account(&mut self, username: &str, password: &str) -> Result<()> {
-        if !valid_username(username) {
-            return Err(Error::Invalid("Invalid username"));
-        }
+        validate_username(username)?;
         let (salt, verifier) = new_password(password)?;
-        self.transaction(|tx| {
-            if tx.execute("INSERT INTO host_account(singleton,username,salt,verifier) VALUES(true,$1,$2,$3) ON CONFLICT DO NOTHING", &[&username, &&salt[..], &&verifier[..]])? == 0 {
+        self.control(|tx| {
+            directory_lock(tx)?;
+            if tx
+                .query_opt("SELECT id FROM rothcold_host.accounts LIMIT 1", &[])?
+                .is_some()
+            {
                 return Err(Error::Conflict("Hosted account already exists"));
             }
+            create_workspace(tx, username, Some((&salt, &verifier[..])))?;
             Ok(())
         })
     }
 
-    /// Atomically invalidates all devices, but does not change the authorized Hermes grant.
+    /// Atomically invalidates all devices in the only account. Never choose among accounts.
     pub fn reset_password(&mut self, password: &str) -> Result<()> {
+        self.reset_account_password(None, password)
+    }
+
+    /// Local administration only. Does not change the account's authorized Hermes grant.
+    pub fn reset_account_password(&mut self, username: Option<&str>, password: &str) -> Result<()> {
         let (salt, verifier) = new_password(password)?;
-        self.transaction(|tx| replace_password(tx, &salt, &verifier[..]))
+        self.control(|tx| {
+            directory_lock(tx)?;
+            let account = if let Some(username) = username {
+                account_for_username(tx, username)?.ok_or(Error::Missing)?
+            } else {
+                let accounts = tx.query("SELECT id FROM rothcold_host.accounts LIMIT 2", &[])?;
+                match accounts.as_slice() {
+                    [row] => AccountId::from_database(row.get(0)),
+                    [] => return Err(Error::Missing),
+                    _ => return Err(Error::Conflict("Specify the hosted account username")),
+                }
+            };
+            lock_workspace(tx, account)?;
+            replace_password(tx, account, &salt, &verifier[..])
+        })
     }
 
     pub fn change_password(
@@ -89,9 +123,11 @@ impl Store {
                 "SELECT salt,verifier,epoch FROM host_account WHERE singleton",
                 &[],
             )?;
+            let salt = row.try_get::<_, Option<Vec<u8>>>("salt")?;
+            let verifier = row.try_get::<_, Option<Vec<u8>>>("verifier")?;
             Ok((
-                row.try_get::<_, Vec<u8>>("salt")?,
-                Zeroizing::new(row.try_get::<_, Vec<u8>>("verifier")?),
+                salt.ok_or(Error::Invalid("Account does not have a password"))?,
+                Zeroizing::new(verifier.ok_or(Error::Invalid("Account does not have a password"))?),
                 row.try_get::<_, i64>("epoch")?,
             ))
         })?;
@@ -112,7 +148,7 @@ impl Store {
             if current_epoch != epoch {
                 return Err(Error::Unauthorized);
             }
-            replace_password(tx, &salt, &verifier[..])
+            replace_password(tx, scope.account, &salt, &verifier[..])
         })
     }
 
@@ -124,9 +160,10 @@ impl Store {
         name: &str,
     ) -> Result<NativeLogin> {
         let name = device_name(name)?;
-        let epoch = self.verify_password(username, password)?;
+        let (account, epoch) = self.verify_password(username, password)?;
         let credential = random()?;
         let (device, scope) = self.create_device(
+            account,
             pin,
             "native",
             hash(b"native-device", &[pin, &credential]),
@@ -149,15 +186,17 @@ impl Store {
     ) -> Result<(Device, DeviceScope)> {
         let name = device_name(name)?;
         let verifier = proof.verify(None)?;
-        let epoch = self.verify_password(username, password)?;
-        self.create_device(proof.pin, "browser", verifier, name, epoch)
+        let (account, epoch) = self.verify_password(username, password)?;
+        self.create_device(account, proof.pin, "browser", verifier, name, epoch)
     }
 
     pub fn resume_native(&mut self, pin: &Key, credential: &Key) -> Result<(Device, DeviceScope)> {
         let verifier = hash(b"native-device", &[pin, credential]);
-        self.transaction(|tx| {
-            let id = tx.query_opt("SELECT id FROM host_devices WHERE pin=$1 AND connector='native' AND verifier=$2", &[&&pin[..], &&verifier[..]])?.ok_or(Error::Unauthorized)?.get(0);
-            let scope = DeviceScope { id, pin: *pin, connector: "native", verifier };
+        self.control(|tx| {
+            let route = tx.query_opt("SELECT id,account FROM rothcold_host.device_routes WHERE pin=$1 AND native_verifier=$2", &[&&pin[..], &&verifier[..]])?.ok_or(Error::Unauthorized)?;
+            let account = AccountId::from_database(route.get(1));
+            lock_workspace(tx, account)?;
+            let scope = DeviceScope { account, id: route.get(0), pin: *pin, connector: "native", verifier };
             Ok((check_device(tx, &scope)?, scope))
         })
     }
@@ -168,17 +207,17 @@ impl Store {
         id: Uuid,
     ) -> Result<(Device, DeviceScope)> {
         let verifier = proof.verify(Some(id))?;
-        let scope = DeviceScope {
-            id,
-            pin: *proof.pin,
-            connector: "browser",
-            verifier,
-        };
-        Ok((self.check_device(&scope)?, scope))
+        self.control(|tx| {
+            let account = tx.query_opt("SELECT account FROM rothcold_host.device_routes WHERE id=$1 AND pin=$2 AND native_verifier IS NULL", &[&id, &&proof.pin[..]])?.ok_or(Error::Unauthorized)?;
+            let account = AccountId::from_database(account.get(0));
+            lock_workspace(tx, account)?;
+            let scope = DeviceScope { account, id, pin: *proof.pin, connector: "browser", verifier };
+            Ok((check_device(tx, &scope)?, scope))
+        })
     }
 
     pub fn check_device(&mut self, scope: &DeviceScope) -> Result<Device> {
-        self.transaction(|tx| check_device(tx, scope))
+        self.transaction(scope.account, |tx| check_device(tx, scope))
     }
 
     pub fn devices(
@@ -200,6 +239,10 @@ impl Store {
             {
                 return Err(Error::Missing);
             }
+            tx.execute(
+                "DELETE FROM rothcold_host.device_routes WHERE id=$1 AND account=$2",
+                &[&id, &scope.account.as_uuid()],
+            )?;
             Ok(())
         })
     }
@@ -213,7 +256,7 @@ impl Store {
         scope: &DeviceScope,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        self.transaction(|tx| {
+        self.transaction(scope.account, |tx| {
             check_device(tx, scope)?;
             f(tx)
         })
@@ -221,56 +264,165 @@ impl Store {
 
     fn create_device(
         &mut self,
+        account: AccountId,
         pin: &Key,
         connector: &'static str,
         verifier: Key,
         name: &str,
         epoch: i64,
     ) -> Result<(Device, DeviceScope)> {
-        self.transaction(|tx| {
-            if tx.query_one("SELECT epoch FROM host_account WHERE singleton", &[])?.get::<_, i64>(0) != epoch { return Err(Error::Unauthorized); }
-            let id = new_id()?;
-            let time = now();
-            let row = tx.query_opt("INSERT INTO host_devices(id,pin,connector,verifier,name,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING id,name,created_at,expires_at", &[&id, &&pin[..], &connector, &&verifier[..], &name, &time, &(time + DEVICE_LIFETIME)])?.ok_or(Error::Conflict("Device key already registered"))?;
-            Ok((device(&row), DeviceScope { id, pin: *pin, connector, verifier }))
+        self.transaction(account, |tx| {
+            if tx
+                .query_one("SELECT epoch FROM host_account WHERE singleton", &[])?
+                .get::<_, i64>(0)
+                != epoch
+            {
+                return Err(Error::Unauthorized);
+            }
+            insert_device(tx, account, pin, connector, verifier, name)
         })
     }
 
-    fn verify_password(&mut self, username: &str, password: &str) -> Result<i64> {
+    fn verify_password(&mut self, username: &str, password: &str) -> Result<(AccountId, i64)> {
         if !valid_username(username) || password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
             return Err(Error::Unauthorized);
         }
-        // Persist rate limits outside the outcome of the login and do not hold the workspace lock during Argon2.
-        let account = self.transaction(|tx| {
+        // Persist the rate limit outside the password outcome; do not hold the workspace lock during Argon2.
+        let snapshot = self.control(|tx| {
+            let Some(account) = account_for_username(tx, username)? else {
+                reserve_attempt(tx, "rothcold_host.unknown_login")?;
+                return Ok(None);
+            };
+            lock_workspace(tx, account)?;
             reserve_password_attempt(tx)?;
-            Ok(tx.query_opt(
-                "SELECT username,salt,verifier,epoch FROM host_account WHERE singleton",
-                &[],
-            )?)
+            let row = tx.query_one(
+                "SELECT salt,verifier,epoch FROM host_account WHERE singleton AND username=$1",
+                &[&username],
+            )?;
+            let salt: Option<Vec<u8>> = row.try_get(0)?;
+            let verifier: Option<Vec<u8>> = row.try_get(1)?;
+            let epoch = row.try_get(2)?;
+            Ok(salt
+                .zip(verifier)
+                .map(|(salt, verifier)| ((account, epoch), salt, Zeroizing::new(verifier))))
         })?;
-        let (expected, salt, verifier, epoch) = account
-            .map(|row| {
-                (
-                    row.get::<_, String>(0),
-                    row.get::<_, Vec<u8>>(1),
-                    row.get::<_, Vec<u8>>(2),
-                    row.get::<_, i64>(3),
-                )
-            })
-            .unwrap_or_else(|| (String::new(), vec![0; 16], vec![0; 32], 0));
-        let computed = password_hash(password, &salt)?;
-        let same_password = constant_eq(&computed[..], &verifier);
-        // Compare fixed-length digests to avoid an early exit on a differing username byte or length.
-        let same_user = constant_eq(
-            &hash(b"username", &[username.as_bytes()]),
-            &hash(b"username", &[expected.as_bytes()]),
+        let (route, salt, verifier) = snapshot.map_or_else(
+            || (None, vec![0; 16], Zeroizing::new(vec![0; 32])),
+            |(route, salt, verifier)| (Some(route), salt, verifier),
         );
-        if same_password & same_user & (epoch != 0) {
-            Ok(epoch)
-        } else {
-            Err(Error::Unauthorized)
+        let computed = password_hash(password, &salt)?;
+        if constant_eq(&computed[..], &verifier) {
+            return route.ok_or(Error::Unauthorized);
         }
+        Err(Error::Unauthorized)
     }
+}
+
+/// Internal enrollment seams. The caller owns the verified identity transaction, never a wire ID.
+pub(crate) fn provision_onboarding_tx(
+    tx: &mut Transaction<'_>,
+    username: &str,
+    password: Option<(&[u8], &[u8])>,
+) -> Result<Uuid> {
+    validate_username(username)?;
+    if password.is_some_and(|(salt, verifier)| salt.len() != 16 || verifier.len() != 32) {
+        return Err(Error::Invalid("Invalid hosted password verifier"));
+    }
+    control_path(tx)?;
+    directory_lock(tx)?;
+    create_workspace(tx, username, password).map(AccountId::as_uuid)
+}
+
+pub(crate) fn account_for_live_device_tx(
+    tx: &mut Transaction<'_>,
+    scope: &DeviceScope,
+) -> Result<Uuid> {
+    lock_workspace(tx, scope.account)?;
+    check_device(tx, scope)?;
+    control_path(tx)?;
+    Ok(scope.account.as_uuid())
+}
+
+pub(crate) fn account_has_password_tx(
+    tx: &mut Transaction<'_>,
+    scope: &DeviceScope,
+) -> Result<bool> {
+    lock_workspace(tx, scope.account)?;
+    check_device(tx, scope)?;
+    let has_password = tx
+        .query_one(
+            "SELECT salt IS NOT NULL FROM host_account WHERE singleton",
+            &[],
+        )?
+        .try_get(0)?;
+    control_path(tx)?;
+    Ok(has_password)
+}
+
+pub(crate) fn enroll_onboarding_native_tx(
+    tx: &mut Transaction<'_>,
+    account: Uuid,
+    pin: &Key,
+    name: &str,
+) -> Result<NativeLogin> {
+    let name = device_name(name)?;
+    let credential = random()?;
+    let account = AccountId::from_database(account);
+    lock_workspace(tx, account)?;
+    let (device, scope) = insert_device(
+        tx,
+        account,
+        pin,
+        "native",
+        hash(b"native-device", &[pin, &credential]),
+        name,
+    )?;
+    control_path(tx)?;
+    Ok(NativeLogin {
+        device,
+        credential,
+        scope,
+    })
+}
+
+pub(crate) fn enroll_onboarding_browser_tx(
+    tx: &mut Transaction<'_>,
+    account: Uuid,
+    proof: BrowserProof<'_>,
+    name: &str,
+) -> Result<(Device, DeviceScope)> {
+    let name = device_name(name)?;
+    let verifier = proof.verify(None)?;
+    let account = AccountId::from_database(account);
+    lock_workspace(tx, account)?;
+    let result = insert_device(tx, account, proof.pin, "browser", verifier, name)?;
+    control_path(tx)?;
+    Ok(result)
+}
+
+fn insert_device(
+    tx: &mut Transaction<'_>,
+    account: AccountId,
+    pin: &Key,
+    connector: &'static str,
+    verifier: Key,
+    name: &str,
+) -> Result<(Device, DeviceScope)> {
+    let id = new_id()?;
+    let time = now();
+    let row = tx.query_opt("INSERT INTO host_devices(id,pin,connector,verifier,name,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING id,name,created_at,expires_at", &[&id, &&pin[..], &connector, &&verifier[..], &name, &time, &(time + DEVICE_LIFETIME)])?.ok_or(Error::Conflict("Device key already registered"))?;
+    let native_verifier = (connector == "native").then_some(&verifier[..]);
+    tx.execute("INSERT INTO rothcold_host.device_routes (id,account,pin,native_verifier) VALUES ($1,$2,$3,$4)", &[&id,&account.as_uuid(),&&pin[..],&native_verifier])?;
+    Ok((
+        device(&row),
+        DeviceScope {
+            account,
+            id,
+            pin: *pin,
+            connector,
+            verifier,
+        },
+    ))
 }
 
 fn check_device(tx: &mut Transaction<'_>, scope: &DeviceScope) -> Result<Device> {
@@ -298,7 +450,18 @@ pub(crate) fn valid_username(username: &str) -> bool {
         && username == username.trim()
         && !username.chars().any(char::is_control)
 }
-fn replace_password(tx: &mut Transaction<'_>, salt: &[u8], verifier: &[u8]) -> Result<()> {
+fn validate_username(username: &str) -> Result<()> {
+    if !valid_username(username) {
+        return Err(Error::Invalid("Invalid username"));
+    }
+    Ok(())
+}
+fn replace_password(
+    tx: &mut Transaction<'_>,
+    account: AccountId,
+    salt: &[u8],
+    verifier: &[u8],
+) -> Result<()> {
     if tx.execute(
         "UPDATE host_account SET salt=$1,verifier=$2,epoch=epoch+1 WHERE singleton",
         &[&salt, &verifier],
@@ -308,6 +471,10 @@ fn replace_password(tx: &mut Transaction<'_>, salt: &[u8], verifier: &[u8]) -> R
     }
     tx.execute("DELETE FROM host_devices", &[])?;
     tx.execute(
+        "DELETE FROM rothcold_host.device_routes WHERE account=$1",
+        &[&account.as_uuid()],
+    )?;
+    tx.execute(
         "UPDATE host_workspace SET login_window=0,login_attempts=0 WHERE id",
         &[],
     )?;
@@ -315,9 +482,13 @@ fn replace_password(tx: &mut Transaction<'_>, salt: &[u8], verifier: &[u8]) -> R
 }
 
 fn reserve_password_attempt(tx: &mut Transaction<'_>) -> Result<()> {
+    reserve_attempt(tx, "host_workspace")
+}
+
+fn reserve_attempt(tx: &mut Transaction<'_>, table: &'static str) -> Result<()> {
     let time = now();
     let row = tx.query_one(
-        "SELECT login_window,login_attempts FROM host_workspace WHERE id",
+        &format!("SELECT login_window,login_attempts FROM {table} WHERE id FOR UPDATE"),
         &[],
     )?;
     let (window, attempts): (i64, i32) = (row.try_get(0)?, row.try_get(1)?);
@@ -330,7 +501,7 @@ fn reserve_password_attempt(tx: &mut Transaction<'_>) -> Result<()> {
         return Err(Error::RateLimited);
     }
     tx.execute(
-        "UPDATE host_workspace SET login_window=$1,login_attempts=$2 WHERE id",
+        &format!("UPDATE {table} SET login_window=$1,login_attempts=$2 WHERE id"),
         &[&window, &(attempts + 1)],
     )?;
     Ok(())

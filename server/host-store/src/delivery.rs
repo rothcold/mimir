@@ -229,7 +229,7 @@ impl Store {
         valid_delivery(text)?;
         let token = verifier(b"integration-token", token)?;
         let handle = verifier(b"integration-connection", original_connection)?;
-        self.transaction(|tx| {
+        self.grant_transaction(&token, |tx, _| {
             let (generation, _, current) = grant(tx, &token)?;
             let fresh = commit_final(tx, chat, turn, None, generation, &handle, text)?;
             touch(tx, current.is_some_and(|v| constant_eq(&v, &handle)))?;

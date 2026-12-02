@@ -9,6 +9,9 @@ use rothcold_host_store::{
 use rothcold_noise_protocol::v1;
 use uuid::Uuid;
 
+#[path = "host_store_isolation.rs"]
+mod isolation;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn new_database() -> TestResult<Config> {
@@ -110,7 +113,11 @@ fn password_change_loses_to_reset_or_revocation_after_verifier_snapshot() -> Tes
             .query_one("SELECT pg_backend_pid()", &[])?
             .try_get(0)?;
         let mut guard = guard_client.transaction()?;
-        guard.query_one("SELECT id FROM host_workspace WHERE id FOR UPDATE", &[])?;
+        let id = owner.scope.account().as_uuid().simple();
+        guard.query_one(
+            &format!("SELECT id FROM rothcold_ws_{id}.host_workspace WHERE id FOR UPDATE"),
+            &[],
+        )?;
         let mut wait_for_lock = |pid: i32| -> TestResult {
             let until = Instant::now() + Duration::from_secs(15);
             loop {
@@ -1310,23 +1317,11 @@ fn message_times_migrate_v5_and_project_distinct_idempotent_commits() -> TestRes
     let config = new_database()?;
     let mut db = config.connect(NoTls)?;
     let mut tx = db.transaction()?;
-    tx.batch_execute("CREATE TABLE host_schema (version integer PRIMARY KEY)")?;
-    for (version, sql) in [
-        include_str!("../server/host-store/migrations/001_identity.sql"),
-        include_str!("../server/host-store/migrations/002_workspace.sql"),
-        include_str!("../server/host-store/migrations/003_profile.sql"),
-        include_str!("../server/host-store/migrations/004_claim_origin.sql"),
-        include_str!("../server/host-store/migrations/005_released_final.sql"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        tx.batch_execute(sql)?;
-        tx.execute(
-            "INSERT INTO host_schema VALUES ($1)",
-            &[&(version as i32 + 1)],
-        )?;
-    }
+    isolation::install_legacy(&mut tx, 5)?;
+    tx.execute(
+        "INSERT INTO host_account(singleton,username,salt,verifier) VALUES(true,$1,$2,$3)",
+        &[&USER, &&[0_u8; 16][..], &&[0_u8; 32][..]],
+    )?;
     let chat = Uuid::new_v4();
     let recent = Uuid::new_v4();
     tx.execute("INSERT INTO host_threads(id,channel,original_channel,title) VALUES($1,'general','general','Legacy thread')", &[&chat])?;
@@ -1339,11 +1334,11 @@ fn message_times_migrate_v5_and_project_distinct_idempotent_commits() -> TestRes
     store.migrate()?;
     store.migrate()?;
     assert_eq!(
-        db.query_one("SELECT max(version) FROM host_schema", &[])?
+        db.query_one("SELECT max(version) FROM rothcold_host.schema_version", &[])?
             .try_get::<_, i32>(0)?,
-        6
+        7
     );
-    store.create_account(USER, PASSWORD)?;
+    store.reset_password(PASSWORD)?;
     let scope = store.login_native(&PIN, USER, PASSWORD, "observer")?.scope;
     let legacy = store.history(&scope, chat, 0)?;
     assert_eq!(legacy.len(), 2);
@@ -1470,7 +1465,10 @@ fn message_times_migrate_v5_and_project_distinct_idempotent_commits() -> TestRes
     }
     let inbox: i64 = db
         .query_one(
-            "SELECT count(*) FROM host_inbox WHERE request IN ($1,$2)",
+            &format!(
+                "SELECT count(*) FROM rothcold_ws_{}.host_inbox WHERE request IN ($1,$2)",
+                scope.account().as_uuid().simple()
+            ),
             &[&owner, &push],
         )?
         .try_get(0)?;

@@ -147,8 +147,7 @@ async fn receive_upload(
     let uploader = scope.clone();
     let (pending, file) = host
         .run(move |host| {
-            let (store, root) = host.store_and_attachment_dir();
-            store.check_device(&uploader)?;
+            let (_, root) = host.device_attachment_storage(&uploader)?;
             let path = root.join(format!("{PENDING_PREFIX}{id}"));
             let file = OpenOptions::new()
                 .create_new(true)
@@ -205,7 +204,7 @@ async fn receive_upload(
         file.sync_all().await.map_err(|_| STORAGE)?;
         let attachment = host
             .run(move |host| {
-                let (store, root) = host.store_and_attachment_dir();
+                let (store, root) = host.device_attachment_storage(&scope)?;
                 store.stage_attachment(
                     &scope,
                     avatar,
@@ -251,7 +250,7 @@ async fn send_download(
     let downloader = scope.clone();
     let (attachment, mut file) = host
         .run(move |host| {
-            let (store, root) = host.store_and_attachment_dir();
+            let (store, root) = host.device_attachment_storage(&downloader)?;
             store.with_device_attachment(&downloader, id, |attachment| {
                 let file = OpenOptions::new()
                     .read(true)

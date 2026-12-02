@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use rothcold_host_store::Error as HostedError;
-use rothcold_host_store::{DeviceScope, Integration, Store, postgres};
+use rothcold_host_store::{AccountId, DeviceScope, Integration, Store, postgres};
 use rothcold_noise_protocol::v1::{ApprovalChoice, SlashCatalog, TurnUpdate};
-use std::{sync::Arc, time::Instant};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 use uuid::Uuid;
 
 mod approvals;
@@ -15,6 +15,8 @@ use approvals::{ApprovalDecision, Approvals};
 use tokio::sync::{mpsc, oneshot};
 
 const WORKSPACE_QUEUE: usize = 16;
+const LIVE_WORKSPACES: usize = 128;
+const CATALOG_LIFETIME: Duration = Duration::from_secs(30);
 
 type Operation = Box<dyn FnOnce(&mut HostedStore) + Send>;
 
@@ -27,9 +29,9 @@ pub struct HostedState {
 pub struct HostedStore {
     store: Store,
     data_dir: PathBuf,
-    attachment_dir: PathBuf,
-    catalog: Option<(Instant, Integration, SlashCatalog)>,
-    approvals: Approvals,
+    legacy_file_account: Option<AccountId>,
+    catalogs: HashMap<AccountId, (Instant, Integration, SlashCatalog)>,
+    approvals: HashMap<AccountId, Approvals>,
 }
 
 impl HostedState {
@@ -41,16 +43,15 @@ impl HostedState {
             .spawn(move || {
                 let initialized: Result<HostedStore, HostedError> = (|| {
                     prepare_directory(&data_dir)?;
-                    let attachment_dir = data_dir.join("attachments");
-                    prepare_directory(&attachment_dir)?;
                     let mut store = open_database(&dsn)?;
+                    let legacy_file_account = store.legacy_file_account()?;
                     store.recover_after_restart()?;
                     Ok(HostedStore {
                         store,
                         data_dir,
-                        attachment_dir,
-                        catalog: None,
-                        approvals: Approvals::default(),
+                        legacy_file_account,
+                        catalogs: HashMap::new(),
+                        approvals: HashMap::new(),
                     })
                 })();
                 let mut host = match initialized {
@@ -94,31 +95,87 @@ impl HostedStore {
         &mut self.store
     }
 
-    pub fn data_dir(&self) -> &Path {
-        &self.data_dir
+    pub fn device_attachment_storage(
+        &mut self,
+        scope: &DeviceScope,
+    ) -> Result<(&mut Store, PathBuf), HostedError> {
+        self.store.check_device(scope)?;
+        let root = self.attachment_dir(scope.account())?;
+        Ok((&mut self.store, root))
     }
 
-    pub fn store_and_data_dir(&mut self) -> (&mut Store, &Path) {
-        (&mut self.store, &self.data_dir)
+    pub(crate) fn integration_attachment_storage(
+        &mut self,
+        integration: &Integration,
+    ) -> Result<(&mut Store, PathBuf), HostedError> {
+        self.store.check_integration(integration)?;
+        let root = self.attachment_dir(integration.account())?;
+        Ok((&mut self.store, root))
     }
 
-    pub fn attachment_dir(&self) -> &Path {
-        &self.attachment_dir
+    pub fn recover_attachment_paths(
+        &mut self,
+        recover: impl Fn(&Path) -> Result<(), HostedError>,
+    ) -> Result<(), HostedError> {
+        let mut after = None;
+        loop {
+            let page = self.store.workspace_page(after)?;
+            if page.is_empty() {
+                return Ok(());
+            }
+            for account in page {
+                // Never walk an unrecognized namespace, or create one just to recover it.
+                let dir = self.attachment_path(account);
+                if dir.try_exists().map_err(|_| HostedError::Storage)? {
+                    recover(&self.attachment_dir(account)?)?;
+                }
+                after = Some(account);
+            }
+        }
     }
 
-    pub fn store_and_attachment_dir(&mut self) -> (&mut Store, &Path) {
-        (&mut self.store, &self.attachment_dir)
+    fn attachment_path(&self, account: AccountId) -> PathBuf {
+        if self.legacy_file_account == Some(account) {
+            self.data_dir.join("attachments")
+        } else {
+            self.data_dir
+                .join("workspaces")
+                .join(account.as_uuid().simple().to_string())
+                .join("attachments")
+        }
+    }
+
+    fn attachment_dir(&self, account: AccountId) -> Result<PathBuf, HostedError> {
+        let dir = self.attachment_path(account);
+        if self.legacy_file_account != Some(account) {
+            prepare_directory(&self.data_dir.join("workspaces"))?;
+            prepare_directory(dir.parent().ok_or(HostedError::Storage)?)?;
+        }
+        prepare_directory(&dir)?;
+        Ok(dir)
+    }
+
+    pub(crate) fn connect_integration(
+        &mut self,
+        token: &str,
+        push_only: bool,
+    ) -> Result<String, HostedError> {
+        let (account, handle) = self.store.connect_integration_scoped(token, push_only)?;
+        if !push_only {
+            self.reset_consumer(account);
+        }
+        Ok(handle)
     }
 
     pub fn issue_integration(&mut self, scope: &DeviceScope) -> Result<String, HostedError> {
         let token = self.store.issue_integration(scope)?;
-        self.reset_consumer();
+        self.reset_consumer(scope.account());
         Ok(token)
     }
 
     pub fn revoke_integration(&mut self, scope: &DeviceScope) -> Result<(), HostedError> {
         self.store.revoke_integration(scope)?;
-        self.reset_consumer();
+        self.reset_consumer(scope.account());
         Ok(())
     }
 
@@ -127,11 +184,12 @@ impl HostedStore {
         scope: &DeviceScope,
     ) -> Result<Option<SlashCatalog>, HostedError> {
         self.store.check_device(scope)?;
-        let Some((published, integration, catalog)) = &self.catalog else {
+        let account = scope.account();
+        let Some((published, integration, catalog)) = self.catalogs.get(&account) else {
             return Ok(None);
         };
-        if published.elapsed() >= Duration::from_secs(30) {
-            self.clear_catalog();
+        if published.elapsed() >= CATALOG_LIFETIME {
+            self.catalogs.remove(&account);
             return Ok(None);
         }
         match self.store.check_integration(integration) {
@@ -140,7 +198,7 @@ impl HostedStore {
                 skills: catalog.skills.clone(),
             })),
             Err(HostedError::Unauthorized) => {
-                self.clear_catalog();
+                self.catalogs.remove(&account);
                 Ok(None)
             }
             Err(err) => Err(err),
@@ -154,8 +212,11 @@ impl HostedStore {
         id: &str,
         choice: ApprovalChoice,
     ) -> Result<(), HostedError> {
-        self.approvals
-            .decide(&mut self.store, owner, chat, id, choice)
+        let approvals = self.approvals.get_mut(&owner.account());
+        match approvals {
+            Some(approvals) => approvals.decide(&mut self.store, owner, chat, id, choice),
+            None => Approvals::default().decide(&mut self.store, owner, chat, id, choice),
+        }
     }
 
     pub fn live_approvals(
@@ -164,7 +225,10 @@ impl HostedStore {
         chat: Uuid,
         turn: Uuid,
     ) -> Result<Vec<TurnUpdate>, HostedError> {
-        self.approvals.current(&mut self.store, owner, chat, turn)
+        match self.approvals.get_mut(&owner.account()) {
+            Some(approvals) => approvals.current(&mut self.store, owner, chat, turn),
+            None => Approvals::default().current(&mut self.store, owner, chat, turn),
+        }
     }
 
     pub(crate) fn poll_approvals(
@@ -172,16 +236,29 @@ impl HostedStore {
         integration: &Integration,
         cards: Vec<ApprovalCard>,
     ) -> Result<Option<ApprovalDecision>, HostedError> {
-        self.approvals.poll(&mut self.store, integration, cards)
+        self.store.check_integration(integration)?;
+        self.approvals.retain(|_, state| state.has_live_cards());
+        let account = integration.account();
+        if let Some(state) = self.approvals.get_mut(&account) {
+            return state.poll(&mut self.store, integration, cards);
+        }
+        if cards.is_empty() {
+            return Ok(None);
+        }
+        if self.approvals.len() >= LIVE_WORKSPACES {
+            return Err(HostedError::Limit);
+        }
+        let mut state = Approvals::default();
+        let result = state.poll(&mut self.store, integration, cards)?;
+        if state.has_live_cards() {
+            self.approvals.insert(account, state);
+        }
+        Ok(result)
     }
 
-    pub(crate) fn reset_consumer(&mut self) {
-        self.clear_catalog();
-        self.approvals = Approvals::default();
-    }
-
-    fn clear_catalog(&mut self) {
-        self.catalog = None;
+    fn reset_consumer(&mut self, account: AccountId) {
+        self.catalogs.remove(&account);
+        self.approvals.remove(&account);
     }
 
     pub(crate) fn publish_catalog(
@@ -213,7 +290,18 @@ impl HostedStore {
                 .skills
                 .retain(|name| catalog.commands.binary_search(name).is_err());
         }
-        self.catalog = catalog.map(|value| (Instant::now(), integration, value));
+        let account = integration.account();
+        if let Some(catalog) = catalog {
+            self.catalogs
+                .retain(|_, (at, _, _)| at.elapsed() < CATALOG_LIFETIME);
+            if !self.catalogs.contains_key(&account) && self.catalogs.len() >= LIVE_WORKSPACES {
+                return Err(HostedError::Limit);
+            }
+            self.catalogs
+                .insert(account, (Instant::now(), integration, catalog));
+        } else {
+            self.catalogs.remove(&account);
+        }
         Ok(())
     }
 }
@@ -229,11 +317,11 @@ pub fn open_database(dsn: &str) -> Result<Store, HostedError> {
 }
 
 fn prepare_directory(path: &Path) -> Result<(), HostedError> {
-    match DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => (),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => (),
+    let created = match DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,
         Err(_) => return Err(HostedError::Storage),
-    }
+    };
     let dir = fs::symlink_metadata(path).map_err(|_| HostedError::Storage)?;
     if !dir.is_dir()
         || dir.uid() != rustix::process::geteuid().as_raw()
@@ -242,6 +330,12 @@ fn prepare_directory(path: &Path) -> Result<(), HostedError> {
         return Err(HostedError::Invalid(
             "Hosted data directory must be private",
         ));
+    }
+    if created {
+        let parent = path.parent().ok_or(HostedError::Storage)?;
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| HostedError::Storage)?;
     }
     Ok(())
 }

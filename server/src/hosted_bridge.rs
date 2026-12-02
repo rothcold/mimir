@@ -182,10 +182,7 @@ async fn command(State(state): State<Bridge>, req: Request) -> Result<Json<Value
         let value = state
             .host
             .run(move |host| {
-                let connection = host.store().connect_integration(&token, input.push_only)?;
-                if !input.push_only {
-                    host.reset_consumer();
-                }
+                let connection = host.connect_integration(&token, input.push_only)?;
                 Ok(json!({"connection": connection}))
             })
             .await?;

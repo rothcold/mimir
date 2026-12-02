@@ -53,7 +53,7 @@ pub(super) async fn avatar(State(state): State<Bridge>, req: Request) -> Result<
         .host
         .run(move |host| {
             let integration = credentials.authenticate(host)?;
-            let (store, dir) = host.store_and_attachment_dir();
+            let (store, dir) = host.integration_attachment_storage(&integration)?;
             let id = Uuid::new_v4();
             let published = dir.join(id.to_string());
             store.stage_backend_avatar(
@@ -75,7 +75,7 @@ pub(super) async fn avatar(State(state): State<Bridge>, req: Request) -> Result<
                     if file
                         .write_all(&body)
                         .and_then(|_| file.sync_all())
-                        .and_then(|_| File::open(dir)?.sync_all())
+                        .and_then(|_| File::open(&dir)?.sync_all())
                         .is_err()
                     {
                         let _ = fs::remove_file(published);
@@ -177,12 +177,12 @@ impl Download {
         read: impl FnOnce(Attachment, File) -> Result<T, HostedError>,
     ) -> Result<T, HostedError> {
         let integration = self.credentials.authenticate(host)?;
-        let (store, dir) = host.store_and_attachment_dir();
+        let (store, dir) = host.integration_attachment_storage(&integration)?;
         store.with_wire_attachment(&integration, self.turn, self.id, |item| {
             if item.size == 0 || item.size > FILE_LIMIT {
                 return Err(HostedError::Storage);
             }
-            let file = open_blob(dir, self.id, item.size)?;
+            let file = open_blob(&dir, self.id, item.size)?;
             read(item, file)
         })
     }
