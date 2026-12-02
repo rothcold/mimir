@@ -58,7 +58,8 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 			if (!id || clientRef.current !== client || client.signal.aborted) return;
 			const previous = workspaceDevice.current;
 			const changedDevice =
-				!!previous && (previous.scope !== client.key || previous.id !== id);
+				previous !== undefined &&
+				(previous.scope !== client.key || previous.id !== id);
 			if (changedDevice) clearDrafts();
 			workspaceDevice.current = { scope: client.key, id };
 			return { changedDevice };
