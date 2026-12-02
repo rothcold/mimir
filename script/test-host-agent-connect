@@ -1,0 +1,12 @@
+#!/bin/sh
+# Opt-in, disconnected join of normal Hosted, standalone Web, and a fresh Hermes profile.
+set -eu
+[ "$#" -eq 0 ] || { echo 'Usage: script/test-host-agent-connect' >&2; exit 2; }
+cd "$(dirname "$0")/.."
+for input in script/build-hermes-connect script/install-hermes-connect.py hermes-adapter/connect.md; do
+    if [ ! -f "$input" ]; then
+        echo "Agent Connect joined gate not run: missing integrated artifact source $input." >&2
+        exit 2
+    fi
+done
+exec script/test-host-e2e --agent-connect

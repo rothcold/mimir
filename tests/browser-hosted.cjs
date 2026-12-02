@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
 const { createHash, createPublicKey, randomUUID } = require("node:crypto");
 const { mkdir, readFile } = require("node:fs/promises");
 const { request } = require("node:https");
+const { createInterface } = require("node:readline");
 const path = require("node:path");
 const { chromium } = require(process.env.PLAYWRIGHT_DIR || "playwright");
 const { themeScreens } = require("./browser-theme.cjs");
@@ -83,23 +85,42 @@ async function checkStoredProof(page) {
 }
 
 // The legacy grant operations are still real authenticated Noise calls, but never run in Web.
-function legacyGrant(...operations) {
+async function nativeObserver() {
 	const addr = process.env.HOSTED_WEB_NATIVE_ADDR;
 	const pin = process.env.HOSTED_WEB_PIN;
 	assert.match(addr, /^127\.0\.0\.1:[1-9][0-9]+$/);
 	assert.match(pin, /^[0-9a-f]{64}$/);
-	const input = [
-		{ type: "login_native_password", pin: [...Buffer.from(pin, "hex")], username, password, name: "Legacy integration fixture" },
-		...operations.map((type) => ({ type })),
-	];
-	const result = spawnSync(process.env.HOST_NOISE_FIXTURE, [addr, pin], {
-		input: input.map((command) => JSON.stringify(command) + "\n").join(""), encoding: "utf8", timeout: 8000,
-	});
-	assert.equal(result.status, 0, "native Noise fixture failed");
-	const [login, ...replies] = result.stdout.trim().split("\n").map(JSON.parse);
-	assert.equal(login.type, "native_login");
-	assert.equal(replies.length, operations.length);
-	return replies;
+	const child = spawn(process.env.HOST_NOISE_FIXTURE, [addr, pin], { stdio: ["pipe", "pipe", "ignore"] });
+	const output = createInterface({ input: child.stdout });
+	const lines = output[Symbol.asyncIterator]();
+	const exit = once(child, "exit");
+	function wait(promise, message) {
+		let timer;
+		const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), 8000); });
+		return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+	}
+	async function exchange(request) {
+		await new Promise((resolve, reject) => child.stdin.write(JSON.stringify(request) + "\n", (error) => error ? reject(error) : resolve()));
+		const line = await wait(lines.next(), "native Noise operation timeout");
+		assert.ok(!line.done, "native Noise fixture stopped");
+		return JSON.parse(line.value);
+	}
+	async function close() {
+		child.stdin.end();
+		try { await wait(exit, "native Noise fixture did not exit"); } finally {
+			child.kill("SIGKILL");
+			output.close();
+		}
+	}
+	try {
+		const login = await exchange({ type: "login_native_password", pin: [...Buffer.from(pin, "hex")], username, password,
+			name: "Legacy integration fixture" });
+		assert.equal(login.type, "native_login");
+		return { call: (type) => exchange({ type }), close };
+	} catch (error) {
+		await close();
+		throw error;
+	}
 }
 
 function integrationToken(reply) {
@@ -108,10 +129,13 @@ function integrationToken(reply) {
 	return reply.token;
 }
 
-async function checkLegacyIntegration(page, cert) {
-	const [initial, issued, bound, rotated, revoked, empty] = legacyGrant(
-		"integration_status", "issue_integration", "integration_status", "issue_integration", "revoke_integration", "integration_status",
-	);
+async function checkLegacyIntegration(page, cert, observer) {
+	const initial = await observer.call("integration_status");
+	const issued = await observer.call("issue_integration");
+	const bound = await observer.call("integration_status");
+	const rotated = await observer.call("issue_integration");
+	const revoked = await observer.call("revoke_integration");
+	const empty = await observer.call("integration_status");
 	assert.equal(initial.bound, false);
 	const original = integrationToken(issued);
 	const newToken = integrationToken(rotated);
@@ -272,7 +296,7 @@ function connectorPost(cert, token, route, body = {}, connection, expected = 200
 	});
 }
 
-async function checkLateFinal(primary, reader, fixture, cert) {
+async function checkLateFinal(primary, reader, fixture, cert, observer) {
 	// Start a real second browser connection behind the controllable test tunnel.
 	let drop;
 	await reader.routeWebSocket(/\/noise\/[a-z0-9-]+$/, (socket) => {
@@ -285,14 +309,14 @@ async function checkLateFinal(primary, reader, fixture, cert) {
 	const latest = reader.locator("#turns").getByText(fixture.label(fixture.count), { exact: true });
 	await latest.waitFor();
 	assert.ok(drop, "reader uses a controllable WSS session");
-	const token = integrationToken(legacyGrant("issue_integration")[0]);
+	const token = integrationToken(await observer.call("issue_integration"));
 	const { connection } = await connectorPost(cert, token, "connect");
 	assert.ok(connection, "connector obtains a current-generation handle");
 	const turn = await connectorPost(cert, token, "claim", { backend: "hermes" }, connection);
 	assert.equal(turn.id, fixture.firstTurn, "the connector claimed the first FIFO turn");
 	assert.equal(turn.chat, fixture.chat);
 	await connectorPost(cert, token, "admission", { id: turn.id, accepted: true }, connection);
-	assert.ok(legacyGrant("integration_status")[0].last_seen, "native observer sees connector contact");
+	assert.ok((await observer.call("integration_status")).last_seen, "native observer sees connector contact");
 	await openHash(primary, fixture.chat);
 	const primaryRow = turns(primary).filter({ hasText: fixture.label(1) });
 	const earlier = primary.getByRole("button", { name: "Load earlier messages", exact: true });
@@ -366,7 +390,7 @@ async function checkLateFinal(primary, reader, fixture, cert) {
 	await checkTimeLayout(reader, deliveryRow);
 	await screenshots(reader, "official-history-delivery-time", ".assistant-turn .speaker time.message-time");
 
-	assert.equal(legacyGrant("revoke_integration")[0].type, "ok");
+	assert.equal((await observer.call("revoke_integration")).type, "ok");
 	await connectorPost(cert, token, "connect", {}, undefined, 401);
 	console.log("Hosted late final: authenticated FIFO claim, original turn restored after reconnect, unread until actually visible, old connector denied after revoke");
 }
@@ -474,6 +498,7 @@ async function main() {
 	const spki = createHash("sha256").update(createPublicKey(cert).export({ type: "spki", format: "der" })).digest("base64");
 	if (process.env.SHOTS) await mkdir(process.env.SHOTS, { recursive: true });
 	const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: [`--ignore-certificate-errors-spki-list=${spki}`] });
+	let native;
 	try {
 		const options = { viewport: { width: 1100, height: 820 }, colorScheme: "dark", locale: "en-US", timezoneId: "America/Los_Angeles" };
 		const writer = await browser.newContext(options);
@@ -489,7 +514,10 @@ async function main() {
 		await screenshots(primary, "official-account-sign-in");
 		await checkDeniedPassword(primary);
 		await signIn(primary, `Hosted writer ${nonce}`);
-		if (checkpoint === "full") await checkLegacyIntegration(primary, cert);
+		if (checkpoint === "full") {
+			native = await nativeObserver();
+			await checkLegacyIntegration(primary, cert, native);
+		}
 		else {
 			await settingsLink(primary).click();
 			await primary.getByText(`Hosted writer ${nonce} (this device)`).waitFor();
@@ -535,7 +563,11 @@ async function main() {
 		assert.equal(await primary.evaluate(() => window.fixtureFirstOwnerTime), persisted, "the first visible owner time matches the independent device's persisted history");
 		assert.equal(await recordedTime(ownerTime(writerRow)), persisted, "receipt reconciliation keeps the persisted time");
 		assert.notEqual(await ownerTime(writerRow).textContent(), await ownerTime(readerRow).textContent(), "different browser zones show different labels for the same instant");
-		if (checkpoint === "full") await checkLateFinal(primary, page, first, cert);
+		if (native) {
+			await checkLateFinal(primary, page, first, cert, native);
+			await native.close();
+			native = undefined;
+		}
 
 		await settingsLink(primary).click();
 		await primary.getByRole("button", { name: `Revoke Hosted reader ${nonce}` }).click();
@@ -548,7 +580,7 @@ async function main() {
 		}
 		console.log(`Hosted Chromium (${checkpoint}) passed: verified sign-in and proof restore, 48/128-turn history with warm reopen and prepend anchor, device revocation${checkpoint === "full" ? ", native legacy integration rotate/revoke" : ""}`);
 	} finally {
-		await browser.close();
+		try { await native?.close(); } finally { await browser.close(); }
 	}
 }
 

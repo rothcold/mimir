@@ -1,5 +1,6 @@
 """Drive a disposable, genuinely PostgreSQL-backed Host through native Noise and HTTPS."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -26,6 +27,7 @@ NODE = os.environ.get('HOST_E2E_NODE')
 HOST_IP = '192.0.2.1'
 HERMES_IP = '192.0.2.2'
 HOSTNAME = 'integration.rothcold.test'
+WEB_HOSTNAME = 'workspace.rothcold.test'
 
 
 def fail_unless(predicate, description):
@@ -89,7 +91,7 @@ def tls_certificate():
     openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=Host E2E Test CA',
             '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', 'ca.key', '-out', 'ca.pem')
     openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', f'/CN={HOSTNAME}', '-keyout', 'tls.key', '-out', 'tls.csr')
-    (SCRATCH / 'tls.ext').write_text(f'subjectAltName=DNS:{HOSTNAME},IP:127.0.0.1\nextendedKeyUsage=serverAuth\n'
+    (SCRATCH / 'tls.ext').write_text(f'subjectAltName=DNS:{HOSTNAME},DNS:{WEB_HOSTNAME},IP:127.0.0.1\nextendedKeyUsage=serverAuth\n'
                                     'basicConstraints=critical,CA:FALSE\n'
                                     'keyUsage=critical,digitalSignature,keyEncipherment\n'
                                     'authorityKeyIdentifier=keyid,issuer\n')
@@ -97,14 +99,14 @@ def tls_certificate():
             '-days', '1', '-extfile', 'tls.ext', '-out', 'tls.pem')
     (SCRATCH / 'ca.key').unlink()
     (SCRATCH / 'tls.csr').unlink()
-    (SCRATCH / 'hosts').write_text(f'127.0.0.1 localhost\n::1 localhost\n{HOST_IP} {HOSTNAME}\n')
+    (SCRATCH / 'hosts').write_text(f'127.0.0.1 localhost\n::1 localhost\n{HOST_IP} {HOSTNAME} {WEB_HOSTNAME}\n')
     (SCRATCH / 'nsswitch.conf').write_text('hosts: files\npasswd: files\ngroup: files\n')
 
 
 class FixtureHTTPS(HTTPSConnection):
-    def __init__(self, port):
+    def __init__(self, port, hostname=HOSTNAME):
         self.fixture_context = ssl.create_default_context(cafile=str(SCRATCH / 'ca.pem'))
-        super().__init__(HOSTNAME, port, context=self.fixture_context, timeout=5)
+        super().__init__(hostname, port, context=self.fixture_context, timeout=5)
 
     def connect(self):
         # Resolve only the test hostname to its isolated address; retain TLS hostname verification.
@@ -117,10 +119,12 @@ class FixtureHTTPS(HTTPSConnection):
 
 
 class Suite:
-    def __init__(self):
+    def __init__(self, *, pairing=False):
         (self.backend_port, self.noise_port, self.tls_port,
          self.web_tls_port, self.web_port, self.ws_port) = free_ports(6)
-        self.web_origin = f'https://127.0.0.1:{self.web_tls_port}'
+        self.pairing = pairing
+        self.web_address = HOST_IP if pairing else '127.0.0.1'
+        self.web_origin = f'https://{WEB_HOSTNAME if pairing else self.web_address}:{self.web_tls_port}'
         self.authority = f'{HOSTNAME}:{self.tls_port}'
         self.noise_addr = f'127.0.0.1:{self.noise_port}'
         self.release = PROFILE / 'release-fixture'
@@ -138,15 +142,16 @@ class Suite:
         run(*self.ns, 'ip', 'link', 'set', 'lo', 'up')
         run(*self.ns, 'ip', 'addr', 'add', f'{HERMES_IP}/30', 'dev', 'e2e-hermes')
         run(*self.ns, 'ip', 'link', 'set', 'e2e-hermes', 'up')
-        # No default route. Only outbound TLS, its replies (not inbound SYN), and loopback are allowed.
+        # No default route. Allow only outbound fixture TLS ports and their replies, never inbound SYNs.
+        tls_ports = f'{{ {self.tls_port}, {self.web_tls_port} }}' if self.pairing else str(self.tls_port)
         run(*self.ns, 'nft', '-f', '-', input=f'''
 add table inet host_e2e
 add chain inet host_e2e ingress {{ type filter hook input priority 0; policy drop; }}
 add chain inet host_e2e egress {{ type filter hook output priority 0; policy drop; }}
 add rule inet host_e2e ingress iifname "lo" accept
-add rule inet host_e2e ingress ip saddr {HOST_IP} tcp sport {self.tls_port} tcp flags & (syn | ack) != syn accept
+add rule inet host_e2e ingress ip saddr {HOST_IP} tcp sport {tls_ports} tcp flags & (syn | ack) != syn accept
 add rule inet host_e2e egress oifname "lo" accept
-add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accept
+add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {tls_ports} accept
 ''', text=True)
 
     def host_environment(self):
@@ -176,7 +181,7 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
         fail_unless(len(self.pin_bytes) == 32, 'Hosted service did not print a valid public pin')
         return pin
 
-    def gateway_process(self, command, name, token=None):
+    def gateway_process(self, command, name, token=None, *, extra_env=None, read_only=()):
         env = {
             'PATH': os.environ['PATH'], 'HOME': str(SCRATCH / 'home'), 'HERMES_HOME': str(PROFILE),
             'TMPDIR': str(SCRATCH / 'tmp'), 'XDG_RUNTIME_DIR': str(SCRATCH / 'run'),
@@ -184,6 +189,8 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
             'PYTHONDONTWRITEBYTECODE': '1', 'HF_HUB_OFFLINE': '1', 'UV_OFFLINE': '1',
             'HERMES_DISABLE_LAZY_INSTALLS': '1', 'SSL_CERT_FILE': str(SCRATCH / 'ca.pem'),
         }
+        if self.pairing:
+            env |= {'CURL_CA_BUNDLE': str(SCRATCH / 'ca.pem'), 'TERMINAL_ENV': 'local'}
         if token is not None:
             env |= {
                 'ROTHCOLD_AGENT_MODE': 'hosted', 'ROTHCOLD_AGENT_ALLOWED_USERS': 'owner',
@@ -198,20 +205,24 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
                '--dev', '/dev', '--proc', '/proc', '--ro-bind', str(SCRATCH / 'hosts'), '/etc/hosts',
                '--ro-bind', str(SCRATCH / 'nsswitch.conf'), '/etc/nsswitch.conf',
                '--ro-bind', str(SCRATCH / 'ca.pem'), str(SCRATCH / 'ca.pem'), '--chdir', str(SCRATCH)]
+        if self.pairing:
+            app += ['--unshare-uts', '--hostname', 'pair-fixture']
         # Do not mount the Host's TLS private key, data, processes or PostgreSQL socket into Hermes.
         for directory in ('home', 'profile', 'run', 'tmp'):
             path = str(SCRATCH / directory)
             app += ['--bind', path, path]
         if (CORE / '.env').exists():
             app += ['--ro-bind', '/dev/null', str(CORE / '.env')]
-        return process(app + command, name, env=env)
+        for path in read_only:
+            app += ['--ro-bind', str(path), str(path)]
+        return process(app + command, name, env=env | (extra_env or {}))
 
     @contextmanager
     def tls(self, *, web=False):
         label = 'web-ingress' if web else 'ingress'
         marker = SCRATCH / (label + '-ready')
         marker.unlink(missing_ok=True)
-        address, port, backend = ('127.0.0.1', self.web_tls_port, self.web_port) if web else (
+        address, port, backend = (self.web_address, self.web_tls_port, self.web_port) if web else (
             HOST_IP, self.tls_port, self.backend_port)
         args = [sys.executable, '-B', ROOT / 'tests' / 'host_tls_ingress.py', address, str(port),
                 str(backend), SCRATCH / 'tls.pem', SCRATCH / 'tls.key', marker]
@@ -302,10 +313,9 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
     def wait_for_call(self, previous):
         wait_for(lambda: self.model_count() > previous, 'real Gateway submitted a model request')
 
-    def web_first(self, device, gateway, pin):
+    def prepare_web(self, pin):
         if not NODE:
             raise RuntimeError('Web fixture requires the staged Node process')
-        fail_unless(not device.threads(), 'The Web prompt must be the first turn in an empty workspace')
         stage = SCRATCH / 'web'
         browser_dir = SCRATCH / 'browser'
         trust = browser_dir / '.pki' / 'nssdb'
@@ -314,28 +324,37 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
         run('certutil', '-A', '-d', f'sql:{trust}', '-t', 'C,,', '-n', 'Disposable Host E2E CA',
             '-i', SCRATCH / 'ca.pem')
         public_config = stage / 'fixture.json'
+        official = {'version': 1, 'backend': 'official', 'pin': pin}
+        if self.pairing:
+            official['pairing'] = {'version': 1, 'origin': self.web_origin,
+                                   'guideSha256': hashlib.sha256((stage / 'connect.md').read_bytes()).hexdigest()}
         public_config.write_text(json.dumps({
             'defaultBackend': 'official',
             'backends': {'official': {'label': 'Disposable Host', 'port': self.ws_port}},
-            'official': {'version': 1, 'backend': 'official', 'pin': pin},
+            'official': official,
         }))
         web_env = {'ROTHCOLD_WEB_CONFIG': str(public_config), 'ROTHCOLD_WEB_ORIGIN': self.web_origin,
                    'ROTHCOLD_WEB_PORT': str(self.web_port)}
         browser_env = {'PATH': os.environ['PATH'], 'HOME': str(browser_dir),
                        'TMPDIR': str(SCRATCH / 'tmp'), 'PLAYWRIGHT_DIR': os.environ['PLAYWRIGHT_DIR'],
                        'CHROMIUM': os.environ['CHROMIUM']}
+        return stage, browser_dir, web_env, browser_env
+
+    def web_ready(self):
+        with socket.create_connection(('127.0.0.1', self.web_port), timeout=1):
+            return True
+
+    def web_first(self, device, gateway, pin):
+        fail_unless(not device.threads(), 'The Web prompt must be the first turn in an empty workspace')
+        stage, browser_dir, web_env, browser_env = self.prepare_web(pin)
         prompt = 'First M1 prompt, sent from the hosted browser.'
         private_input = json.dumps({'origin': self.web_origin, 'username': self.username, 'password': self.password,
                                     'prompt': prompt, 'answer': ANSWER, 'directory': str(browser_dir)}).encode()
         self.password = None
         self.release.touch()
 
-        def web_ready():
-            with socket.create_connection(('127.0.0.1', self.web_port), timeout=1):
-                return True
-
         with process([NODE, stage / 'server.mjs'], 'web', env=web_env), self.tls(web=True):
-            wait_for(web_ready, 'staged Web listener', 8)
+            wait_for(self.web_ready, 'staged Web listener', 8)
             with process([NODE, ROOT / 'tests' / 'browser-host-e2e.cjs'], 'chromium', env=browser_env,
                          stdin=private_input) as browser:
                 signed_in = browser_dir / 'signed-in.json'
@@ -360,7 +379,8 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
     def browser_ready(browser, marker):
         if browser.poll() not in (None, 0):
             diagnostic = (SCRATCH / 'chromium.log').read_text().splitlines()
-            safe = next((line for line in diagnostic if line.startswith('Hosted Web E2E failed: ')), None)
+            safe = next((line for line in diagnostic if line.startswith(('Hosted Web E2E failed: ',
+                                                                         'Hosted Agent Connect browser failed: '))), None)
             raise AssertionError(safe or 'Hosted Chromium fixture exited unsuccessfully')
         return marker.exists()
 
@@ -517,11 +537,14 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {self.tls_port} accep
                 self.rebind(device, gateway, chat, expected, original)
 
 
-if __name__ == '__main__':
+def require_isolation():
     if (SCRATCH.parent != Path('/tmp') or not SCRATCH.name.startswith('rothcold-host-e2e.')  # noqa: S108
             or Path(os.environ['HOME']).resolve() != SCRATCH / 'home'
             or Path(os.environ['HERMES_HOME']).resolve() != PROFILE
             or {name for _, name in socket.if_nameindex()} != {'lo'}):
         raise RuntimeError('Use script/test-host-e2e with its private scratch and empty network namespace.')
+
+if __name__ == '__main__':
+    require_isolation()
     Suite().exercise()
     print('Host E2E passed: normal binary, PostgreSQL 17, pinned native login, two networks, HTTPS, real Hermes Gateway.')
