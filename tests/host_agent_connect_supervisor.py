@@ -33,6 +33,7 @@ def ready_gateway(home):
 
 def main():
     hermes = sys.argv[1]
+    operator_bootstrap = sys.argv[2:] == ['--operator-bootstrap']
     home = Path(os.environ['HERMES_HOME'])
     run = Path(os.environ['XDG_RUNTIME_DIR'])
     command = [hermes, 'gateway', 'run', '--external-supervisor']
@@ -57,9 +58,11 @@ def main():
                 (run / 'pair-gateway-ready').touch()
             prompt = run / 'pair-dialogue-input'
             if ready and dialogue is None and prompt.exists():
+                request = prompt.read_text()
+                setup = (['/bin/sh', '-c', request] if operator_bootstrap else
+                         [hermes, 'chat', '-t', 'terminal', '-q', request])
                 with (run / 'pair-dialogue.log').open('w') as log:
-                    dialogue = launch(stack, [hermes, 'chat', '-t', 'terminal', '-q', prompt.read_text()],
-                                      stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+                    dialogue = launch(stack, setup, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
             if dialogue is not None and dialogue.poll() is not None and not (run / 'pair-dialogue-done').exists():
                 status = run / 'pair-dialogue-status'
                 status.write_text(str(dialogue.returncode))
