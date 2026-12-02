@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+GITHUB_ISSUER = 'https://github.com/login/oauth'
 AUTHORIZE = '/login/oauth/authorize'
 OAUTH_EXCHANGE = '/login/oauth/access_token'
 INBOXES = {'alpha@example.test', 'alpha-new@example.test', 'beta@example.test', 'only@example.test'}
@@ -179,7 +180,10 @@ class GitHub(BaseHTTPRequestHandler):
             self.send(200, f'''<!doctype html><title>Synthetic GitHub</title><h1>Synthetic GitHub consent</h1>
 <form action="{AUTHORIZE}" method="post"><input type="hidden" name="state" value="{html.escape(state)}">
 <button name="decision" value="approve">Authorize fixture</button>
-<button name="decision" value="deny">Deny fixture</button></form>'''.encode(), content_type='text/html')
+<button name="decision" value="deny">Deny fixture</button>
+<button name="decision" value="wrong-state">Wrong state fixture</button>
+<button name="decision" value="empty-state">Empty state fixture</button>
+<button name="decision" value="empty-code">Empty code fixture</button></form>'''.encode(), content_type='text/html')
         elif (host, self.path) == ('api.github.com', '/user'):
             authorization = self.headers.get('Authorization', '')
             if (authorization not in self.github.tokens
@@ -201,19 +205,26 @@ class GitHub(BaseHTTPRequestHandler):
             state = fields.get('state', '')
             decision = fields.get('decision')
             challenge = self.github.intents.pop(state, None)
-            if not challenge or decision not in {'approve', 'deny'}:
+            if not challenge or decision not in {'approve', 'deny', 'wrong-state', 'empty-state', 'empty-code'}:
                 self.send(400)
                 return
-            if decision == 'approve':
-                code = secrets.token_urlsafe(32)
-                self.github.codes[code] = challenge
-                reply = {'code': code, 'state': state}
-            else:
+            reply = {'state': state, 'iss': GITHUB_ISSUER}
+            if decision == 'deny':
                 self.event('denied')
-                reply = {'error': 'access_denied', 'state': state}
+                reply['error'] = 'access_denied'
+            else:
+                code = '' if decision == 'empty-code' else secrets.token_urlsafe(32)
+                if code:
+                    self.github.codes[code] = challenge
+                reply['code'] = code
+                if decision == 'wrong-state':
+                    reply['state'] = secrets.token_urlsafe(32)
+                elif decision == 'empty-state':
+                    reply['state'] = ''
             self.send(303, location=self.github.callback + '?' + urlencode(reply))
         elif (host, self.path) == ('github.com', OAUTH_EXCHANGE):
-            if (fields.get('client_id') != self.github.client_id
+            if (fields.keys() != {'client_id', 'client_secret', 'code', 'redirect_uri', 'code_verifier'}
+                    or fields.get('client_id') != self.github.client_id
                     or not hmac.compare_digest(fields.get('client_secret', ''), self.github.client_secret)
                     or fields.get('redirect_uri') != self.github.callback
                     or self.headers.get('Accept') != 'application/json'):

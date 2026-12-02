@@ -52,15 +52,25 @@ assets.set("/backends.json", {
 	body: JSON.stringify(publicConfig),
 });
 
+const githubIssuer = "https://github.com/login/oauth";
+
 function isGitHubCallback(target) {
 	if (!publicConfig.official || !target.startsWith("/?")) return false;
 	const params = new URLSearchParams(target.slice(2));
+	const [issuer, extraIssuer] = params.getAll("iss");
 	return (
 		(params.has("code") || params.has("error") || params.has("state")) &&
+		(issuer === undefined || issuer === githubIssuer) &&
+		extraIssuer === undefined &&
 		[...params.keys()].every((key) =>
-			["code", "state", "error", "error_description", "error_uri"].includes(
-				key,
-			),
+			[
+				"code",
+				"state",
+				"error",
+				"error_description",
+				"error_uri",
+				"iss",
+			].includes(key),
 		)
 	);
 }

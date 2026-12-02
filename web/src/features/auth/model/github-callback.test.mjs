@@ -7,6 +7,7 @@ const scope = "fixture-official-pin";
 const nonce = Array(32).fill(7);
 const state = "synthetic-state";
 const code = "synthetic-code";
+const issuer = encodeURIComponent("https://github.com/login/oauth");
 const authorize = `https://github.com/login/oauth/authorize?redirect_uri=${encodeURIComponent(`${origin}/`)}&state=${state}`;
 const expires = () => Math.ceil(Date.now() / 1000) + 60;
 
@@ -67,13 +68,49 @@ test("GitHub root callback is scrubbed, correlated and consumed only once", (t) 
 	assert.deepEqual(takeGitHubCallback(), { cancelled: true });
 });
 
+test("GitHub root callback accepts the exact optional issuer without returning it for exchange", (t) => {
+	const { location, history, data } = browser(t);
+	redirectToGitHub(scope, nonce, authorize, expires());
+	location.search = `?code=${code}&state=${state}&iss=${issuer}`;
+	assert.deepEqual(takeGitHubCallback(), { scope, nonce, state, code });
+	assert.deepEqual(history.replaceState.mock.calls[0].arguments, [
+		null,
+		"",
+		"/",
+	]);
+	assert.equal(data.size, 0);
+});
+
+test("GitHub root callback scrubs and consumes intents with invalid or duplicate issuers", (t) => {
+	const { location, history, data } = browser(t);
+	const badIssuers = [
+		"iss=",
+		"iss=https://other.example.test/login/oauth",
+		"iss=https://GitHub.com/login/oauth",
+		`iss=${issuer}%2F`,
+		`iss=${issuer}%3Fextra`,
+		`iss=${issuer}&%69ss=${issuer}`,
+	];
+	for (const query of badIssuers) {
+		redirectToGitHub(scope, nonce, authorize, expires());
+		location.search = `?code=${code}&state=${state}&${query}`;
+		assert.deepEqual(takeGitHubCallback(), { cancelled: true });
+		assert.equal(data.size, 0);
+	}
+	assert.equal(history.replaceState.mock.callCount(), badIssuers.length);
+	for (const call of history.replaceState.mock.calls)
+		assert.deepEqual(call.arguments, [null, "", "/"]);
+});
+
 test("GitHub pending state rejects wrong, ambiguous, expired and denied callbacks", (t) => {
 	const { location, history, data } = browser(t);
 	for (const search of [
-		`?code=${code}&state=wrong`,
+		`?code=${code}&state=wrong&iss=${issuer}`,
+		`?code=${code}&state=&iss=${issuer}`,
+		`?code=&state=${state}&iss=${issuer}`,
 		`?code=${code}&state=${state}&state=${state}`,
 		`?code=${code}&code=duplicate&state=${state}`,
-		`?error=access_denied&error_description=do-not-print&state=${state}`,
+		`?error=access_denied&error_description=do-not-print&state=${state}&iss=${issuer}`,
 	]) {
 		redirectToGitHub(scope, nonce, authorize, expires());
 		location.search = search;
@@ -85,7 +122,7 @@ test("GitHub pending state rejects wrong, ambiguous, expired and denied callback
 	data.set(key, JSON.stringify({ ...JSON.parse(value), expires: 1 }));
 	location.search = `?code=${code}&state=${state}`;
 	assert.deepEqual(takeGitHubCallback(), { cancelled: true });
-	assert.equal(history.replaceState.mock.callCount(), 5);
+	assert.equal(history.replaceState.mock.callCount(), 7);
 });
 
 test("returning without a callback abandons the pending GitHub intent", (t) => {

@@ -13,6 +13,7 @@ const shots = process.env.FIXTURE_SCREENSHOTS;
 const alpha = "fixture-alpha";
 const beta = "fixture-beta";
 const githubUser = "fixture-orbit";
+const githubIssuer = "https://github.com/login/oauth";
 const secondEmail = "beta@example.test";
 const originalEmail = "alpha@example.test";
 const newEmail = "alpha-new@example.test";
@@ -62,7 +63,15 @@ async function signOut(page) {
 async function syntheticConsent(page, choice) {
 	await expect(page.getByRole("heading", { name: "Synthetic GitHub consent" })).toBeVisible();
 	assert.equal(new URL(page.url()).origin, "https://github.com");
-	await page.getByRole("button", { name: `${choice} fixture`, exact: true }).click();
+	const [callback] = await Promise.all([
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return response.request().isNavigationRequest() && url.origin === origin && url.pathname === "/" && url.search;
+		}),
+		page.getByRole("button", { name: `${choice} fixture`, exact: true }).click(),
+	]);
+	assert.equal(callback.status(), 200);
+	assert.deepEqual(new URL(callback.url()).searchParams.getAll("iss"), [githubIssuer]);
 	await expect(page).toHaveURL(`${origin}/`);
 	assert.equal(await page.evaluate(() => sessionStorage.getItem("rothcold.github-onboarding")), null);
 }
@@ -75,7 +84,7 @@ function observeNetwork(context, traffic) {
 		if (url.protocol === "blob:") return;
 		if (url.origin === origin && request.method() === "GET" && publicAssets.has(url.pathname)
 			&& (!url.search || (url.pathname === "/" && request.isNavigationRequest()
-				&& [...url.searchParams.keys()].every((key) => ["code", "state", "error"].includes(key))))) return;
+				&& [...url.searchParams.keys()].every((key) => ["code", "state", "error", "iss"].includes(key))))) return;
 		if (url.origin === "https://github.com" && url.pathname === "/login/oauth/authorize"
 			&& ["GET", "POST"].includes(request.method()) && request.isNavigationRequest()) return;
 		traffic.unexpected.push("unexpected HTTP request"); // Do not print any URL with a code or state.
@@ -150,6 +159,17 @@ async function main() {
 		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), ["denied"]);
 		await storedDeviceTab.reload();
 		await settings(storedDeviceTab).waitFor();
+
+		stage = "reject mismatched state and empty state or code even with the exact GitHub issuer";
+		for (const choice of ["Wrong state", "Empty state", "Empty code"]) {
+			await github(providerPage).click();
+			await syntheticConsent(providerPage, choice);
+			await expect(login(providerPage)).toBeVisible();
+			await expect(providerPage.getByText("GitHub sign-in did not complete.", { exact: false })).toBeVisible();
+			await expect(usernameScreen(providerPage)).toHaveCount(0);
+			await expect(settings(providerPage)).toHaveCount(0);
+		}
+		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), ["denied"]);
 
 		stage = "complete valid consent with a saved device present, then cancel before enrollment";
 		const consent = (active) => syntheticConsent(active, "Authorize");

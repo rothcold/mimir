@@ -1,4 +1,5 @@
 const pendingKey = "rothcold.github-onboarding";
+const githubIssuer = "https://github.com/login/oauth";
 
 export type GitHubCallback =
 	| { scope: string; nonce: number[]; state: string; code: string }
@@ -29,7 +30,10 @@ export function takeGitHubCallback(): GitHubCallback | undefined {
 		const pending = JSON.parse(raw ?? "null");
 		const [state, extraState] = params.getAll("state");
 		const [code, extraCode] = params.getAll("code");
+		const [issuer, extraIssuer] = params.getAll("iss");
 		if (
+			(issuer === undefined || issuer === githubIssuer) &&
+			extraIssuer === undefined &&
 			pending &&
 			typeof pending.scope === "string" &&
 			Array.isArray(pending.nonce) &&
