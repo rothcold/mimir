@@ -112,7 +112,7 @@ async function main() {
 		stage = "one first-party approval; wait for Gateway claim readiness";
 		await approve.click();
 		await page.getByRole("link", { name: "Send your first task", exact: true }).click();
-		stage = "submit first workspace task, see unique final in the original thread and Inbox";
+		stage = "submit the first workspace task from the editor";
 		const editor = page.locator("#create [contenteditable=true]");
 		await editor.fill(prompt);
 		await editor.press("Enter");
@@ -122,9 +122,11 @@ async function main() {
 		const id = await turn.getAttribute("data-turn");
 		assert.match(chat, uuid);
 		assert.match(id, uuid);
+		stage = "render the unique Gateway final on its original turn";
 		await turn.getByText(answer, { exact: true }).waitFor();
 		assert.equal(new URL(page.url()).hash, `#${chat}`);
 		assert.equal(await page.locator("#turns article[data-turn]").count(), 1);
+		stage = "show the Gateway final exactly once in Inbox";
 		await page.getByRole("link", { name: /^Notifications/ }).click();
 		const event = page.locator(".inbox-pane li").filter({ hasText: answer });
 		await event.waitFor();

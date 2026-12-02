@@ -162,7 +162,14 @@ class PairingSuite(Suite):
         self.release.touch()
         with self.gateway_process(self.gateway, 'gateway-pair', extra_env=self.model_credentials()):
             self.publish('approve-once.json', True)
-            first = self.receive(browser, 'first-turn.json', 'one approval, first original final, and one Inbox item', 75)
+            try:
+                first = self.receive(browser, 'first-turn.json', 'one approval, first original final, and one Inbox item', 75)
+            except AssertionError:
+                # Surface only this fixed Gateway discriminant, never dump raw model or connector logs.
+                if 'Unauthorized user: owner on rothcold_agent' in (SCRATCH / 'gateway-pair.log').read_text():
+                    print('Agent Connect first task reached Gateway but its owner-only admission denied the paired route.',
+                          flush=True)
+                raise
             chat, turn = first['chat'], first['id']
             expected = [(turn, self.answer)]
             fail_unless(self.answers(device, chat, expected) and self.model_count() == 1,
