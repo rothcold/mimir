@@ -174,14 +174,14 @@ def run(directory, node, shots):
                             directory / 'ingress.key', ready]))
         wait_for(ready.exists, label, 5)
 
-    callback = origin + '/'
+    legacy_callback, callback = origin + '/', origin + '/auth/callback'
     client_id, client_secret, smtp_user, smtp_password = [secrets.token_urlsafe(24) for _ in range(4)]
     with ExitStack() as fixed:
         web_child = fixed.enter_context(process(directory, 'web', [node, web / 'server.mjs'], env=web_env))
         wait_port(web_child, web_port, 'built Web')
         ingress('web-ingress', web_tls, web_port, fixed)
         ingress('noise-ingress', noise_tls, ws_port, fixed)
-        with providers(directory, callback, client_id, client_secret, smtp_user, smtp_password) as smtp_port:
+        with providers(directory, (legacy_callback, callback), client_id, client_secret, smtp_user, smtp_password) as smtp_port:
             registration_env = host_env | {
                 'ROTHCOLD_HOST_REGISTRATION': '1',
                 'ROTHCOLD_HOST_ONBOARDING_KEY': secrets.token_urlsafe(32),
@@ -201,10 +201,16 @@ def run(directory, node, shots):
                     print((directory / 'chromium.log').read_text(), end='')
                     raise SystemExit(f'Chromium exited before reaching {marker}')
 
-            with process(directory, 'host-on', [test_host], env=registration_env) as host:
-                wait_port(host, ws_port, 'registration-enabled Host')
+            legacy_env = registration_env | {'ROTHCOLD_HOST_GITHUB_CALLBACK': legacy_callback}
+            with process(directory, 'host-legacy-callback', [test_host], env=legacy_env) as host:
+                wait_port(host, ws_port, 'legacy-callback Host')
                 browser = fixed.enter_context(process(directory, 'chromium', [node, test_dir / 'browser-host-onboarding.cjs'],
                                                       env=browser_env))
+                wait_for_restart('callback-path-cutover', 30)
+
+            with process(directory, 'host-on', [test_host], env=registration_env) as host:
+                wait_port(host, ws_port, 'registration-enabled Host')
+                (directory / 'callback-path-ready').touch()
                 wait_for_restart('email-only-restart', 150)
 
             email_env = {key: value for key, value in registration_env.items()

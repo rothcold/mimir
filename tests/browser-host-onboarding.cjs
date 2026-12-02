@@ -14,6 +14,7 @@ const alpha = "fixture-alpha";
 const beta = "fixture-beta";
 const githubUser = "fixture-orbit";
 const githubIssuer = "https://github.com/login/oauth";
+const githubCallbackPath = "/auth/callback";
 const secondEmail = "beta@example.test";
 const originalEmail = "alpha@example.test";
 const newEmail = "alpha-new@example.test";
@@ -60,30 +61,33 @@ async function signOut(page) {
 	await login(page).waitFor();
 }
 
-async function syntheticConsent(page, choice) {
+async function syntheticConsent(page, choice, callbackPath = githubCallbackPath) {
 	await expect(page.getByRole("heading", { name: "Synthetic GitHub consent" })).toBeVisible();
 	assert.equal(new URL(page.url()).origin, "https://github.com");
 	const [callback] = await Promise.all([
 		page.waitForResponse((response) => {
 			const url = new URL(response.url());
-			return response.request().isNavigationRequest() && url.origin === origin && url.pathname === "/" && url.search;
+			return response.request().isNavigationRequest() && url.origin === origin && url.pathname === callbackPath && url.search;
 		}),
 		page.getByRole("button", { name: `${choice} fixture`, exact: true }).click(),
 	]);
 	assert.equal(callback.status(), 200);
+	assert.equal(callback.headers()["cache-control"], "no-store");
+	assert.equal(callback.headers()["referrer-policy"], "no-referrer");
 	assert.deepEqual(new URL(callback.url()).searchParams.getAll("iss"), [githubIssuer]);
 	await expect(page).toHaveURL(`${origin}/`);
 	assert.equal(await page.evaluate(() => sessionStorage.getItem("rothcold.github-onboarding")), null);
 }
 
 function observeNetwork(context, traffic) {
-	const publicAssets = new Set(["/", "/app.js", "/app.css", "/theme.js", "/backends.json",
+	const callbackPaths = new Set(["/", githubCallbackPath]);
+	const publicAssets = new Set([...callbackPaths, "/app.js", "/app.css", "/theme.js", "/backends.json",
 		"/brand/icon-dark.svg", "/brand/icon-light.svg", "/favicon.ico"]);
 	context.on("request", (request) => {
 		const url = new URL(request.url());
 		if (url.protocol === "blob:") return;
 		if (url.origin === origin && request.method() === "GET" && publicAssets.has(url.pathname)
-			&& (!url.search || (url.pathname === "/" && request.isNavigationRequest()
+			&& (!url.search || (callbackPaths.has(url.pathname) && request.isNavigationRequest()
 				&& [...url.searchParams.keys()].every((key) => ["code", "state", "error", "iss"].includes(key))))) return;
 		if (url.origin === "https://github.com" && url.pathname === "/login/oauth/authorize"
 			&& ["GET", "POST"].includes(request.method()) && request.isNavigationRequest()) return;
@@ -108,6 +112,32 @@ async function main() {
 		const observer = await observerContext.newPage();
 		const providerPage = await providerContext.newPage();
 		for (const item of [page, observer, providerPage]) item.setDefaultTimeout(12_000);
+		stage = "complete an in-flight root intent after Host switches to the dedicated callback";
+		const legacy = await providerContext.newPage();
+		await legacy.addInitScript(() => {
+			// Simulate the old Web tab's stored record, which had no path field.
+			if (location.pathname !== "/" || !new URLSearchParams(location.search).has("code")) return;
+			const key = "rothcold.github-onboarding";
+			const raw = sessionStorage.getItem(key);
+			if (!raw) return;
+			const pending = JSON.parse(raw);
+			delete pending.path;
+			sessionStorage.setItem(key, JSON.stringify(pending));
+		});
+		await legacy.goto(origin);
+		await github(legacy).click();
+		await expect(legacy.getByRole("heading", { name: "Synthetic GitHub consent" })).toBeVisible();
+		assert.equal(new URL(legacy.url()).searchParams.get("redirect_uri"), `${origin}/`);
+		await writeFile(join(scratch, "callback-path-cutover"), "", { flag: "wx" });
+		await expect.poll(() => readFile(join(scratch, "callback-path-ready")).then(() => true, () => false),
+			{ timeout: 30_000 }).toBe(true);
+		await syntheticConsent(legacy, "Authorize", "/");
+		await expect(usernameScreen(legacy)).toBeVisible();
+		await legacy.close();
+		const legacyEvents = ["token", "fixture-before-rename"];
+		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), legacyEvents);
+		console.log("Chromium completed the in-flight legacy root OAuth exchange after Host switched to /auth/callback.");
+
 		stage = "open the public site with verified HTTPS and a pinned Noise link";
 		await page.goto(origin);
 		await page.getByText("with a verified Noise pin.", { exact: false }).waitFor();
@@ -156,20 +186,28 @@ async function main() {
 		await expect(login(providerPage)).toBeVisible();
 		await expect(providerPage.getByText("GitHub sign-in did not complete.", { exact: false })).toBeVisible();
 		await expect(settings(providerPage)).toHaveCount(0);
-		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), ["denied"]);
+		const rejectedEvents = [...legacyEvents, "denied"];
+		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), rejectedEvents);
 		await storedDeviceTab.reload();
 		await settings(storedDeviceTab).waitFor();
 
-		stage = "reject mismatched state and empty state or code even with the exact GitHub issuer";
-		for (const choice of ["Wrong state", "Empty state", "Empty code"]) {
+		stage = "open the dedicated static callback without a query or restoring a saved device";
+		const manual = await providerPage.goto(`${origin}${githubCallbackPath}`);
+		assert.equal(manual.status(), 200);
+		await expect(providerPage).toHaveURL(`${origin}/`);
+		await expect(login(providerPage)).toBeVisible();
+		await expect(settings(providerPage)).toHaveCount(0);
+
+		stage = "reject wrong path, mismatched state and empty state or code even with the exact GitHub issuer";
+		for (const choice of ["Wrong path", "Wrong state", "Empty state", "Empty code"]) {
 			await github(providerPage).click();
-			await syntheticConsent(providerPage, choice);
+			await syntheticConsent(providerPage, choice, choice === "Wrong path" ? "/" : githubCallbackPath);
 			await expect(login(providerPage)).toBeVisible();
 			await expect(providerPage.getByText("GitHub sign-in did not complete.", { exact: false })).toBeVisible();
 			await expect(usernameScreen(providerPage)).toHaveCount(0);
 			await expect(settings(providerPage)).toHaveCount(0);
 		}
-		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), ["denied"]);
+		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), rejectedEvents);
 
 		stage = "complete valid consent with a saved device present, then cancel before enrollment";
 		const consent = (active) => syntheticConsent(active, "Authorize");
@@ -226,7 +264,7 @@ async function main() {
 		await checkAccountSettings(providerPage, { mode: "registration", hasPassword: false });
 		await screens(providerPage, "github-account-settings");
 		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"),
-			["denied", "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-renamed"]);
+			[...rejectedEvents, "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-renamed"]);
 		console.log("Chromium passed SMTP enrollment/verification/binding, GitHub deny/cancel/rename, and same-origin account switch.");
 
 		stage = "offer email signup and discard a pending GitHub callback after switching to email-only";
@@ -242,7 +280,7 @@ async function main() {
 		await writeFile(join(scratch, "email-only-restart"), "", { flag: "wx" });
 		await expect.poll(() => readFile(join(scratch, "email-only-ready")).then(() => true, () => false),
 			{ timeout: 30_000 }).toBe(true);
-		await emailPage.goto(`${origin}/?${new URLSearchParams({ code: "synthetic-prior-code", state: pendingState })}`);
+		await emailPage.goto(`${origin}${githubCallbackPath}?${new URLSearchParams({ code: "synthetic-prior-code", state: pendingState })}`);
 		await expect(emailPage).toHaveURL(`${origin}/`);
 		await expect(login(emailPage)).toBeVisible();
 		await expect(emailPage.locator("#notice")).toContainText("GitHub sign-in is unavailable");
@@ -275,7 +313,7 @@ async function main() {
 		await expect(github(guest)).toHaveCount(0);
 		stage = "discard disabled-provider callback without implicitly restoring the saved device";
 		const disabledCallback = await observerContext.newPage();
-		await disabledCallback.goto(`${origin}/?code=synthetic-unmatched&state=synthetic-unmatched`);
+		await disabledCallback.goto(`${origin}${githubCallbackPath}?code=synthetic-unmatched&state=synthetic-unmatched`);
 		await expect(disabledCallback).toHaveURL(`${origin}/`);
 		await expect(login(disabledCallback)).toBeVisible();
 		await expect(settings(disabledCallback)).toHaveCount(0);

@@ -170,20 +170,23 @@ class GitHub(BaseHTTPRequestHandler):
             fields = self.fields(url.query)
             state = fields.get('state', '')
             challenge = fields.get('code_challenge', '')
-            if (fields != {'client_id': self.github.client_id, 'redirect_uri': self.github.callback, 'scope': '',
-                           'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'}
+            callback = fields.get('redirect_uri', '')
+            if (callback not in self.github.callbacks
+                    or fields != {'client_id': self.github.client_id, 'redirect_uri': callback, 'scope': '',
+                                  'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'}
                     or not all(re.fullmatch(r'[A-Za-z0-9_-]{43}', v) for v in (state, challenge))
                     or state in self.github.intents):
                 self.send(400)
                 return
-            self.github.intents[state] = challenge
+            self.github.intents[state] = (challenge, callback)
             self.send(200, f'''<!doctype html><title>Synthetic GitHub</title><h1>Synthetic GitHub consent</h1>
 <form action="{AUTHORIZE}" method="post"><input type="hidden" name="state" value="{html.escape(state)}">
 <button name="decision" value="approve">Authorize fixture</button>
 <button name="decision" value="deny">Deny fixture</button>
 <button name="decision" value="wrong-state">Wrong state fixture</button>
 <button name="decision" value="empty-state">Empty state fixture</button>
-<button name="decision" value="empty-code">Empty code fixture</button></form>'''.encode(), content_type='text/html')
+<button name="decision" value="empty-code">Empty code fixture</button>
+<button name="decision" value="wrong-path">Wrong path fixture</button></form>'''.encode(), content_type='text/html')
         elif (host, self.path) == ('api.github.com', '/user'):
             authorization = self.headers.get('Authorization', '')
             if (authorization not in self.github.tokens
@@ -204,10 +207,11 @@ class GitHub(BaseHTTPRequestHandler):
         if (host, self.path) == ('github.com', AUTHORIZE):
             state = fields.get('state', '')
             decision = fields.get('decision')
-            challenge = self.github.intents.pop(state, None)
-            if not challenge or decision not in {'approve', 'deny', 'wrong-state', 'empty-state', 'empty-code'}:
+            intent = self.github.intents.pop(state, None)
+            if not intent or decision not in {'approve', 'deny', 'wrong-state', 'empty-state', 'empty-code', 'wrong-path'}:
                 self.send(400)
                 return
+            challenge, callback = intent
             reply = {'state': state, 'iss': GITHUB_ISSUER}
             if decision == 'deny':
                 self.event('denied')
@@ -215,25 +219,26 @@ class GitHub(BaseHTTPRequestHandler):
             else:
                 code = '' if decision == 'empty-code' else secrets.token_urlsafe(32)
                 if code:
-                    self.github.codes[code] = challenge
+                    self.github.codes[code] = (challenge, callback)
                 reply['code'] = code
                 if decision == 'wrong-state':
                     reply['state'] = secrets.token_urlsafe(32)
                 elif decision == 'empty-state':
                     reply['state'] = ''
-            self.send(303, location=self.github.callback + '?' + urlencode(reply))
+                elif decision == 'wrong-path':
+                    callback = next(other for other in self.github.callbacks if other != callback)
+            self.send(303, location=callback + '?' + urlencode(reply))
         elif (host, self.path) == ('github.com', OAUTH_EXCHANGE):
             if (fields.keys() != {'client_id', 'client_secret', 'code', 'redirect_uri', 'code_verifier'}
                     or fields.get('client_id') != self.github.client_id
                     or not hmac.compare_digest(fields.get('client_secret', ''), self.github.client_secret)
-                    or fields.get('redirect_uri') != self.github.callback
                     or self.headers.get('Accept') != 'application/json'):
                 self.send(400)
                 return
             expected = self.github.codes.pop(fields.get('code', ''), None)
             digest = hashlib.sha256(fields.get('code_verifier', '').encode('ascii')).digest()
             challenge = base64.urlsafe_b64encode(digest).decode().rstrip('=')
-            if expected != challenge:
+            if expected != (challenge, fields.get('redirect_uri')):
                 self.send(400)
                 return
             token = secrets.token_urlsafe(32)
@@ -246,10 +251,10 @@ class GitHub(BaseHTTPRequestHandler):
 
 class GitHubHTTPS(HTTPServer):
     # A single-threaded HTTPS responder serializes consent, code use and token use.
-    def __init__(self, directory: Path, callback: str, client_id: str, client_secret: str):
-        self.callback, self.client_id, self.client_secret = callback, client_id, client_secret
-        self.intents: dict[str, str] = {}
-        self.codes: dict[str, str] = {}
+    def __init__(self, directory: Path, callbacks: tuple[str, str], client_id: str, client_secret: str):
+        self.callbacks, self.client_id, self.client_secret = callbacks, client_id, client_secret
+        self.intents: dict[str, tuple[str, str]] = {}
+        self.codes: dict[str, tuple[str, str]] = {}
         self.tokens: set[str] = set()
         self.events, self.renamed = directory / 'github-events', directory / 'github-renamed'
         self.context = tls_context(directory, 'github', {'github.com', 'api.github.com'})
@@ -266,8 +271,8 @@ class GitHubHTTPS(HTTPServer):
 
 
 @contextmanager
-def providers(directory: Path, callback, client_id, client_secret, smtp_user, smtp_password):
-    with GitHubHTTPS(directory, callback, client_id, client_secret) as github, TLSRelay(directory, smtp_user, smtp_password) as smtp:
+def providers(directory: Path, callbacks, client_id, client_secret, smtp_user, smtp_password):
+    with GitHubHTTPS(directory, callbacks, client_id, client_secret) as github, TLSRelay(directory, smtp_user, smtp_password) as smtp:
         threads = [threading.Thread(target=service.serve_forever, daemon=True) for service in (github, smtp)]
         for thread in threads:
             thread.start()

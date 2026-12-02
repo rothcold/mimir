@@ -79,12 +79,9 @@ export function redirectToGitHub(
 	const target = URL.parse(url);
 	const state = target?.searchParams.get("state");
 	const redirect = target?.searchParams.get("redirect_uri");
-	const path =
-		redirect === `${location.origin}${githubCallbackPath}`
-			? githubCallbackPath
-			: redirect === `${location.origin}/`
-				? "/"
-				: undefined;
+	const path = [githubCallbackPath, "/"].find(
+		(candidate) => redirect === `${location.origin}${candidate}`,
+	);
 	if (
 		target?.origin !== "https://github.com" ||
 		target.pathname !== "/login/oauth/authorize" ||
