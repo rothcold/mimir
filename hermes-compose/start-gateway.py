@@ -27,8 +27,8 @@ def main():
     bundle.write_bytes(roots + b'\n' + ca + b'\n')
     os.environ['SSL_CERT_FILE'] = str(bundle)
     (profile / 'config.yaml').write_bytes((inputs / 'config.yaml').read_bytes())
-    # Keep TLS environment in the foreground process managed by the image's init.
-    os.execv(  # noqa: S606
+    # Keep the verified TLS bundle in the foreground Gateway's environment.
+    os.execv(
         '/opt/hermes/bin/hermes', ['hermes', 'gateway', 'run', '--no-supervise'],
     )
 

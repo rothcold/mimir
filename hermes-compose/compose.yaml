@@ -2,7 +2,9 @@ services:
   gateway:
     image: "nousresearch/hermes-agent:v0.23.3@\
       sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355"
-    # The image entrypoint initializes /opt/data and drops to hermes.
+    # Use the image's wrapped-runtime bootstrap, not s6 profile reconciliation.
+    # The image still initializes /opt/data and drops this command to hermes.
+    init: true
     command: ["python", "/opt/rothcold/start-gateway.py"]
     restart: unless-stopped
     environment:
