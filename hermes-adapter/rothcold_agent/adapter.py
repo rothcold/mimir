@@ -33,8 +33,10 @@ from gateway.platforms.event import (
 from gateway.session_context import (
     _SESSION_TURN_EVENT,
 )
+from hermes_constants import get_hermes_home
 
 from .integration import FILE_LIMIT, HostedTransport, hosted_config
+from .pairing import PairStore, has_manual_config
 from .slash_catalog import gateway_slash_catalog
 from .thread_titles import run_title_jobs
 from .workspace_management import WorkspaceTurn, _bound_owner_adapter
@@ -119,10 +121,22 @@ def _connection_config():
     return None, token
 
 
+def _paired_store():
+    if has_manual_config():
+        return None
+    store = PairStore(get_hermes_home())
+    try:
+        store.origins()
+    except FileNotFoundError:
+        return None
+    return store
+
+
 def ready():
     try:
-        _connection_config()
-    except ValueError:
+        if _paired_store() is None:
+            _connection_config()
+    except (OSError, ValueError):
         return False
     return True
 
@@ -136,8 +150,14 @@ def env_enablement():
 async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None,
                           force_document=False, **kwargs):
     try:
-        hosted, token = _connection_config()
-    except ValueError:
+        paired = _paired_store()
+        if paired is None:
+            hosted, token = _connection_config()
+        else:
+            hosted, token = paired.active_config(), None
+            if hosted is None:
+                raise ValueError
+    except (OSError, ValueError):
         return {'error': 'Rothcold Agent adapter credentials are not configured'}
     if thread_id:
         return {'error': 'Rothcold Agent does not support nested thread_id delivery'}
@@ -172,6 +192,7 @@ class RothcoldAgent(BasePlatformAdapter):
         super().__init__(config, Platform('rothcold_agent'))
         self.client = None
         self._hosted: HostedTransport | None = None
+        self._pairing: PairStore | None = None
         self._connection: str | None = None
         self._hosted_claims: dict[str, HostedClaim] = {}
         self._workspace_turns: dict[str, WorkspaceTurn] = {}
@@ -183,16 +204,18 @@ class RothcoldAgent(BasePlatformAdapter):
 
     async def connect(self, *, is_reconnect=False):
         try:
-            hosted, token = _connection_config()
-        except ValueError:
+            self._pairing = _paired_store()
+            if self._pairing is None:
+                hosted, token = _connection_config()
+                if hosted is not None:
+                    self._hosted = HostedTransport(hosted)
+                    self.client = self._hosted.client
+                else:
+                    self.client = ClientSession(timeout=ClientTimeout(total=5), headers={
+                        'Origin': ORIGIN, 'Authorization': f'Bearer {token}'})
+                    self.title_worker = asyncio.create_task(run_title_jobs(self.post))
+        except (OSError, ValueError):
             return False
-        if hosted is not None:
-            self._hosted = HostedTransport(hosted)
-            self.client = self._hosted.client
-        else:
-            self.client = ClientSession(timeout=ClientTimeout(total=5), headers={
-                'Origin': ORIGIN, 'Authorization': f'Bearer {token}'})
-            self.title_worker = asyncio.create_task(run_title_jobs(self.post))
         self._workspace_loop = asyncio.get_running_loop()
         self.worker = asyncio.create_task(self.receive())
         self._mark_connected()
@@ -216,6 +239,7 @@ class RothcoldAgent(BasePlatformAdapter):
         self._hosted_claims.clear()
         self._connection = None
         self._hosted = None
+        self._pairing = None
         self._workspace_turns.clear()
         self._workspace_loop = None
         self._mark_disconnected()
@@ -375,11 +399,17 @@ class RothcoldAgent(BasePlatformAdapter):
 
     async def receive(self):
         new_connection = True
+        paired_config = None
+        pairing = self._pairing
         publishers = []
         async with asyncio.TaskGroup() as tasks:
             while True:
                 try:
                     if new_connection:
+                        if pairing is not None and self._hosted is None:
+                            paired_config = await pairing.next_connection()
+                            self._hosted = HostedTransport(paired_config)
+                            self.client = self._hosted.client
                         post = self.post
                         if self._hosted is None:
                             await post('connect', {})
@@ -393,6 +423,14 @@ class RothcoldAgent(BasePlatformAdapter):
                         await self._publish_profile()
                     cards = self._live_cards()
                     row = await self.post('claim', {'backend': BACKEND, **({'approvals': cards} if cards else {})})
+                    if paired_config is not None:
+                        assert pairing is not None
+                        try:
+                            pairing.confirm(paired_config)
+                        except (OSError, ValueError):
+                            log.warning('Rothcold pairing confirmation could not be saved')
+                        else:
+                            paired_config = None
                     if row and row.get('sync_profile') is True:
                         sync_id = row.get('sync_id')
                         if isinstance(sync_id, str):
@@ -404,7 +442,7 @@ class RothcoldAgent(BasePlatformAdapter):
                     if row:
                         tasks.create_task(self.admit(row, self._connection))
                         continue
-                except (ClientError, TimeoutError):
+                except (ClientError, TimeoutError) as error:
                     self._cards.clear()
                     self._connection = None
                     for publisher in publishers:
@@ -412,7 +450,22 @@ class RothcoldAgent(BasePlatformAdapter):
                     publishers.clear()
                     if not new_connection:
                         log.warning('Lost platform connection; pending delivery will not be replayed')
+                    if (pairing is not None and isinstance(error, ClientResponseError) and error.status == 401
+                            and self._hosted is not None):
+                        rejected = paired_config or pairing.active_config()
+                        if rejected is not None:
+                            try:
+                                pairing.reject(rejected)
+                            except (OSError, ValueError):
+                                log.warning('Rejected Rothcold credentials could not be cleared')
+                        await self._hosted.client.close()
+                        self._hosted = self.client = paired_config = None
                     new_connection = True
+                except (OSError, ValueError):
+                    if pairing is None:
+                        raise
+                    log.warning('Rothcold pairing state is unavailable')
+                    await asyncio.sleep(4)
                 await asyncio.sleep(1)
 
     async def admit(self, row, connection=None):
