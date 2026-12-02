@@ -4,10 +4,23 @@ export type GitHubCallback =
 	| { scope: string; nonce: number[]; state: string; code: string }
 	| { cancelled: true };
 
+export function discardPendingGitHubIntent() {
+	try {
+		sessionStorage.removeItem(pendingKey);
+	} catch {
+		/* An unavailable intent cannot be completed. */
+	}
+}
+
 export function takeGitHubCallback(): GitHubCallback | undefined {
-	if (location.pathname !== "/" || !location.search) return;
 	const params = new URLSearchParams(location.search);
-	if (!["code", "state", "error"].some((key) => params.has(key))) return;
+	if (
+		location.pathname !== "/" ||
+		!["code", "state", "error"].some((key) => params.has(key))
+	) {
+		discardPendingGitHubIntent();
+		return;
+	}
 	// Do not leave a callback code in the address bar, on refresh or in history.
 	history.replaceState(null, "", "/");
 	try {

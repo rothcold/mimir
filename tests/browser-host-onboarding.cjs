@@ -135,20 +135,59 @@ async function main() {
 		await expect(emailSection(page).getByText(secondEmail, { exact: true })).toBeVisible();
 		await screens(page, "same-origin-second-account");
 
-		stage = "deny GitHub consent and cancel an uncompleted first-login username";
+		stage = "deny GitHub consent without restoring another tab's device";
 		await providerPage.goto(origin);
 		await github(providerPage).click();
+		await expect(providerPage.getByRole("heading", { name: "Synthetic GitHub consent" })).toBeVisible();
+		const storedDeviceTab = await providerContext.newPage();
+		await storedDeviceTab.goto(origin);
+		await submitPassword(storedDeviceTab, alpha, "Synthetic callback observer");
+		await settings(storedDeviceTab).waitFor();
 		await syntheticConsent(providerPage, "Deny");
 		await expect(login(providerPage)).toBeVisible();
 		await expect(providerPage.getByText("GitHub sign-in did not complete.", { exact: false })).toBeVisible();
 		await expect(settings(providerPage)).toHaveCount(0);
 		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), ["denied"]);
-		const consent = (active) => syntheticConsent(active, "Authorize");
-		await githubSignIn(providerPage, { consent, username: null });
-		await expect(settings(providerPage)).toHaveCount(0);
+		await storedDeviceTab.reload();
+		await settings(storedDeviceTab).waitFor();
 
-		stage = "enroll GitHub user only after a unique workspace username is chosen";
+		stage = "complete valid consent with a saved device present, then cancel before enrollment";
+		const consent = (active) => syntheticConsent(active, "Authorize");
+		await github(providerPage).click();
+		await consent(providerPage);
+		await expect(usernameScreen(providerPage)).toBeVisible();
+		await providerPage.getByRole("button", { name: "Cancel", exact: true }).click();
+		await expect(login(providerPage)).toBeVisible();
+		await expect(settings(providerPage)).toHaveCount(0);
+		await signOut(storedDeviceTab);
+		await storedDeviceTab.close();
+		await providerPage.reload();
+		await expect(login(providerPage)).toBeVisible();
+
+		stage = "allow username correction, but discard a first-login proof when the identity is already linked";
+		const parallelContext = await browser.newContext();
+		observeNetwork(parallelContext, traffic);
+		const parallel = await parallelContext.newPage();
+		await parallel.goto(origin);
+		await github(parallel).click();
+		await consent(parallel);
+		const parallelUsername = parallel.getByLabel("Workspace username", { exact: true });
+		await expect(parallelUsername).toBeFocused();
+		await parallelUsername.fill("é".repeat(65));
+		await parallelUsername.press("Enter");
+		await expect(parallel.locator("#notice")).toContainText("Choose a valid workspace username");
 		await githubSignIn(providerPage, { consent, occupied: alpha, username: githubUser });
+		await parallelUsername.fill("fixture-orbit-parallel");
+		await parallelUsername.press("Enter");
+		await expect(login(parallel)).toBeVisible();
+		await expect(parallel.locator("#notice")).toContainText("Start again with Continue with GitHub");
+		await expect(parallelUsername).toHaveCount(0);
+		await submitPassword(parallel, alpha, "Synthetic post-callback password");
+		await settings(parallel).click();
+		await expect(emailSection(parallel).getByText(newEmail, { exact: true })).toBeVisible();
+		await signOut(parallel);
+		await expect(parallelUsername).toHaveCount(0);
+		await parallelContext.close();
 		await expect(emailSection(providerPage).getByText("No verified email is bound to this account.")).toBeVisible();
 		await providerPage.evaluate(() => { location.hash = "channel/general"; });
 		await editor(providerPage).fill(githubMessage);
@@ -167,7 +206,7 @@ async function main() {
 		await checkAccountSettings(providerPage, { mode: "registration", hasPassword: false });
 		await screens(providerPage, "github-account-settings");
 		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"),
-			["denied", "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-renamed"]);
+			["denied", "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-before-rename", "token", "fixture-renamed"]);
 		console.log("Chromium passed SMTP enrollment/verification/binding, GitHub deny/cancel/rename, and same-origin account switch.");
 
 		stage = "restart without providers and resume both existing browser devices";
@@ -186,6 +225,14 @@ async function main() {
 		await expect(login(guest)).toBeVisible();
 		await expect(create(guest)).toHaveCount(0);
 		await expect(github(guest)).toHaveCount(0);
+		stage = "discard disabled-provider callback without implicitly restoring the saved device";
+		const disabledCallback = await observerContext.newPage();
+		await disabledCallback.goto(`${origin}/?code=synthetic-unmatched&state=synthetic-unmatched`);
+		await expect(disabledCallback).toHaveURL(`${origin}/`);
+		await expect(login(disabledCallback)).toBeVisible();
+		await expect(settings(disabledCallback)).toHaveCount(0);
+		await expect(disabledCallback.locator("#notice")).toContainText("GitHub sign-in is unavailable");
+		await checkAccountSettings(observer, { mode: "providers-disabled", hasPassword: true });
 		assert.deepEqual(traffic.unexpected, []);
 		assert.ok(traffic.noiseSockets > 0, "No same-origin Noise WebSocket was observed");
 		console.log("Chromium passed provider-disabled restart: the same pinned accounts restored with correct password UI and no guest onboarding.");

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { MeridianMark, OrbitalPlate } from "../components/orbital.tsx";
 import {
 	type GitHubCallback,
@@ -10,8 +10,6 @@ import { LoginPage } from "../pages/login-page.tsx";
 import { ReconnectPage } from "../pages/reconnect-page.tsx";
 import { WorkspacePage } from "../pages/workspace-page.tsx";
 export function App({ callback }: { callback?: GitHubCallback }) {
-	const [githubCallback, setGitHubCallback] = useState(callback);
-	const consumeCallback = useCallback(() => setGitHubCallback(undefined), []);
 	const {
 		gate,
 		backends,
@@ -36,8 +34,9 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 		choose,
 		openOfficial,
 		enterWorkspace,
+		consumeCallback,
 		report,
-	} = useWorkspaceSession(Boolean(callback));
+	} = useWorkspaceSession(callback);
 	const loginClient = gate.page === "login" ? gate.client : undefined;
 	const enrolled = useCallback(() => {
 		if (loginClient) enterWorkspace(loginClient, true);
@@ -104,7 +103,7 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 					(loginClient.supportsOnboarding ? (
 						<HostedSignIn
 							client={loginClient}
-							callback={githubCallback}
+							callback={gate.page === "login" ? gate.callback : undefined}
 							consumeCallback={consumeCallback}
 							onEnrolled={enrolled}
 							report={report}

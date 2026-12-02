@@ -88,6 +88,16 @@ test("GitHub pending state rejects wrong, ambiguous, expired and denied callback
 	assert.equal(history.replaceState.mock.callCount(), 5);
 });
 
+test("returning without a callback abandons the pending GitHub intent", (t) => {
+	const { location, history, data } = browser(t);
+	redirectToGitHub(scope, nonce, authorize, expires());
+	assert.equal(takeGitHubCallback(), undefined);
+	assert.equal(data.size, 0);
+	assert.equal(history.replaceState.mock.callCount(), 0);
+	location.search = `?code=${code}&state=${state}`;
+	assert.deepEqual(takeGitHubCallback(), { cancelled: true });
+});
+
 test("only GitHub's exact HTTPS authorization page and this site's exact root redirect", (t) => {
 	const { location, data } = browser(t);
 	for (const url of [
