@@ -135,6 +135,7 @@ impl Store {
         {
             return Err(Error::Conflict("Unsupported onboarding schema"));
         }
+        tx.query("SELECT account, email, email_key, github_id FROM rothcold_onboarding.account_identities LIMIT 0", &[])?;
         tx.commit()?;
         Ok(())
     }
@@ -599,7 +600,7 @@ fn table_owned(tx: &mut Transaction<'_>, schema: &str, table: &str) -> Result<bo
         AND has_table_privilege(c.oid,'UPDATE') AND has_table_privilege(c.oid,'DELETE') \
         AND has_table_privilege(c.oid,'REFERENCES') \
         AND NOT EXISTS (SELECT FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) \
-            WHERE grantee<>c.relowner AND privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE','TRIGGER','REFERENCES')))", &[&schema, &table])?.get(0))
+            WHERE grantee<>c.relowner AND ($1='rothcold_onboarding' OR privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE','TRIGGER','REFERENCES'))))", &[&schema, &table])?.get(0))
 }
 
 fn versions(tx: &mut Transaction<'_>, query: &str) -> Result<Vec<i32>> {
