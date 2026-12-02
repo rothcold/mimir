@@ -33,7 +33,11 @@ struct SettingsView<ChangeServer: View>: View {
         }
         appearanceMenu
         if workspace.isOfficialSession && workspace.supports(.hermesIntegrationV1) { integrationSection }
-        if workspace.isOfficialSession && workspace.supports(.changePasswordV1) { passwordSection }
+        if workspace.isOfficialSession && (workspace.supports(.hostedAccountMetadataV1) || workspace.supports(.hostedRegistrationV1)) {
+            AccountEmailForm(workspace: workspace, palette: palette)
+        }
+        if workspace.isOfficialSession && workspace.supports(.changePasswordV1) &&
+            (!workspace.supports(.hostedAccountMetadataV1) || workspace.onboarding.accountEmail?.hasPassword == true) { passwordSection }
         accountSection
         deviceSection
         changeServer

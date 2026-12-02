@@ -60,6 +60,21 @@ actor NativeAPI {
                                 keepVerifiedOnDenial: true)
     }
 
+    func registration<T: Decodable & Sendable>(_ request: NativeRequest, _ kind: OutcomeKind, signedIn: Bool = false) async throws -> T {
+        guard selection.official, supports(.hostedRegistrationV1), authenticated == signedIn else { throw APIError.unsupportedCapability }
+        return try await transaction(keepVerifiedOnDenial: !signedIn) { try await $0.call(request, kind) }
+    }
+
+    func accountEmail() async throws -> AccountEmail {
+        guard selection.official, supports(.hostedAccountMetadataV1), authenticated else { throw APIError.unsupportedCapability }
+        return try await call(.accountEmail, .accountEmail)
+    }
+
+    func enrollGitHub(_ request: NativeRequest) async throws -> LoginReceipt {
+        guard selection.official, supports(.hostedRegistrationV1), !authenticated else { throw APIError.unsupportedCapability }
+        return try await enroll(request, keepVerifiedOnDenial: true)
+    }
+
     private func enroll(_ request: NativeRequest, keepVerifiedOnDenial: Bool) async throws -> LoginReceipt {
         try await transaction(keepVerifiedOnDenial: keepVerifiedOnDenial) { link in
             let receipt: LoginReceipt = try await link.call(request, .nativeLogin)

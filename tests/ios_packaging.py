@@ -32,7 +32,7 @@ def check_rejected(scratch, build_env):
         ("empty", "", None, CONFIG_ENV),
         ("unreadable", str(scratch / "absent.json"), None, "readable UTF-8 JSON"),
         ("malformed JSON", str(invalid), '{"endpoint": "do-not-echo"', "readable UTF-8 JSON"),
-        ("partial pair", str(invalid), '{"endpoint": "host.example:8768"}', "exactly endpoint and pin"),
+        ("partial pair", str(invalid), '{"endpoint": "host.example:8768"}', "requires endpoint and pin"),
         ("duplicate key", str(invalid), '{"endpoint": "a", "endpoint": "b", "pin": "c"}', "readable UTF-8 JSON"),
     ]
     for endpoint in ("$(UNRESOLVED)", "https://host.example:8768", "host.example:0", "host.example:65536",
@@ -44,6 +44,9 @@ def check_rejected(scratch, build_env):
     for endpoint in ("Host.example", "Host.example:8768", "127.0.0.1:1", "[::1]", "[::1]:8768", "2001:db8::1"):
         cases.append((f"endpoint form {endpoint}; bogus pin rejected", str(invalid),
                       json.dumps({"endpoint": endpoint, "pin": zero_pin}), "Invalid official iOS pin"))
+    for host in (None, "", "https://site.example/", "site.example:443", "site.example/path", "a.*.example"):
+        cases.append(("invalid callback host", str(invalid), json.dumps({"endpoint": "host.example", "pin": zero_pin,
+                      "github_callback_host": host}), "Invalid GitHub HTTPS callback host"))
     for pin in ("$(UNRESOLVED)", "not-a-public-pin", "g" * 64, "f" * 64):
         cases.append(("invalid pin", str(invalid), json.dumps({"endpoint": "host.example", "pin": pin}),
                       "Invalid official iOS pin"))
@@ -92,6 +95,7 @@ def build_app(config, variant, values, env, evidence):
         data = (app / "Info.plist").read_bytes()
         info = plistlib.loads(data)
         assert (info.get("RothcoldOfficialEndpoint"), info.get("RothcoldOfficialPin")) == values
+        assert info.get("RothcoldGitHubCallbackHost") == ("site.example.test" if variant == "official" else "")
         print(f"PASS: {variant} {sdk} plist values {'matched source exactly' if values[0] else 'were both blank'}")
         print(f"  app: {app}")
         print(f"  Info.plist sha256: {hashlib.sha256(data).hexdigest()}")
@@ -138,7 +142,7 @@ def main():
                 endpoint, pin = startup["address"], startup["pin"].upper()
                 assert endpoint.startswith("127.0.0.1:"), "fixture must be loopback only"
                 config = scratch / "official.json"
-                config.write_text(json.dumps({"endpoint": endpoint, "pin": pin}), encoding="utf-8")
+                config.write_text(json.dumps({"endpoint": endpoint, "pin": pin, "github_callback_host": "site.example.test"}), encoding="utf-8")
                 official = build_app(config, "official", (endpoint, pin), build_env, evidence)
                 self_hosted = build_app(config, "self-hosted", ("", ""), build_env, evidence)
                 simulator = simctl("create", "Rothcold Packaging Disposable", "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",

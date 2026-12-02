@@ -76,14 +76,18 @@ def official_settings():
         config = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
     except (OSError, ValueError, RecursionError):
         raise ValueError(f"{CONFIG_ENV} must point to a readable UTF-8 JSON file (at most 4 KiB).") from None
-    if not isinstance(config, dict) or config.keys() != {"endpoint", "pin"}:
-        raise ValueError("The official iOS config must contain exactly endpoint and pin.")
+    if not isinstance(config, dict) or config.keys() not in ({"endpoint", "pin"}, {"endpoint", "pin", "github_callback_host"}):
+        raise ValueError("The official iOS config requires endpoint and pin, with optional github_callback_host.")
+    callback = config.get("github_callback_host", "")
+    if "github_callback_host" in config and not (isinstance(callback, str) and len(callback) <= 253 and
+            re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", callback)):
+        raise ValueError("Invalid GitHub HTTPS callback host: use a lowercase DNS name, without a scheme, port or path.")
     endpoint, pin = config["endpoint"], config["pin"]
     if not isinstance(endpoint, str) or not valid_endpoint(endpoint):
         raise ValueError("Invalid official iOS endpoint: use a hostname or IP with an optional port (bracket IPv6 with a port).")
     if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", pin) or pin.lower() in {"0" * 64, "f" * 64}:
         raise ValueError("Invalid official iOS pin: use the trusted 64-hex Noise responder public pin.")
-    return endpoint, pin
+    return endpoint, pin, callback
 
 
 def main():
@@ -91,7 +95,7 @@ def main():
     parser.add_argument("--self-hosted", action="store_true", help="build with both official settings explicitly blank")
     args = parser.parse_args()
     try:
-        endpoint, pin = ("", "") if args.self_hosted else official_settings()
+        endpoint, pin, callback = ("", "", "") if args.self_hosted else official_settings()
     except ValueError as error:
         parser.exit(2, f"ios-build: {error} {CONFIG_HELP}\n")
 
@@ -116,13 +120,15 @@ def main():
                 "xcodebuild", "-quiet", "-project", "mobile/ios/Rothcold.xcodeproj", "-scheme", "Rothcold",
                 "-configuration", "Release", "-destination", f"generic/platform={platform}",
                 "-derivedDataPath", str(staging), *signing,
-                f"ROTHCOLD_OFFICIAL_ENDPOINT={endpoint}", f"ROTHCOLD_OFFICIAL_PIN={pin}", "build",
+                f"ROTHCOLD_OFFICIAL_ENDPOINT={endpoint}", f"ROTHCOLD_OFFICIAL_PIN={pin}",
+                f"ROTHCOLD_GITHUB_CALLBACK_HOST={callback}", f"CODE_SIGN_ENTITLEMENTS={'GitHub.entitlements' if callback else ''}", "build",
             ], cwd=ROOT, env=xcode_env, check=True)
             app = Path(f"Build/Products/Release-{sdk}/Rothcold.app")
             try:
                 with (staging / app / "Info.plist").open("rb") as plist:
                     info = plistlib.load(plist)
-                if (info.get("RothcoldOfficialEndpoint"), info.get("RothcoldOfficialPin")) != (endpoint, pin):
+                if (info.get("RothcoldOfficialEndpoint"), info.get("RothcoldOfficialPin"),
+                        info.get("RothcoldGitHubCallbackHost")) != (endpoint, pin, callback):
                     raise ValueError("unexpected settings")
             except (OSError, ValueError, plistlib.InvalidFileException):
                 parser.exit(1, f"ios-build: {sdk} Info.plist did not contain the intended {variant} settings.\n")

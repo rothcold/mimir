@@ -72,6 +72,10 @@ struct NativeRequest: Encodable, Sendable {
         case status
         case login = "login_native"
         case loginPassword = "login_native_password"
+        case signupBegin = "signup_begin", signupVerify = "signup_verify", signupResend = "signup_resend"
+        case accountEmail = "account_email", emailBindBegin = "email_bind_begin"
+        case emailBindVerify = "email_bind_verify", emailBindResend = "email_bind_resend"
+        case githubBegin = "github_begin", githubExchange = "github_exchange", githubEnroll = "github_enroll"
         case resume = "resume_native"
         case changePassword = "change_password"
         case integrationStatus = "integration_status"
@@ -115,8 +119,17 @@ struct NativeRequest: Encodable, Sendable {
     private var ownerToken: String?
     private var name: String?
     private var pin: [UInt8]?
-    private var username: String?
+    // Enrollment distinguishes an explicit null (returning GitHub identity) from an absent field.
+    private var username: String??
     private var password: String?
+    private var email: String?
+    private var challenge: String?
+    private var code: String?
+    private var clientNonce: [UInt8]?
+    private var state: String?
+    private var proof: String?
+    private struct NativeDevice: Encodable, Sendable { let type = "native"; let name: String }
+    private var device: NativeDevice?
     private var currentPassword: String?
     private var newPassword: String?
     private var credential: [UInt8]?
@@ -144,6 +157,30 @@ struct NativeRequest: Encodable, Sendable {
     static func login(owner: String, name: String) -> Self { Self(type: .login, ownerToken: owner, name: name) }
     static func loginPassword(pin: Data, username: String, password: String, name: String) -> Self {
         Self(type: .loginPassword, name: name, pin: Array(pin), username: username, password: password)
+    }
+    static func signup(pin: Data, username: String, password: String, email: String) -> Self {
+        Self(type: .signupBegin, pin: Array(pin), username: username, password: password, email: email)
+    }
+    static func verifyBinding(_ challenge: String, code: String) -> Self {
+        Self(type: .emailBindVerify, challenge: challenge, code: code)
+    }
+    static func verifySignup(pin: Data, challenge: String, code: String) -> Self {
+        Self(type: .signupVerify, pin: Array(pin), challenge: challenge, code: code)
+    }
+    static func resend(pin: Data?, challenge: String) -> Self {
+        Self(type: pin == nil ? .emailBindResend : .signupResend, pin: pin.map(Array.init), challenge: challenge)
+    }
+    static var accountEmail: Self { Self(type: .accountEmail) }
+    static func bindEmail(_ email: String) -> Self { Self(type: .emailBindBegin, email: email) }
+    static func githubBegin(pin: Data, nonce: [UInt8]) -> Self {
+        Self(type: .githubBegin, pin: Array(pin), clientNonce: nonce)
+    }
+    static func githubExchange(pin: Data, nonce: [UInt8], state: String, code: String) -> Self {
+        Self(type: .githubExchange, pin: Array(pin), code: code, clientNonce: nonce, state: state)
+    }
+    static func githubEnroll(pin: Data, nonce: [UInt8], proof: String, username: String?, name: String) -> Self {
+        Self(type: .githubEnroll, pin: Array(pin), username: .some(username), clientNonce: nonce,
+             proof: proof, device: NativeDevice(name: name))
     }
     static func changePassword(currentPassword: String, newPassword: String) -> Self {
         Self(type: .changePassword, currentPassword: currentPassword, newPassword: newPassword)
@@ -210,6 +247,8 @@ enum OutcomeKind: String, Decodable, Sendable {
     case categoryCreated = "category_created", categoryRenamed = "category_renamed", archived
     case threadStarted = "thread_started", threadRenamed = "thread_renamed", threadMoved = "thread_moved"
     case history, turnUpdates = "turn_updates", turnSent = "turn_sent", inbox, ok
+    case signupChallenge = "signup_challenge", signupVerified = "signup_verified", emailBindChallenge = "email_bind_challenge"
+    case accountEmail = "account_email", githubAuthorize = "github_authorize", githubVerified = "github_verified"
     case passwordChanged = "password_changed", integrationStatus = "integration_status", integrationIssued = "integration_issued"
     case latestHistory = "latest_history", historyChanges = "history_changes", historyReset = "history_reset"
 }
@@ -233,6 +272,7 @@ struct Page<T: Decodable & Sendable>: Decodable, Sendable {
 struct Paged<T: Decodable & Sendable>: Decodable, Sendable { let page: Page<T> }
 enum Capability: String, Codable, Sendable, Hashable {
     case hostedAccountV1 = "hosted_account_v1"
+    case hostedRegistrationV1 = "hosted_registration_v1", hostedAccountMetadataV1 = "hosted_account_metadata_v1"
     case hermesIntegrationV1 = "hermes_integration_v1"
     case historyWindowV1 = "history_window_v1"
     case changePasswordV1 = "change_password_v1"
