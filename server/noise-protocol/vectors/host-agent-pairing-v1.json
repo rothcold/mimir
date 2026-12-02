@@ -1,0 +1,41 @@
+{
+  "requests": [
+    {"type":"agent_pair_preview","user_code":"ABCD-WXYZ"},
+    {"type":"agent_pair_decide","user_code":"ABCD-WXYZ","generation":"00000000-0000-4000-8000-000000000001","decision":"allow"},
+    {"type":"agent_pair_decide","user_code":"ABCD-WXYZ","generation":"00000000-0000-4000-8000-000000000001","decision":"deny"},
+    {"type":"agent_pair_progress","user_code":"ABCD-WXYZ"},
+    {"type":"agent_pair_cancel","user_code":"ABCD-WXYZ"},
+    {"type":"agent_connection"},
+    {"type":"agent_disconnect","generation":"synthetic-management-generation"}
+  ],
+  "outcomes": [
+    {"type":"status","service":"rothcold-agent","version":1,"capabilities":["agent_pairing_v1"]},
+    {"type":"agent_pair_preview","instance_name":"Fixture Gateway","platform":"hermes","user_code":"ABCD-WXYZ","expires_at":1800000600,"workspace":"fixture-owner","replacing":true,"generation":"00000000-0000-4000-8000-000000000001"},
+    {"type":"agent_pair_progress","status":"waiting"},
+    {"type":"agent_pair_progress","status":"connected"},
+    {"type":"agent_pair_progress","status":"denied"},
+    {"type":"agent_pair_progress","status":"expired"},
+    {"type":"agent_pair_progress","status":"superseded"},
+    {"type":"agent_connection","generation":"synthetic-management-generation","bound":false,"instance_name":null,"last_seen":null},
+    {"type":"agent_connection","generation":"synthetic-management-generation","bound":true,"instance_name":"Fixture Gateway","last_seen":1800000100},
+    {"type":"ok"}
+  ],
+  "rejected_requests": [
+    {"type":"agent_pair_preview","user_code":"ABCD-WXYZ","workspace":"untrusted"},
+    {"type":"agent_pair_decide","user_code":"ABCD-WXYZ","generation":"synthetic-preview-generation","decision":"replace"},
+    {"type":"agent_pair_decide","user_code":"ABCD-WXYZ","generation":"synthetic-preview-generation","decision":"allow","integration_token":"not-permitted"},
+    {"type":"agent_connection","account":"untrusted"}
+  ],
+  "connector": {
+    "start_request":{"platform":"hermes","instance_name":"Fixture Gateway"},
+    "start_response":{"device_code":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","user_code":"ABCD-WXYZ","verification_uri_complete":"https://browser.example.test/connect#pair=ABCD-WXYZ","expires_in":600,"interval":5},
+    "poll_request":{},
+    "poll_responses":[
+      {"status":"pending"},
+      {"status":"denied"},
+      {"status":"expired"},
+      {"status":"consumed"},
+      {"status":"approved","integration_token":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"}
+    ]
+  }
+}

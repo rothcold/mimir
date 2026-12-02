@@ -310,3 +310,21 @@ fn hosted_onboarding_vectors_round_trip_and_prevent_pin_drift() -> TestResult {
     assert!(serde_json::from_value::<Request>(invalid).is_err());
     Ok(())
 }
+
+#[test]
+fn host_agent_pairing_v1_vectors_round_trip_without_ambient_authority() -> TestResult {
+    let vectors: Value =
+        serde_json::from_str(include_str!("../vectors/host-agent-pairing-v1.json"))?;
+    for sample in array(&vectors["requests"])? {
+        let decoded: Request = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(decoded)?, *sample);
+    }
+    for sample in array(&vectors["outcomes"])? {
+        let decoded: Outcome = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(decoded)?, *sample);
+    }
+    for sample in array(&vectors["rejected_requests"])? {
+        assert!(serde_json::from_value::<Request>(sample.clone()).is_err());
+    }
+    Ok(())
+}

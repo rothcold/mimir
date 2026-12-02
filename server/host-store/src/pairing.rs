@@ -261,19 +261,30 @@ impl Store {
         self.with_device(scope, |tx| {
             let (generation, bound, last_seen) = grant_state(tx)?;
             let instance_name = tx.query_opt("SELECT instance_name FROM rothcold_host.agent_pair_connections WHERE account=$1 AND generation=$2", &[&scope.account().as_uuid(), &generation])?.map(|r| r.get(0));
-            Ok(AgentConnection { generation: generation.to_string(), bound, instance_name, last_seen })
+            Ok(AgentConnection { generation: management_generation(scope, generation), bound, instance_name, last_seen })
         })
     }
 
     pub fn agent_disconnect(&mut self, scope: &DeviceScope, generation: &str) -> Result<()> {
         self.pairing_enabled()?;
         self.with_device(scope, |tx| {
-            if generation != grant_state(tx)?.0.to_string() {
+            if generation != management_generation(scope, grant_state(tx)?.0) {
                 return Err(CHANGED);
             }
             change_grant(tx, scope.account(), None)
         })
     }
+}
+
+fn management_generation(scope: &DeviceScope, generation: i64) -> String {
+    URL_SAFE_NO_PAD.encode(hash(
+        b"agent-management-generation",
+        &[
+            scope.account().as_uuid().as_bytes(),
+            scope.id.as_bytes(),
+            &generation.to_be_bytes(),
+        ],
+    ))
 }
 
 fn charge(tx: &mut Transaction<'_>, bucket: &str, time: i64, capacity: i32) -> Result<bool> {

@@ -150,3 +150,42 @@ async fn poll_request(state: Bridge, req: Request) -> Result<Json<Polled>, Failu
         PairPoll::Approved(integration_token) => Polled::Approved { integration_token },
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, from_str, from_value, to_value};
+
+    #[test]
+    fn connector_pairing_wire_matches_shared_vectors() -> Result<(), serde_json::Error> {
+        let vectors: Value = from_str(include_str!(
+            "../../noise-protocol/vectors/host-agent-pairing-v1.json"
+        ))?;
+        let vectors = &vectors["connector"];
+        let Start {
+            platform: AgentPairPlatform::Hermes,
+            instance_name,
+        } = from_value(vectors["start_request"].clone())?;
+        assert_eq!(instance_name, "Fixture Gateway");
+        let Poll {} = from_value(vectors["poll_request"].clone())?;
+        let started = Started {
+            device_code: "A".repeat(43),
+            user_code: "ABCD-WXYZ".into(),
+            verification_uri_complete: "https://browser.example.test/connect#pair=ABCD-WXYZ".into(),
+            expires_in: TTL,
+            interval: INTERVAL,
+        };
+        assert_eq!(to_value(started)?, vectors["start_response"]);
+        let responses = [
+            Polled::Pending,
+            Polled::Denied,
+            Polled::Expired,
+            Polled::Consumed,
+            Polled::Approved {
+                integration_token: format!("{}A", "B".repeat(42)),
+            },
+        ];
+        assert_eq!(to_value(responses)?, vectors["poll_responses"]);
+        Ok(())
+    }
+}
