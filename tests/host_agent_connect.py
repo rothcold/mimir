@@ -4,11 +4,9 @@ import json
 import re
 import secrets
 import shlex
+import stat
 import sys
-import sysconfig
 from contextlib import closing
-from pathlib import Path
-from subprocess import PIPE
 
 from host_e2e import (
     CORE,
@@ -42,18 +40,7 @@ class PairingSuite(Suite):
         self.hermes = str(CORE / 'venv' / 'bin' / 'hermes')
         self.gateway = [self.hermes, 'gateway', 'run', '--no-supervise']
         self.candidate = SCRATCH / 'trusted-release'
-        self.setup_python = SCRATCH / 'setup-python'
         self.browser_dir = SCRATCH / 'browser'
-
-    def isolated_installer_python(self):
-        # The supplied tar-based fixture uses PYTHONPATH for Hermes; preserve -I without changing its venv.
-        run(sys.executable, '-B', '-m', 'venv', '--without-pip', '--symlinks', self.setup_python)
-        python = self.setup_python / 'bin' / 'python'
-        purelib = Path(run(python, '-I', '-B', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))',
-                          text=True, stdout=PIPE).stdout.strip())
-        dependencies = sysconfig.get_path('purelib')
-        (purelib / 'pinned-fixture.pth').write_text(f'{CORE}\nimport site; site.addsitedir({dependencies!r})\n')
-        return python
 
     def build_release(self):
         wheels = list(SCRATCH.glob('hermes_rothcold_agent-*.whl'))
@@ -70,9 +57,8 @@ class PairingSuite(Suite):
         for path in (archive, staged_wheel, manifest):
             path.chmod(0o400)
         checks = '\\n'.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p}' for p in (archive, staged_wheel))
-        python = self.isolated_installer_python()
         self.begin = (f'printf \'%b\\n\' {shlex.quote(checks)} | sha256sum -c --status && '
-                      f'{shlex.join([str(python), "-I", "-B", str(archive), str(staged_wheel)])}')
+                      f'{shlex.join([sys.executable, "-I", "-B", str(archive), str(staged_wheel)])}')
         guide = (ROOT / 'hermes-adapter' / 'connect.md').read_text()
         (SCRATCH / 'web' / 'connect.md').write_text(guide)
         return guide
@@ -126,19 +112,23 @@ class PairingSuite(Suite):
 
     def setup_conversation(self, sentence):
         fail_unless('rothcold' not in (PROFILE / 'config.yaml').read_text().lower()
-                    and not (PROFILE / 'plugins' / 'rothcold_agent').exists() and not (PROFILE / '.env').exists(),
+                    and not (PROFILE / 'plugins' / 'rothcold_agent').exists()
+                    and not (PROFILE / 'rothcold-connect').exists() and not (PROFILE / '.env').exists(),
                     'The clean profile already contained Rothcold configuration')
         command = [self.hermes, 'chat', '-t', 'terminal', '-q', sentence]
         with self.gateway_process(command, 'hermes-setup-dialogue', extra_env=self.model_credentials(),
-                                  read_only=(self.candidate, self.setup_python)) as chat:
-            fail_unless(chat.wait(90) == 0, 'Fresh Hermes setup conversation exited unsuccessfully')
+                                  read_only=(self.candidate,)) as chat:
+            result = chat.wait(90)
+        model_log = (SCRATCH / 'model.log').read_text()
+        if result != 0:
+            safe = next((line for line in model_log.splitlines() if line.startswith('Agent Connect setup model: ')), None)
+            raise AssertionError(safe or 'Fresh Hermes setup conversation exited unsuccessfully')
         log = (SCRATCH / 'hermes-setup-dialogue.log').read_text()
         links = set(re.findall(re.escape(self.web_origin) + r'/connect#pair=([A-Z0-9]{4}-[A-Z0-9]{4})', log))
         fail_unless(len(links) == 1, 'Fresh Hermes conversation did not return exactly one public pair link')
         code = links.pop()
         fail_unless(f'Your pairing code is {code}.' in log,
                     'The Hermes assistant did not return the pairing code in its final reply')
-        model_log = (SCRATCH / 'model.log').read_text()
         for marker in ('one setup prompt reached the model fixture', 'trusted first-party guide reached the model fixture',
                        'public link reached the model fixture after trusted install'):
             fail_unless(model_log.count(marker) == 1, marker + ': missing or repeated')
@@ -156,6 +146,8 @@ class PairingSuite(Suite):
         sentence = self.receive(browser, 'prompt.json', 'exact Settings sentence')
         pair = self.setup_conversation(sentence)
         self.publish('pair.json', pair)
+        print('Agent Connect fresh Hermes: one natural-language prompt, trusted HTTPS guide, verified local installer and public link.',
+              flush=True)
         self.receive(browser, 'preview.json', 'browser previews the intended profile, code and workspace')
         fail_unless(device.call('agent_connection') == before, 'Opening the link authorized an agent')
         self.release.touch()
@@ -170,6 +162,10 @@ class PairingSuite(Suite):
             active = device.call('agent_connection')
             fail_unless(active.get('bound') and active.get('instance_name') == pair['instance'] and active.get('last_seen'),
                         'First-party approval did not result in the expected real Gateway connection')
+            state = (PROFILE / 'rothcold-connect' / 'state.json').stat()
+            fail_unless(stat.S_IMODE(state.st_mode) == 0o600, 'Gateway pairing state is not profile-private')
+            print('Agent Connect opt-in: one Web approval and the same unique first final and Inbox entry over browser and native Noise.',
+                  flush=True)
             # A second, untrusted applicant uses the REAL connector route; never approve its preview.
             status, attempt = self.start_request('hermes', 'Unapproved replacement fixture')
             if status != 200 or attempt is None:

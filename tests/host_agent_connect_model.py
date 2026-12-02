@@ -24,7 +24,7 @@ class Handler(fixture_model.Handler):
         stream = request.get('stream', False)
         tools = {item['function']['name'] for item in request.get('tools', [])}
         if 'terminal' not in tools:
-            return self.send_error(400, 'Expected the Hermes terminal tool')
+            return self.refuse('Expected the Hermes terminal tool')
         results = [item['content'] for item in messages[most_recent + 1:] if item['role'] == 'tool']
         if not results:
             print('one setup prompt reached the model fixture', flush=True)
@@ -33,17 +33,21 @@ class Handler(fixture_model.Handler):
         for result in results:
             terminal = json.loads(result)
             if terminal.get('exit_code') != 0 or not isinstance(terminal.get('output'), str):
-                return self.send_error(400, 'Hermes terminal operation failed')
+                return self.refuse('Hermes terminal operation failed')
             outputs.append(terminal['output'])
         if len(outputs) == 1:
             if not all(marker in outputs[0] for marker in ('Hermes', 'OpenClaw', 'rothcold_agent')):
-                return self.send_error(400, 'Trusted guide did not reach Hermes')
+                return self.refuse('Trusted guide did not reach Hermes')
             print('trusted first-party guide reached the model fixture', flush=True)
             return self.terminal(os.environ['HOST_PAIR_FIXTURE_BEGIN_COMMAND'], 2, stream)
         if len(outputs) != 2 or not (link := LINK.search(outputs[1])) or SECRET.search(outputs[1]):
-            return self.send_error(400, 'The installer tool must return only a public pairing link/code')
+            return self.refuse('The installer tool must return only a public pairing link/code')
         print('public link reached the model fixture after trusted install', flush=True)
         return self.completion(f'Authorize Rothcold at {link[0]} . Your pairing code is {link[1]}.', stream=stream)
+
+    def refuse(self, stage):
+        print(f'Agent Connect setup model: {stage}', flush=True)
+        return self.send_error(400, stage)
 
     def terminal(self, command, step, stream):
         return self.completion(None, stream=stream, tool_name='terminal',
