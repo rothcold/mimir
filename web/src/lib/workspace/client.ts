@@ -13,6 +13,11 @@ import {
 	NoiseLink,
 	SessionExpired,
 } from "../noise/noise-link.ts";
+import {
+	type AgentPairingCommands,
+	agentPairingCapability,
+	agentPairingOutcomes,
+} from "./agent-pairing.ts";
 import { approvalChoice, type Choice, isApprovalDraft } from "./approval.ts";
 import { type Selection, selectionKey } from "./backend.ts";
 import {
@@ -42,7 +47,6 @@ import {
 	onboardingOutcomes,
 } from "./onboarding.ts";
 
-export type IntegrationStatus = { bound: boolean; last_seen: number | null };
 export type Device = {
 	id: string;
 	name: string;
@@ -66,7 +70,7 @@ export type IdentityPatch = {
 type Archived<T extends { archived: 0 | 1 }> = Omit<T, "archived"> & {
 	archived: boolean;
 };
-type Commands = AccountEmailCommands & {
+type WorkspaceCommands = AccountEmailCommands & {
 	categories: [
 		{ include_archived: boolean; after?: string | null },
 		"categories",
@@ -155,13 +159,12 @@ type Commands = AccountEmailCommands & {
 	read_thread: [{ chat: string }, "ok", object];
 	read_reply: [{ chat: string; id: string }, "ok", object];
 	revoke_device: [{ id: string }, "revoked", { current: boolean }];
-	integration_status: [object, "integration_status", IntegrationStatus];
-	issue_integration: [object, "integration_issued", { token: string }];
-	revoke_integration: [object, "ok", object];
 	logout: [object, "ok", object];
 };
+type Commands = WorkspaceCommands & AgentPairingCommands;
 const outcomes: { [K in keyof Commands]: Commands[K][1] } = {
 	...accountEmailOutcomes,
+	...agentPairingOutcomes,
 	categories: "categories",
 	threads: "threads",
 	history: "history",
@@ -186,9 +189,6 @@ const outcomes: { [K in keyof Commands]: Commands[K][1] } = {
 	read_thread: "ok",
 	read_reply: "ok",
 	revoke_device: "revoked",
-	integration_status: "integration_status",
-	issue_integration: "integration_issued",
-	revoke_integration: "ok",
 	logout: "ok",
 };
 const reads = new Set<keyof Commands>([
@@ -201,7 +201,9 @@ const reads = new Set<keyof Commands>([
 	"profile_backends",
 	"slash_catalog",
 	"devices",
-	"integration_status",
+	"agent_pair_preview",
+	"agent_pair_progress",
+	"agent_connection",
 	"account_email",
 ]);
 export type ConnectionLoss = { uncertain: boolean };
@@ -429,6 +431,17 @@ export class WorkspaceClient {
 		};
 		if (result.device.id !== device.id)
 			throw new Error("Invalid restored device receipt.");
+	}
+	get pairingOrigin() {
+		const { official, pairing } = this.selection;
+		if (
+			official &&
+			pairing?.version === 1 &&
+			pairing.origin === location.origin &&
+			this.supports(agentPairingCapability)
+		)
+			return pairing.origin;
+		return undefined;
 	}
 	get supportsOnboarding() {
 		return Boolean(
@@ -726,6 +739,10 @@ export class WorkspaceClient {
 		fields: Commands[K][0],
 		signal?: AbortSignal,
 	) {
+		if (Object.hasOwn(agentPairingOutcomes, type) && !this.pairingOrigin)
+			return Promise.reject(
+				new Error("Agent pairing is not available on this workspace."),
+			);
 		return this.#run(
 			async (link) =>
 				(await link.outcome(

@@ -1,10 +1,21 @@
+import {
+	type AgentPairingRoute,
+	callbackPairingRoute,
+} from "../../../lib/workspace/agent-pairing-route.ts";
+
 const pendingKey = "rothcold.github-onboarding";
 const githubIssuer = "https://github.com/login/oauth";
 const githubCallbackPath = "/auth/callback";
 
 export type GitHubCallback =
-	| { scope: string; nonce: number[]; state: string; code: string }
-	| { cancelled: true };
+	| {
+			scope: string;
+			nonce: number[];
+			state: string;
+			code: string;
+			pairing?: AgentPairingRoute;
+	  }
+	| { cancelled: true; scope?: string; pairing?: AgentPairingRoute };
 
 export function discardPendingGitHubIntent() {
 	try {
@@ -53,13 +64,25 @@ export function takeGitHubCallback(): GitHubCallback | undefined {
 			pending.expires > Date.now() / 1000 &&
 			state &&
 			state === pending.state &&
-			extraState === undefined &&
-			extraCode === undefined &&
-			code &&
-			code.length <= 512 &&
-			!params.has("error")
-		)
-			return { scope: pending.scope, nonce: pending.nonce, state, code };
+			extraState === undefined
+		) {
+			const pairing = callbackPairingRoute(pending.pairing);
+			if (
+				extraCode === undefined &&
+				code &&
+				code.length <= 512 &&
+				!params.has("error")
+			)
+				return {
+					scope: pending.scope,
+					nonce: pending.nonce,
+					state,
+					code,
+					...(pairing && { pairing }),
+				};
+			if (pairing && params.has("error") && code === undefined)
+				return { cancelled: true, scope: pending.scope, pairing };
+		}
 	} catch {
 		/* A missing or unavailable login attempt cannot be completed. */
 	}
@@ -75,6 +98,7 @@ export function redirectToGitHub(
 	nonce: number[],
 	url: string,
 	expires: number,
+	pairing?: AgentPairingRoute,
 ) {
 	const target = URL.parse(url);
 	const state = target?.searchParams.get("state");
@@ -101,7 +125,7 @@ export function redirectToGitHub(
 	// Only a short-lived correlation record crosses the provider navigation, not a code or proof.
 	sessionStorage.setItem(
 		pendingKey,
-		JSON.stringify({ scope, nonce, state, expires, path }),
+		JSON.stringify({ scope, nonce, state, expires, path, pairing }),
 	);
 	location.assign(target.href);
 }

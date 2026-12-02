@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSubmit } from "../../../hooks/use-submit.ts";
+import {
+	type AgentPairingRoute,
+	agentPairingPath,
+	takeAgentPairingRoute,
+} from "../../../lib/workspace/agent-pairing-route.ts";
 import { isApprovalDraft } from "../../../lib/workspace/approval.ts";
 import {
 	type Backend,
@@ -26,7 +31,23 @@ type Gate =
 	| { page: "loading" | "connect" }
 	| { page: "login"; client: WorkspaceClient; callback?: GitHubCallback }
 	| { page: "workspace" | "reconnect"; client: WorkspaceClient };
-export function useWorkspaceSession(callback?: GitHubCallback) {
+export function useWorkspaceSession(
+	callback?: GitHubCallback,
+	initialPairing?: AgentPairingRoute,
+) {
+	const [pairing, setPairing] = useState(initialPairing);
+	const pairingEntry = useRef(initialPairing);
+	useEffect(() => {
+		function readRoute() {
+			setPairing(takeAgentPairingRoute());
+		}
+		window.addEventListener("hashchange", readRoute);
+		window.addEventListener("popstate", readRoute);
+		return () => {
+			window.removeEventListener("hashchange", readRoute);
+			window.removeEventListener("popstate", readRoute);
+		};
+	}, []);
 	const [gate, setGate] = useState<Gate>({ page: "loading" });
 	const initialCallback = useRef(callback);
 	// A callback visit must sign in explicitly, even if it reconnects or selects a server.
@@ -221,7 +242,16 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 						backend,
 						pin: configuredOfficial.pin,
 						official: true,
+						pairing: configuredOfficial.pairing,
 					};
+					if (
+						incoming?.pairing &&
+						incoming.scope === selectionKey(officialSelection) &&
+						officialSelection.pairing?.origin === location.origin
+					) {
+						setPairing(incoming.pairing);
+						history.replaceState(null, "", agentPairingPath);
+					}
 					setOfficial(officialSelection);
 				}
 				setBackends(manual);
@@ -242,6 +272,8 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 							"GitHub sign-in requires a verified official server.",
 						);
 					await openSelection(officialSelection, undefined, incoming);
+				} else if (pairingEntry.current && officialSelection) {
+					await openSelection(officialSelection);
 				} else if (backend && remembered) {
 					setPin(remembered.pin);
 					await openSelection({ backend, pin: remembered.pin });
@@ -383,6 +415,12 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 		});
 	return {
 		gate,
+		pairing,
+		managePairing: () => setPairing({ kind: "management" }),
+		returnToWorkspace: (firstTask: boolean) => {
+			history.pushState(null, "", firstTask ? "/#channel/general" : "/");
+			setPairing(undefined);
+		},
 		backends,
 		serverId,
 		pin,
