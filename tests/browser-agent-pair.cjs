@@ -88,6 +88,17 @@ test('mobile consent reviews the exact account and code and does not advance wit
   assert.deepEqual((await calls(page))[1], {
     name: 'agent_pair_decide', fields: { user_code: 'ABCD-2345', generation: 'fixture-generation', decision: 'allow' },
   });
+  await page.getByRole('button', { name: 'Cancel pairing' }).waitFor();
+  await page.evaluate(() => { window.pairingFixture.status = 'connecting'; });
+  await page.clock.runFor(5000);
+  await page.getByRole('heading', { name: 'Hermes is connecting…' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Cancel pairing' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: /Check pairing result|Review pairing request/ }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Send your first task' }).count(), 0);
+  await page.getByRole('button', { name: 'Manage agent connection' }).waitFor();
+  const progressReads = (await calls(page)).length;
+  await page.clock.runFor(5000);
+  assert.equal((await calls(page)).length, progressReads + 1, 'connecting keeps polling for readiness');
   await page.evaluate(() => { window.pairingFixture.status = 'connected'; });
   await page.clock.runFor(5000);
   await page.getByRole('heading', { name: 'Hermes connected' }).waitFor();
@@ -119,12 +130,40 @@ test('an uncertain approval never retries and waiting alone does not confirm it'
   assert.deepEqual((await calls(page)).at(-1), { name: 'agent_pair_cancel', fields: { user_code: 'ABCD-8888' } });
 });
 
-test('plain connect manages only the displayed connection generation', async (t) => {
+test('cancel racing activation checks the result without retrying and offers management', async (t) => {
+  const { page } = await browserPage(t);
+  await page.goto(`${origin}/connect#pair=ABCD-8888`);
+  await page.getByRole('button', { name: 'Replace and connect' }).click();
+  await page.getByRole('heading', { name: 'Connection not yet confirmed' }).waitFor();
+  await page.evaluate(() => { window.pairingFixture.status = 'connecting'; });
+  await page.getByRole('button', { name: 'Cancel pairing' }).click();
+  await page.getByRole('heading', { name: 'Hermes is connecting…' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Cancel pairing' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: /Check pairing result|Review pairing request/ }).count(), 0);
+  assert.deepEqual((await calls(page)).map((call) => call.name), [
+    'agent_pair_preview', 'agent_pair_decide', 'agent_pair_progress', 'agent_pair_cancel', 'agent_pair_progress',
+  ]);
+  await page.getByRole('button', { name: 'Manage agent connection' }).click();
+  await page.getByRole('heading', { name: 'Agent connection' }).waitFor();
+  await page.getByText('Test laptop is authorized', { exact: false }).waitFor();
+  assert.equal((await calls(page)).at(-1).name, 'agent_connection');
+});
+
+test('plain connect confirms disconnection of only the displayed connection generation', async (t) => {
   const { page } = await browserPage(t);
   await page.goto(`${origin}/connect`);
   await page.getByText('Test laptop is authorized', { exact: false }).waitFor();
   assert.deepEqual(await calls(page), [{ name: 'agent_connection', fields: {} }]);
-  await page.getByRole('button', { name: 'Disconnect agent' }).click();
+  const disconnect = page.getByRole('button', { name: 'Disconnect agent' });
+  await disconnect.click();
+  const confirm = page.getByRole('button', { name: 'Confirm disconnect' });
+  await confirm.waitFor();
+  assert.equal((await calls(page)).length, 1, 'opening confirmation does not disconnect');
+  await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Keep agent');
+  await page.keyboard.press('Enter');
+  assert.equal((await calls(page)).length, 1, 'keeping the agent does not disconnect');
+  await disconnect.click();
+  await confirm.click();
   await page.getByText('No agent is authorized for this workspace.', { exact: true }).waitFor();
   assert.deepEqual(await calls(page), [
     { name: 'agent_connection', fields: {} },

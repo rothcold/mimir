@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
 	PairingApproval,
@@ -39,6 +40,8 @@ const server = {
 		if (name === "agent_pair_decide" && fields.user_code === "ABCD-8888")
 			throw new NoiseError("storage", "Unconfirmed fixture receipt");
 		if (name === "agent_pair_progress") return { status: fixture.status };
+		if (name === "agent_pair_cancel" && fixture.status === "connecting")
+			throw new NoiseError("conflict", "Fixture grant has activated");
 		if (name === "agent_connection")
 			return {
 				bound: fixture.bound,
@@ -59,27 +62,34 @@ if (fields.has("clipboard"))
 		},
 	});
 
+function PairingFixture() {
+	const [showManagement, setShowManagement] = useState(
+		route?.kind === "management",
+	);
+	return (
+		<main className="gate-main">
+			<section id="gate" className="pairing-gate">
+				{showManagement ? (
+					<PairingManagement server={server} />
+				) : route?.kind === "request" ? (
+					<PairingApproval
+						server={server}
+						code={route.code}
+						expires={expires}
+						recordAttempt={() => {}}
+						manage={() => setShowManagement(true)}
+						firstTask={() => location.assign("/#channel/general")}
+						switchAccount={(event) => event.preventDefault()}
+						switching={false}
+					/>
+				) : (
+					<PairingInstruction origin={location.origin} />
+				)}
+			</section>
+		</main>
+	);
+}
+
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing fixture element");
-createRoot(root).render(
-	<main className="gate-main">
-		<section id="gate" className="pairing-gate">
-			{route?.kind === "request" ? (
-				<PairingApproval
-					server={server}
-					code={route.code}
-					expires={expires}
-					recordAttempt={() => {}}
-					manage={() => {}}
-					firstTask={() => location.assign("/#channel/general")}
-					switchAccount={(event) => event.preventDefault()}
-					switching={false}
-				/>
-			) : route?.kind === "management" ? (
-				<PairingManagement server={server} />
-			) : (
-				<PairingInstruction origin={location.origin} />
-			)}
-		</section>
-	</main>,
-);
+createRoot(root).render(<PairingFixture />);
