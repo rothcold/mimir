@@ -5,7 +5,10 @@ import re
 import secrets
 import shlex
 import sys
+import sysconfig
 from contextlib import closing
+from pathlib import Path
+from subprocess import PIPE
 
 from host_e2e import (
     CORE,
@@ -39,7 +42,18 @@ class PairingSuite(Suite):
         self.hermes = str(CORE / 'venv' / 'bin' / 'hermes')
         self.gateway = [self.hermes, 'gateway', 'run', '--no-supervise']
         self.candidate = SCRATCH / 'trusted-release'
+        self.setup_python = SCRATCH / 'setup-python'
         self.browser_dir = SCRATCH / 'browser'
+
+    def isolated_installer_python(self):
+        # The supplied tar-based fixture uses PYTHONPATH for Hermes; preserve -I without changing its venv.
+        run(sys.executable, '-B', '-m', 'venv', '--without-pip', '--symlinks', self.setup_python)
+        python = self.setup_python / 'bin' / 'python'
+        purelib = Path(run(python, '-I', '-B', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))',
+                          text=True, stdout=PIPE).stdout.strip())
+        dependencies = sysconfig.get_path('purelib')
+        (purelib / 'pinned-fixture.pth').write_text(f'{CORE}\nimport site; site.addsitedir({dependencies!r})\n')
+        return python
 
     def build_release(self):
         wheels = list(SCRATCH.glob('hermes_rothcold_agent-*.whl'))
@@ -55,10 +69,10 @@ class PairingSuite(Suite):
         manifest = self.candidate / 'manifest.json'
         for path in (archive, staged_wheel, manifest):
             path.chmod(0o400)
-        self.candidate.chmod(0o500)
         checks = '\\n'.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p}' for p in (archive, staged_wheel))
+        python = self.isolated_installer_python()
         self.begin = (f'printf \'%b\\n\' {shlex.quote(checks)} | sha256sum -c --status && '
-                      f'{shlex.join([sys.executable, "-B", str(archive), str(staged_wheel)])}')
+                      f'{shlex.join([str(python), "-I", "-B", str(archive), str(staged_wheel)])}')
         guide = (ROOT / 'hermes-adapter' / 'connect.md').read_text()
         (SCRATCH / 'web' / 'connect.md').write_text(guide)
         return guide
@@ -107,7 +121,7 @@ class PairingSuite(Suite):
             fail_unless(response.status == 200 and body == guide.encode()
                         and (response.getheader('content-type') or '').startswith('text/markdown'),
                         'Official HTTPS did not serve the staged first-party Markdown guide')
-            fail_unless(re.search(r'OpenClaw.{0,100}(?:unsupported|not\s+(?:yet\s+)?supported|Hermes.only)', guide, re.I),
+            fail_unless(re.search(r'OpenClaw.{0,100}(?:unsupported|not\s+(?:yet\s+)?(?:supported|available))', guide, re.I),
                         'Guide does not clearly say OpenClaw is unsupported')
 
     def setup_conversation(self, sentence):
@@ -116,12 +130,14 @@ class PairingSuite(Suite):
                     'The clean profile already contained Rothcold configuration')
         command = [self.hermes, 'chat', '-t', 'terminal', '-q', sentence]
         with self.gateway_process(command, 'hermes-setup-dialogue', extra_env=self.model_credentials(),
-                                  read_only=(self.candidate,)) as chat:
+                                  read_only=(self.candidate, self.setup_python)) as chat:
             fail_unless(chat.wait(90) == 0, 'Fresh Hermes setup conversation exited unsuccessfully')
         log = (SCRATCH / 'hermes-setup-dialogue.log').read_text()
         links = set(re.findall(re.escape(self.web_origin) + r'/connect#pair=([A-Z0-9]{4}-[A-Z0-9]{4})', log))
         fail_unless(len(links) == 1, 'Fresh Hermes conversation did not return exactly one public pair link')
         code = links.pop()
+        fail_unless(f'Your pairing code is {code}.' in log,
+                    'The Hermes assistant did not return the pairing code in its final reply')
         model_log = (SCRATCH / 'model.log').read_text()
         for marker in ('one setup prompt reached the model fixture', 'trusted first-party guide reached the model fixture',
                        'public link reached the model fixture after trusted install'):

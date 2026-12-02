@@ -54,8 +54,13 @@ if "$web"; then
     CHROMIUM=$(realpath "$(command -v "$CHROMIUM")")
     test -d "$PLAYWRIGHT_DIR"
     test -x "$CHROMIUM"
-    script/pnpm install --frozen-lockfile --ignore-scripts --offline
-    script/pnpm build
+    if "$pairing"; then
+        unshare -Urn script/pnpm install --frozen-lockfile --ignore-scripts --offline
+        unshare -Urn script/pnpm build
+    else
+        script/pnpm install --frozen-lockfile --ignore-scripts --offline
+        script/pnpm build
+    fi
     mkdir -m700 "$scratch/web" "$scratch/browser"
     install -m600 web/server.mjs web/deployment.mjs web/default-web-config.json "$scratch/web"
     cp -R web/dist "$scratch/web/dist"
