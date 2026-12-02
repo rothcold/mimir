@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Assemble a reviewable, immutable candidate; never signs, uploads or installs it."""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import shutil
+import tempfile
+import zipapp
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALLER = ROOT / 'script/install-hermes-connect.py'
+WHEEL_TOOLS = ROOT / 'script/stage-wheel.py'
+RELEASE_WHEEL = 'hermes_rothcold_agent-0.3.0-py3-none-any.whl'
+HERMES_CONTRACT = (
+    'gateway/run_plugin_rewire.py', 'gateway/platforms/_shared.py', 'hermes_cli/plugins_cmd.py',
+    'hermes_cli/plugins_context.py', 'hermes_constants.py', 'tools/environments/local.py',
+)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def origin(value):
+    parts = urlsplit(value)
+    if (not value.isascii() or any(c.isspace() or c in '?#\\%@' for c in value) or parts.scheme != 'https'
+            or not parts.hostname or parts.path or parts.port == 0 or parts.netloc.endswith(':')):
+        raise ValueError('Expected an HTTPS origin (no path, trailing slash, or credentials)')
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('wheel', 'hermes-source', 'site-origin', 'integration-origin', 'out'):
+        parser.add_argument('--' + name, required=True)
+    args = parser.parse_args()
+    wheel, hermes_source, out = map(Path, (args.wheel, args.hermes_source, args.out))
+    spec = importlib.util.spec_from_file_location('stage_wheel', WHEEL_TOOLS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if wheel.name != RELEASE_WHEEL:
+        parser.error('wheel does not match this release')
+    body = wheel.read_bytes()
+    module.wheel_files(wheel, body)
+    site = origin(args.site_origin)
+    integration = origin(args.integration_origin)
+    if site == integration:
+        parser.error('the connector must use a separate HTTPS origin')
+    manifest = {
+        'version': 1, 'publisher': 'github.com/rothcold/rothcold-agent', 'release': 'hermes-connect-v0.3.0',
+        'wheel': wheel.name, 'wheel_sha256': hashlib.sha256(body).hexdigest(),
+        'site_origin': site, 'integration_origin': integration,
+        'hermes_contract': {name: digest(hermes_source / name) for name in HERMES_CONTRACT},
+    }
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    release_json = json.dumps(manifest, sort_keys=True, indent=2) + '\n'
+    (out / 'manifest.json').write_text(release_json, encoding='utf-8')
+    (out / wheel.name).write_bytes(body)
+    with tempfile.TemporaryDirectory() as temp:
+        temp = Path(temp)
+        for source, name in ((INSTALLER, '__main__.py'), (WHEEL_TOOLS, 'stage_wheel.py')):
+            shutil.copyfile(source, temp / name)
+        (temp / 'manifest.json').write_text(release_json, encoding='utf-8')
+        zipapp.create_archive(temp, out / 'rothcold-hermes-connect.pyz', compressed=True)
+
+
+if __name__ == '__main__':
+    main()

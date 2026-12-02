@@ -14,6 +14,9 @@ mod host_pg_schema;
 #[path = "host_store_isolation.rs"]
 mod isolation;
 
+#[path = "host_store_pairing.rs"]
+mod pairing;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn new_database() -> TestResult<Config> {

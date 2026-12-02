@@ -1,0 +1,107 @@
+const assert = require('node:assert/strict');
+const { createRequire } = require('node:module');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const root = path.join(__dirname, '..');
+const fromWeb = createRequire(path.join(root, 'web', 'package.json'));
+const fromVite = createRequire(fromWeb.resolve('vite/package.json'));
+const { build } = fromVite('esbuild');
+const { chromium } = require(process.env.PLAYWRIGHT_DIR || 'playwright');
+const origin = 'https://pairing.example.test';
+const policy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+
+const fixture = build({
+  absWorkingDir: root,
+  entryPoints: ['web/tests/fixtures/agent-pairing-ui.tsx'],
+  alias: { '#noise-codec': path.join(root, '.tools/web-codec/noise-codec.mjs') },
+  bundle: true,
+  jsx: 'automatic',
+  external: ['/brand/*'],
+  outdir: 'out',
+  write: false,
+});
+
+async function browserPage(t, options) {
+  const { outputFiles } = await fixture;
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  t.after(() => browser.close());
+  const context = await browser.newContext(options);
+  const page = await context.newPage();
+  await page.route(`${origin}/**`, async (route) => {
+    const name = new URL(route.request().url()).pathname;
+    const file = outputFiles.find((file) => path.basename(file.path) === path.basename(name));
+    if (file) {
+      await route.fulfill({ contentType: name.endsWith('.js') ? 'text/javascript' : 'text/css', body: Buffer.from(file.contents) });
+    } else if (['/brand/icon-dark.svg', '/brand/icon-light.svg'].includes(name)) {
+      await route.fulfill({ contentType: 'image/svg+xml', body: await readFile(path.join(root, 'web/public', name)) });
+    } else {
+      await route.fulfill({
+        contentType: 'text/html',
+        headers: { 'content-security-policy': policy },
+        body: '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/agent-pairing-ui.css"><div id="root"></div><script defer src="/agent-pairing-ui.js"></script></html>',
+      });
+    }
+  });
+  return { page, context };
+}
+
+const calls = (page) => page.evaluate(() => window.pairingFixture.calls);
+
+test('mobile consent reviews the exact account and code and does not advance without receipts', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await page.clock.install();
+  await page.goto(`${origin}/connect#pair=ABCD-2345`);
+  const confirm = page.getByRole('button', { name: 'Replace and connect' });
+  await confirm.waitFor();
+  assert.equal(page.url(), `${origin}/connect`);
+  assert.match(await page.locator('main').innerText(), /Hermes · Test laptop.*Fixture owner/);
+  assert.match(await page.locator('main').innerText(), /ABCD-2345/);
+  assert.ok(await page.locator('main').evaluate((el) => el.scrollWidth <= document.documentElement.clientWidth));
+  assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_pair_preview']);
+  await confirm.focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('heading', { name: 'Allowed. Waiting for Hermes to connect…' }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Send your first task' }).count(), 0);
+  assert.deepEqual((await calls(page))[1], {
+    name: 'agent_pair_decide', fields: { user_code: 'ABCD-2345', generation: 'fixture-generation', decision: 'allow' },
+  });
+  await page.evaluate(() => { window.pairingFixture.status = 'connected'; });
+  await page.clock.runFor(5000);
+  await page.getByRole('heading', { name: 'Hermes connected' }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Send your first task' }).getAttribute('href'), '/#channel/general');
+  assert.equal((await calls(page)).filter((call) => call.name === 'agent_pair_decide').length, 1);
+});
+
+test('the visible consent expires and removes the approval actions', async (t) => {
+  const { page } = await browserPage(t);
+  await page.clock.install();
+  await page.goto(`${origin}/connect#pair=ABCD-9999`);
+  const confirm = page.getByRole('button', { name: 'Replace and connect' });
+  await confirm.waitFor();
+  await page.clock.runFor(3000);
+  await page.getByRole('heading', { name: 'Pairing link expired' }).waitFor();
+  assert.equal(await confirm.count(), 0);
+  assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_pair_preview']);
+});
+
+test('one selectable sentence supports keyboard copy and manual fallback', async (t) => {
+  const { page, context } = await browserPage(t);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await page.goto(origin);
+  const copy = page.getByRole('button', { name: /^Copy connection instructions:/ });
+  const sentence = await copy.innerText();
+  assert.equal(await page.getByRole('button').count(), 1);
+  assert.match(sentence, /https:\/\/pairing\.example\.test\/connect\.md/);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await page.getByText('Connection instructions copied.', { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), sentence);
+
+  await page.goto(`${origin}/?clipboard=denied`);
+  await copy.focus();
+  await page.keyboard.press('Space');
+  await page.getByText('Clipboard unavailable. Copy the selected instructions manually.', { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await page.evaluate(() => getSelection().toString()), sentence);
+});

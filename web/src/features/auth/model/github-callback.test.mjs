@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { takeAgentPairingRoute } from "../../../lib/workspace/agent-pairing-route.ts";
 import { redirectToGitHub, takeGitHubCallback } from "./github-callback.ts";
 
 const origin = "https://example.test";
@@ -181,6 +182,61 @@ test("opening the dedicated callback without a query cancels without restoring a
 	assert.equal(data.size, 0);
 	location.pathname = "/";
 	assert.equal(takeGitHubCallback(), undefined);
+});
+
+test("pairing fragments are scrubbed and only a correlated GitHub callback resumes the intent", (t) => {
+	const { location, history, data } = browser(t);
+	location.pathname = "/connect";
+	location.hash = "#pair=ABCD-2345";
+	const pairing = takeAgentPairingRoute();
+	assert.equal(pairing.code, "ABCD-2345");
+	assert.deepEqual(history.replaceState.mock.calls[0].arguments, [
+		null,
+		"",
+		"/connect",
+	]);
+	assert.equal(data.size, 0, "direct visits must not save the code");
+
+	redirectToGitHub(scope, nonce, authorize, expires(), pairing);
+	location.pathname = callbackPath;
+	location.search = `?code=${code}&state=${state}`;
+	location.hash = "";
+	assert.deepEqual(takeGitHubCallback(), {
+		scope,
+		nonce,
+		code,
+		state,
+		pairing,
+	});
+	assert.equal(data.size, 0);
+	assert.deepEqual(takeGitHubCallback(), { cancelled: true });
+
+	redirectToGitHub(scope, nonce, authorize, expires(), pairing);
+	location.search = `?code=${code}&state=other`;
+	assert.deepEqual(takeGitHubCallback(), { cancelled: true });
+	assert.equal(data.size, 0);
+});
+
+test("pairing ignores other paths and rejects malformed or expired intents", (t) => {
+	const { location } = browser(t);
+	location.pathname = "/connect/";
+	location.hash = "#pair=ABCD-2345";
+	assert.equal(takeAgentPairingRoute(), undefined);
+	location.pathname = "/connect";
+	location.hash = "#pair=ABCD-2345&another=1";
+	assert.deepEqual(takeAgentPairingRoute(), { kind: "invalid" });
+	const pairing = { kind: "request", code: "ABCD-2345", expires: 0 };
+	redirectToGitHub(scope, nonce, authorize, expires(), pairing);
+	location.pathname = callbackPath;
+	location.search = `?code=${code}&state=${state}`;
+	location.hash = "";
+	assert.deepEqual(takeGitHubCallback(), {
+		scope,
+		nonce,
+		code,
+		state,
+		pairing: { kind: "invalid" },
+	});
 });
 
 test("only GitHub's exact HTTPS authorization page and this site's two exact redirect URIs", (t) => {

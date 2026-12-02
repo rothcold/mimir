@@ -73,8 +73,31 @@ impl Store {
         let token = verifier(b"integration-token", token)?;
         let raw = random::<32>()?;
         let connection = hash(b"integration-connection", &[&raw]);
-        let account = self.grant_transaction(&token, |tx, account| {
-            grant(tx, &token)?;
+        let can_activate = self.pairing && !push_only;
+        let account = self.control(|tx| {
+            let account = match routed_account(tx, &token)? {
+                Some(account) => {
+                    lock_workspace(tx, account)?;
+                    grant(tx, &token)?;
+                    account
+                }
+                None if can_activate => {
+                    let account = crate::pairing::candidate_account(tx, &token)?
+                        .or(routed_account(tx, &token)?)
+                        .ok_or(Error::Unauthorized)?;
+                    lock_workspace(tx, account)?;
+                    // A concurrent first connect may already have activated this same token.
+                    match grant(tx, &token) {
+                        Ok(_) => (),
+                        Err(Error::Unauthorized) => {
+                            crate::pairing::activate_candidate(tx, account, &token)?
+                        }
+                        Err(err) => return Err(err),
+                    }
+                    account
+                }
+                None => return Err(Error::Unauthorized),
+            };
             let time = now();
             if push_only {
                 tx.execute(
@@ -165,16 +188,17 @@ impl Store {
         f: impl FnOnce(&mut Transaction<'_>, AccountId) -> Result<T>,
     ) -> Result<T> {
         self.control(|tx| {
-            let row = tx
-                .query_opt(
-                    "SELECT account FROM rothcold_host.grant_routes WHERE verifier=$1",
-                    &[&&token[..]],
-                )?
-                .ok_or(Error::Unauthorized)?;
-            let account = AccountId::from_database(row.get(0));
+            let account = routed_account(tx, token)?.ok_or(Error::Unauthorized)?;
             lock_workspace(tx, account)?;
             f(tx, account)
         })
+    }
+
+    pub fn mark_agent_pair_ready(&mut self, integration: &Integration) -> Result<()> {
+        if self.pairing {
+            self.inspect_integration(integration, crate::pairing::ready)?;
+        }
+        Ok(())
     }
 
     /// Call once on starting the hosted service, never when opening a request connection.
@@ -195,6 +219,15 @@ impl Store {
             }
         }
     }
+}
+
+fn routed_account(tx: &mut Transaction<'_>, token: &Key) -> Result<Option<AccountId>> {
+    Ok(tx
+        .query_opt(
+            "SELECT account FROM rothcold_host.grant_routes WHERE verifier=$1",
+            &[&&token[..]],
+        )?
+        .map(|row| AccountId::from_database(row.get(0))))
 }
 
 pub(crate) fn verifier(domain: &[u8], raw: &str) -> Result<Key> {
@@ -255,7 +288,12 @@ fn check_push_handle(tx: &mut Transaction<'_>, connection: &Key) -> Result<()> {
     }
     Ok(())
 }
-fn change_grant(tx: &mut Transaction<'_>, account: AccountId, token: Option<&Key>) -> Result<()> {
+pub(crate) fn change_grant(
+    tx: &mut Transaction<'_>,
+    account: AccountId,
+    token: Option<&Key>,
+) -> Result<()> {
+    crate::pairing::invalidate_pairs(tx, account)?;
     if let Some(token) = token {
         tx.execute("INSERT INTO rothcold_host.grant_routes (account,verifier) VALUES ($1,$2) ON CONFLICT (account) DO UPDATE SET verifier=EXCLUDED.verifier", &[&account.as_uuid(), &&token[..]])?;
     } else {

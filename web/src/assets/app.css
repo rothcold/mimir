@@ -1191,7 +1191,7 @@ summary {
 	font-size: var(--small);
 }
 .settings-connection,
-.settings-integration,
+.settings-pairing,
 .settings-password,
 .settings-email,
 .settings-appearance {
@@ -1199,7 +1199,7 @@ summary {
 	margin-bottom: 16px;
 	border-bottom: 1px solid var(--line);
 }
-.settings-integration,
+.settings-pairing,
 .settings-password,
 .settings-email,
 .settings-appearance {
@@ -1219,11 +1219,24 @@ summary {
 	background: var(--warning-surface);
 	padding: var(--s-2);
 }
-.integration-reveal {
-	display: grid;
-	gap: var(--s-2);
-	justify-items: start;
+button.pairing-instruction {
+	justify-self: start;
+	text-align: start;
+	white-space: normal;
 	overflow-wrap: anywhere;
+	user-select: text;
+	-webkit-user-select: text;
+}
+.category-pane .pairing-instruction {
+	margin-block: 0 var(--s-2);
+}
+.pairing-gate {
+	overflow-wrap: anywhere;
+}
+.pairing-gate .pairing-warning {
+	color: var(--warning);
+	background: var(--warning-surface);
+	padding: var(--s-2);
 }
 .settings-actions {
 	margin-top: 12px;
@@ -2434,7 +2447,7 @@ header {
 	display: none;
 }
 .settings-connection,
-.settings-integration,
+.settings-pairing,
 .settings-password,
 .settings-email,
 .settings-appearance,

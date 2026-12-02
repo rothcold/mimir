@@ -37,6 +37,8 @@ timeout 120 unshare -Urn sh -ec '
         -- --exact hosted_runtime::invalid_onboarding_config_leaves_v6_usable --ignored
     cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
         -- --exact hosted_runtime::normal_binary_scopes_hosted_devices_and_persists_pg_workspace --ignored
+    cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
+        -- --exact hosted_runtime::normal_binary_negotiates_pairing_and_only_reports_connected_after_claim --ignored
     exec cargo test --locked --offline --manifest-path server/Cargo.toml --bin rothcold-agent \
         -- --exact hosted_onboarding::providers::tests::joined::native::hosted_onboarding_noise_email_github_and_disabled_metadata --ignored
 '
