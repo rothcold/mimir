@@ -473,23 +473,30 @@ export class WorkspaceClient {
 		link: NoiseLink,
 		device: Omit<BrowserDevice, "id">,
 		receipt: Device,
+		{ requireLiveLink = false } = {},
 	) {
 		this.signal.throwIfAborted();
+		if (requireLiveLink && !link.open) throw lost();
+		let saved: BrowserDevice;
 		try {
 			await saveDevice(this.key, { ...device, id: receipt.id });
-			const saved = await loadDevice(this.key);
-			if (!saved || saved.id !== receipt.id)
+			const stored = await loadDevice(this.key);
+			if (!stored || stored.id !== receipt.id)
 				throw new Error("Device key not stored.");
-			if (this.signal.aborted) {
-				await removeDevice(this.key, receipt.id);
-				return;
-			}
-			this.#device = saved;
+			saved = stored;
 		} catch {
+			if (requireLiveLink)
+				await removeDevice(this.key, receipt.id).catch(() => {});
 			throw new Error(
 				"The server enrolled a device, but its key could not be saved securely. Revoke the orphaned device by name and ID before retrying.",
 			);
 		}
+		if (this.signal.aborted || (requireLiveLink && !link.open)) {
+			await removeDevice(this.key, receipt.id);
+			if (requireLiveLink) throw lost();
+			return;
+		}
+		this.#device = saved;
 		if (!link.open) {
 			this.#lost();
 			throw lost();
@@ -512,11 +519,19 @@ export class WorkspaceClient {
 				...(await browserProof(link, device)),
 			},
 		};
-		const result = (await link.outcome(message, "device")) as {
-			type: string;
-			device: Device;
-		};
-		await this.#finishEnrollment(link, device, result.device);
+		try {
+			const result = (await link.outcome(message, "device")) as {
+				type: string;
+				device: Device;
+			};
+			await this.#finishEnrollment(link, device, result.device, {
+				requireLiveLink: true,
+			});
+		} catch (error) {
+			// The server may already have authenticated this link even if the device key was not saved.
+			link.close();
+			throw error;
+		}
 	}
 	async enroll(
 		credentials:

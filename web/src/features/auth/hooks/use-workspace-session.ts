@@ -17,12 +17,20 @@ import {
 	rememberedSelection,
 	rememberSelection,
 } from "../model/connection-preference.ts";
+import {
+	discardPendingGitHubIntent,
+	type GitHubCallback,
+} from "../model/github-callback.ts";
 
 type Gate =
 	| { page: "loading" | "connect" }
-	| { page: "login" | "workspace" | "reconnect"; client: WorkspaceClient };
-export function useWorkspaceSession(officialCallback: boolean) {
+	| { page: "login"; client: WorkspaceClient; callback?: GitHubCallback }
+	| { page: "workspace" | "reconnect"; client: WorkspaceClient };
+export function useWorkspaceSession(callback?: GitHubCallback) {
 	const [gate, setGate] = useState<Gate>({ page: "loading" });
+	const initialCallback = useRef(callback);
+	// A callback visit must sign in explicitly, even if it reconnects or selects a server.
+	const allowRestore = useRef(callback === undefined);
 	const [backends, setBackends] = useState<Backend[]>([]);
 	const [official, setOfficial] = useState<Selection>();
 	const [serverId, setServerId] = useState("");
@@ -48,6 +56,7 @@ export function useWorkspaceSession(officialCallback: boolean) {
 		(client: WorkspaceClient, fresh = false) => {
 			const id = client.deviceId;
 			if (!id || clientRef.current !== client || client.signal.aborted) return;
+			if (fresh) allowRestore.current = true;
 			const previous = workspaceDevice.current;
 			if (previous && (previous.scope !== client.key || previous.id !== id)) {
 				clearDrafts();
@@ -62,6 +71,7 @@ export function useWorkspaceSession(officialCallback: boolean) {
 		(detail: string) => {
 			const client = clientRef.current;
 			if (!client) return;
+			discardPendingGitHubIntent();
 			client.close();
 			workspaceDevice.current = undefined;
 			clearDrafts();
@@ -121,13 +131,24 @@ export function useWorkspaceSession(officialCallback: boolean) {
 		},
 		[clearIncompleteUploads, expire],
 	);
+	const consumeCallback = useCallback(() => {
+		setGate((current) =>
+			current.page === "login" && current.callback
+				? { page: "login", client: current.client }
+				: current,
+		);
+	}, []);
 	const openSelection = useCallback(
-		async (selection: Selection, beforeDisplay?: () => void) => {
+		async (
+			selection: Selection,
+			beforeDisplay?: () => void,
+			incoming?: GitHubCallback,
+		) => {
 			clientRef.current?.close();
 			const client = new WorkspaceClient(selection);
 			clientRef.current = client;
 			watchConnection(client);
-			const warning = await client.check();
+			const warning = await client.check({ restore: allowRestore.current });
 			if (clientRef.current !== client || client.signal.aborted) return;
 			if (warning) report(warning.message);
 			beforeDisplay?.();
@@ -138,7 +159,13 @@ export function useWorkspaceSession(officialCallback: boolean) {
 					clearDrafts();
 					clearWorkspaceRoute();
 				}
-				setGate({ page: "login", client });
+				if (incoming && !client.supportsOnboarding)
+					report("GitHub sign-in is unavailable on this verified server.");
+				setGate({
+					page: "login",
+					client,
+					callback: client.supportsOnboarding ? incoming : undefined,
+				});
 			}
 		},
 		[clearDrafts, enterWorkspace, watchConnection],
@@ -149,6 +176,9 @@ export function useWorkspaceSession(officialCallback: boolean) {
 			try {
 				const config = await configuredBackends();
 				if (!active) return;
+				// Only the active setup can take the intent; cleanup may abandon the config fetch.
+				const incoming = initialCallback.current;
+				initialCallback.current = undefined;
 				const configuredOfficial = config.official;
 				let officialSelection: Selection | undefined;
 				const manual = config.backends.filter(
@@ -185,8 +215,12 @@ export function useWorkspaceSession(officialCallback: boolean) {
 						manual[0]?.id ??
 						"",
 				);
-				if (officialCallback && officialSelection) {
-					await openSelection(officialSelection);
+				if (incoming) {
+					if (!officialSelection)
+						throw new Error(
+							"GitHub sign-in requires a verified official server.",
+						);
+					await openSelection(officialSelection, undefined, incoming);
 				} else if (backend && remembered) {
 					setPin(remembered.pin);
 					await openSelection({ backend, pin: remembered.pin });
@@ -195,6 +229,7 @@ export function useWorkspaceSession(officialCallback: boolean) {
 				} else setGate({ page: "connect" });
 			} catch (error) {
 				if (active) {
+					initialCallback.current = undefined;
 					report(failure(error));
 					const client = clientRef.current;
 					setGate(
@@ -210,10 +245,11 @@ export function useWorkspaceSession(officialCallback: boolean) {
 			clientRef.current?.close();
 			clientRef.current = undefined;
 		};
-	}, [officialCallback, openSelection]);
+	}, [openSelection]);
 	function changeServer() {
 		const client = clientRef.current;
 		if (!client) return;
+		discardPendingGitHubIntent();
 		setPrevious({
 			selection: client.selection,
 			wasDisconnected: gate.page === "reconnect",
@@ -267,6 +303,7 @@ export function useWorkspaceSession(officialCallback: boolean) {
 	}
 	async function signIn(form: HTMLFormElement) {
 		if (gate.page !== "login") return;
+		discardPendingGitHubIntent();
 		const { client } = gate;
 		const credentials = new FormData(form);
 		const name = String(credentials.get("name") ?? "").trim() || "Web browser";
@@ -337,6 +374,7 @@ export function useWorkspaceSession(officialCallback: boolean) {
 		notice,
 		report,
 		enterWorkspace,
+		consumeCallback,
 		busy,
 		submit,
 		expire,

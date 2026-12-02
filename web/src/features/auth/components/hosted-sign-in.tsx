@@ -19,6 +19,7 @@ import {
 	githubNonce,
 	redirectToGitHub,
 } from "../model/github-callback.ts";
+import { githubUsernameCorrection } from "../model/github-username-error.ts";
 
 type Stage =
 	| { page: "login" | "signup" | "github_callback" }
@@ -164,17 +165,17 @@ export function HostedSignIn({
 							username,
 						});
 					} catch (error) {
-						if (error instanceof NoiseError && error.code === "conflict")
-							throw new Error(
-								"That username is already taken. Choose another.",
-							);
-						if (error instanceof NoiseError && error.code === "invalid")
-							throw new Error(
-								"Choose a valid workspace username and try again.",
-							);
-						throw new Error(
-							"GitHub sign-in could not be completed. Cancel and start again.",
+						if (client.signal.aborted) return;
+						const correction =
+							error instanceof NoiseError
+								? githubUsernameCorrection(error.code, error.message)
+								: undefined;
+						if (correction) throw new Error(correction);
+						setStage({ page: "login" });
+						report(
+							"GitHub sign-in could not be completed. Start again with Continue with GitHub.",
 						);
+						return;
 					}
 					onEnrolled();
 				})}
