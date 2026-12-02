@@ -1,0 +1,16 @@
+_config_version: 54
+plugins:
+  isolation: in_process
+  enabled: [rothcold_agent]
+gateway:
+  multiplex_profiles: false
+webapp:
+  enabled: false
+platforms:
+  rothcold_agent: {enabled: true}
+  api_server: {enabled: false}
+platform_toolsets:
+  rothcold_agent: [rothcold_workspace]
+model:
+  provider: minimax
+  default: MiniMax-M2.7
