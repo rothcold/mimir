@@ -1,0 +1,78 @@
+const pendingKey = "rothcold.github-onboarding";
+
+export type GitHubCallback =
+	| { scope: string; nonce: number[]; state: string; code: string }
+	| { cancelled: true };
+
+export function takeGitHubCallback(): GitHubCallback | undefined {
+	if (location.pathname !== "/" || !location.search) return;
+	const params = new URLSearchParams(location.search);
+	if (!["code", "state", "error"].some((key) => params.has(key))) return;
+	// Do not leave a callback code in the address bar, on refresh or in history.
+	history.replaceState(null, "", "/");
+	try {
+		const raw = sessionStorage.getItem(pendingKey);
+		sessionStorage.removeItem(pendingKey);
+		const pending = JSON.parse(raw ?? "null");
+		const [state, extraState] = params.getAll("state");
+		const [code, extraCode] = params.getAll("code");
+		if (
+			pending &&
+			typeof pending.scope === "string" &&
+			Array.isArray(pending.nonce) &&
+			pending.nonce.length === 32 &&
+			pending.nonce.every(
+				(byte: number) => Number.isInteger(byte) && byte >= 0 && byte <= 255,
+			) &&
+			Number.isSafeInteger(pending.expires) &&
+			pending.expires > Date.now() / 1000 &&
+			state &&
+			state === pending.state &&
+			extraState === undefined &&
+			extraCode === undefined &&
+			code &&
+			code.length <= 512 &&
+			!params.has("error")
+		)
+			return { scope: pending.scope, nonce: pending.nonce, state, code };
+	} catch {
+		/* A missing or unavailable login attempt cannot be completed. */
+	}
+	return { cancelled: true };
+}
+
+export function githubNonce() {
+	return Array.from(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+export function redirectToGitHub(
+	scope: string,
+	nonce: number[],
+	url: string,
+	expires: number,
+) {
+	const target = URL.parse(url);
+	const state = target?.searchParams.get("state");
+	if (
+		target?.origin !== "https://github.com" ||
+		target.pathname !== "/login/oauth/authorize" ||
+		target.username ||
+		target.password ||
+		target.hash ||
+		target.searchParams.getAll("redirect_uri").length !== 1 ||
+		target.searchParams.get("redirect_uri") !== `${location.origin}/` ||
+		target.searchParams.getAll("state").length !== 1 ||
+		!state ||
+		!Number.isSafeInteger(expires) ||
+		expires <= Date.now() / 1000
+	)
+		throw new Error(
+			"GitHub sign-in is not configured for this workspace address.",
+		);
+	// Only a short-lived correlation record crosses the provider navigation, not a code or proof.
+	sessionStorage.setItem(
+		pendingKey,
+		JSON.stringify({ scope, nonce, state, expires }),
+	);
+	location.assign(target.href);
+}

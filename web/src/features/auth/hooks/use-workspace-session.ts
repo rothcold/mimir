@@ -7,6 +7,7 @@ import {
 	type Selection,
 	selectionKey,
 } from "../../../lib/workspace/backend.ts";
+import { clearWorkspaceRoute } from "../../../lib/workspace/browser-route.ts";
 import { WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type { Draft } from "../../../lib/workspace/models.ts";
 import { failure } from "../../../utils/report.ts";
@@ -20,7 +21,7 @@ import {
 type Gate =
 	| { page: "loading" | "connect" }
 	| { page: "login" | "workspace" | "reconnect"; client: WorkspaceClient };
-export function useWorkspaceSession() {
+export function useWorkspaceSession(officialCallback: boolean) {
 	const [gate, setGate] = useState<Gate>({ page: "loading" });
 	const [backends, setBackends] = useState<Backend[]>([]);
 	const [official, setOfficial] = useState<Selection>();
@@ -32,6 +33,7 @@ export function useWorkspaceSession() {
 	}>();
 	const [restoringPrevious, setRestoringPrevious] = useState(false);
 	const clientRef = useRef<WorkspaceClient>(undefined);
+	const workspaceDevice = useRef<{ scope: string; id: string }>(undefined);
 	const drafts = useRef(new Map<string, Draft>());
 	const [attachmentDrafts, setAttachmentDrafts] = useState<AttachmentDrafts>(
 		{},
@@ -42,12 +44,28 @@ export function useWorkspaceSession() {
 		drafts.current = new Map();
 		setAttachmentDrafts({});
 	}, []);
+	const enterWorkspace = useCallback(
+		(client: WorkspaceClient, fresh = false) => {
+			const id = client.deviceId;
+			if (!id || clientRef.current !== client || client.signal.aborted) return;
+			const previous = workspaceDevice.current;
+			if (previous && (previous.scope !== client.key || previous.id !== id)) {
+				clearDrafts();
+				clearWorkspaceRoute();
+			} else if (fresh && client.selection.official) clearWorkspaceRoute();
+			workspaceDevice.current = { scope: client.key, id };
+			setGate({ page: "workspace", client });
+		},
+		[clearDrafts],
+	);
 	const expire = useCallback(
 		(detail: string) => {
 			const client = clientRef.current;
 			if (!client) return;
 			client.close();
+			workspaceDevice.current = undefined;
 			clearDrafts();
+			if (client.selection.official) clearWorkspaceRoute();
 			report(detail);
 			const next = new WorkspaceClient(client.selection);
 			clientRef.current = next;
@@ -113,9 +131,17 @@ export function useWorkspaceSession() {
 			if (clientRef.current !== client || client.signal.aborted) return;
 			if (warning) report(warning.message);
 			beforeDisplay?.();
-			setGate({ page: client.authorized ? "workspace" : "login", client });
+			if (client.authorized) enterWorkspace(client);
+			else {
+				if (workspaceDevice.current || (warning && client.selection.official)) {
+					workspaceDevice.current = undefined;
+					clearDrafts();
+					clearWorkspaceRoute();
+				}
+				setGate({ page: "login", client });
+			}
 		},
-		[watchConnection],
+		[clearDrafts, enterWorkspace, watchConnection],
 	);
 	useEffect(() => {
 		let active = true;
@@ -159,7 +185,9 @@ export function useWorkspaceSession() {
 						manual[0]?.id ??
 						"",
 				);
-				if (backend && remembered) {
+				if (officialCallback && officialSelection) {
+					await openSelection(officialSelection);
+				} else if (backend && remembered) {
 					setPin(remembered.pin);
 					await openSelection({ backend, pin: remembered.pin });
 				} else if (officialSelection) {
@@ -182,7 +210,7 @@ export function useWorkspaceSession() {
 			clientRef.current?.close();
 			clientRef.current = undefined;
 		};
-	}, [openSelection]);
+	}, [officialCallback, openSelection]);
 	function changeServer() {
 		const client = clientRef.current;
 		if (!client) return;
@@ -209,7 +237,7 @@ export function useWorkspaceSession() {
 		await openSelection(next, () => {
 			if (previous && selectionKey(previous.selection) !== selectionKey(next)) {
 				// Never apply a different responder's route or draft to the verified workspace.
-				history.replaceState(null, "", location.pathname);
+				clearWorkspaceRoute();
 				clearDrafts();
 			}
 		});
@@ -256,8 +284,7 @@ export function useWorkspaceSession() {
 		credentials.delete("token");
 		form.reset();
 		await enrollment;
-		if (clientRef.current !== client || client.signal.aborted) return;
-		setGate({ page: "workspace", client });
+		enterWorkspace(client, true);
 	}
 	const selectedClient = "client" in gate ? gate.client : undefined;
 	const allowServerChange =
@@ -285,7 +312,7 @@ export function useWorkspaceSession() {
 					previous &&
 					selectionKey(previous.selection) !== selectionKey(official)
 				) {
-					history.replaceState(null, "", location.pathname);
+					clearWorkspaceRoute();
 					clearDrafts();
 				}
 			});
@@ -308,6 +335,8 @@ export function useWorkspaceSession() {
 		attachmentDrafts,
 		setAttachmentDrafts,
 		notice,
+		report,
+		enterWorkspace,
 		busy,
 		submit,
 		expire,
