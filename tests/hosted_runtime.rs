@@ -654,6 +654,15 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     };
     let pin = workspace.pin()?;
     workspace.administer(&["create-account", USERNAME], PASSWORD)?;
+    let invalid_opt_in = workspace
+        .command()
+        .env("ROTHCOLD_HOST_REGISTRATION", "1")
+        .output()?;
+    assert!(!invalid_opt_in.status.success());
+    assert!(invalid_opt_in.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&invalid_opt_in.stderr).contains("ROTHCOLD_HOST_ONBOARDING_KEY")
+    );
     // Reserving the legacy port proves the hosted process never needs it. This is inside the
     // namespace, never the host adapter's port.
     let _unavailable_adapter = TcpListener::bind("127.0.0.1:8766")?;

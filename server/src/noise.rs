@@ -164,7 +164,7 @@ enum Workspace {
     Hosted {
         state: HostedState,
         transfers: hosted_transfer::Transfers,
-        onboarding: Option<HostedOnboarding>,
+        onboarding: Option<Box<HostedOnboarding>>,
     },
 }
 
@@ -212,7 +212,7 @@ impl Service {
             Workspace::Hosted {
                 state,
                 transfers: hosted_transfer::Transfers::default(),
-                onboarding,
+                onboarding: onboarding.map(Box::new),
             },
             identity,
         )
@@ -286,7 +286,7 @@ impl Service {
                     hosted::serve(
                         state,
                         transfers,
-                        onboarding.as_ref(),
+                        onboarding.as_deref(),
                         &mut link,
                         self.identity.pin,
                         binding,

@@ -521,6 +521,14 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
     );
     let (credential, device) = login(&mut client, OWNER);
     for unsupported in [
+        Request::AccountEmail,
+        Request::GithubBegin {
+            pin: server_pin,
+            client_nonce: [11; 32],
+        },
+        Request::EmailBindBegin {
+            email: "selfhost@example.test".into(),
+        },
         Request::ChangePassword {
             current_password: PasswordChangeSecret::new(OWNER.into()),
             new_password: PasswordChangeSecret::new("synthetic client unsupported password".into()),

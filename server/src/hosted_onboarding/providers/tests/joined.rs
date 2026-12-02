@@ -206,3 +206,5 @@ async fn serve_disposable_hosted_onboarding() -> TestResult {
         _ = tokio::time::sleep(Duration::from_secs(180)) => Err("onboarding fixture deadline elapsed".into()),
     }
 }
+
+mod native;
