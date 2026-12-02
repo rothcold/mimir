@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type { InboxEvent } from "../../../lib/workspace/models.ts";
 
 const preference = "rothcold.browserAlerts";
@@ -31,19 +32,27 @@ function showBrowserAlert(
 	};
 }
 
-function useAlertPreference(report: (message: string) => void) {
+function useAlertPreference(
+	client: WorkspaceClient,
+	report: (message: string) => void,
+) {
+	const devicePreference = client.selection.official
+		? `${preference}:${client.deviceId}`
+		: preference;
 	const [enabled, setEnabled] = useState(
-		() => canNotify() && localStorage.getItem(preference) === "on",
+		() => canNotify() && localStorage.getItem(devicePreference) === "on",
 	);
 	const disable = useCallback(() => {
 		setEnabled(false);
-		localStorage.removeItem(preference);
-	}, []);
+		localStorage.removeItem(devicePreference);
+	}, [devicePreference]);
 	async function togglePreference() {
 		if (enabled) return disable();
 		try {
-			if ((await Notification.requestPermission()) === "granted") {
-				localStorage.setItem(preference, "on");
+			const permission = await Notification.requestPermission();
+			if (client.signal.aborted) return;
+			if (permission === "granted") {
+				localStorage.setItem(devicePreference, "on");
 				setEnabled(true);
 			} else {
 				report(
@@ -75,24 +84,41 @@ function useFreshReplies(enabled: boolean) {
 	return { fresh, capture };
 }
 
-export function useBrowserAlerts(report: (message: string) => void) {
-	const { enabled, disable, togglePreference } = useAlertPreference(report);
+export function useBrowserAlerts(
+	client: WorkspaceClient,
+	report: (message: string) => void,
+) {
+	const { enabled, disable, togglePreference } = useAlertPreference(
+		client,
+		report,
+	);
 	const { fresh, capture } = useFreshReplies(enabled);
 	const notices = useRef(new Set<Notification>());
 	useLayoutEffect(() => {
 		const unread = fresh.current;
 		const open = notices.current;
-		return () => {
+		const close = () => {
 			unread.clear();
 			for (const notice of open) {
 				open.delete(notice);
 				notice.close();
 			}
 		};
-	}, [fresh]);
+		client.signal.addEventListener("abort", close, { once: true });
+		return () => {
+			client.signal.removeEventListener("abort", close);
+			close();
+		};
+	}, [client, fresh]);
 	const notify = useCallback(
 		(id: string, chat: string) => {
-			if (!fresh.current.delete(id) || !enabled || !canNotify()) return;
+			if (
+				client.signal.aborted ||
+				!fresh.current.delete(id) ||
+				!enabled ||
+				!canNotify()
+			)
+				return;
 			try {
 				showBrowserAlert(notices.current, id, chat);
 			} catch {
@@ -102,7 +128,7 @@ export function useBrowserAlerts(report: (message: string) => void) {
 				);
 			}
 		},
-		[fresh, enabled, disable, report],
+		[client, fresh, enabled, disable, report],
 	);
 	function toggle() {
 		fresh.current.clear();

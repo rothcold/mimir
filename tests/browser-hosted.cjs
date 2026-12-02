@@ -464,8 +464,14 @@ async function main() {
 		const options = { viewport: { width: 1100, height: 820 }, colorScheme: "dark", locale: "en-US", timezoneId: "America/Los_Angeles" };
 		const writer = await browser.newContext(options);
 		const primary = await writer.newPage();
-		await primary.goto(origin);
+		const callback = await primary.goto(`${origin}/?code=synthetic-unexpected-callback&state=synthetic-unmatched`);
+		assert.equal(callback.status(), 200, "GitHub callback loads the existing official Web root");
+		assert.equal(callback.headers()["referrer-policy"], "no-referrer");
+		assert.equal(callback.headers()["cache-control"], "no-store");
 		await waitForLogin(primary);
+		assert.equal(primary.url(), `${origin}/`, "unexpected callback query is scrubbed before rendering");
+		assert.equal(await primary.getByText("synthetic-unexpected-callback").count(), 0);
+		assert.equal(await primary.evaluate(async () => (await fetch("/?unknown=synthetic")).status), 404);
 		await screenshots(primary, "official-account-sign-in");
 		await checkDeniedPassword(primary);
 		await signIn(primary, `Hosted writer ${nonce}`);

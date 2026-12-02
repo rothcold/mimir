@@ -5,6 +5,10 @@ import {
 	useRef,
 	useState,
 } from "react";
+import {
+	claimWorkspaceRoute,
+	workspaceHash,
+} from "../../../lib/workspace/browser-route.ts";
 import type { Chat } from "../../../lib/workspace/models.ts";
 import type { Report } from "../../../utils/report.ts";
 
@@ -62,8 +66,12 @@ function focusCategoryReturn(
 	heading?.focus({ preventScroll: true });
 }
 
-export function useCategoryHistory(workspace: WorkspaceRoot, report: Report) {
-	const [selected, select] = useState(location.hash.slice(1));
+export function useCategoryHistory(
+	workspace: WorkspaceRoot,
+	routeOwner: string | undefined,
+	report: Report,
+) {
+	const [selected, select] = useState(() => workspaceHash(routeOwner));
 	const categoryFeed = useRef<HTMLDivElement>(null);
 	const categoryPosition = useRef<{ id: string; scrollTop: number } | null>(
 		null,
@@ -71,6 +79,9 @@ export function useCategoryHistory(workspace: WorkspaceRoot, report: Report) {
 	const navigationRevision = useRef(0);
 	const navigationSourceCategory = useRef<string | null>(null);
 	const focusFirstMessage = useRef<string | null>(null);
+	useLayoutEffect(() => {
+		select(claimWorkspaceRoute(routeOwner));
+	}, [routeOwner]);
 	useEffect(() => {
 		const navigate = () => {
 			navigationRevision.current += 1;
@@ -83,11 +94,11 @@ export function useCategoryHistory(workspace: WorkspaceRoot, report: Report) {
 				};
 			}
 			report("");
-			select(location.hash.slice(1));
+			select(claimWorkspaceRoute(routeOwner));
 		};
 		window.addEventListener("hashchange", navigate);
 		return () => window.removeEventListener("hashchange", navigate);
-	}, [report]);
+	}, [report, routeOwner]);
 	function focusComposer() {
 		workspace.current?.querySelector<HTMLElement>("#first-message")?.focus();
 	}
