@@ -76,9 +76,14 @@ async function main() {
 	try {
 		const page = await browser.newPage({ permissions: ["clipboard-read", "clipboard-write"] });
 		page.setDefaultTimeout(45_000);
-		const businessHttp = [];
+		const allowedGets = new Set(["/", "/connect", "/app.js", "/app.css", "/theme.js", "/backends.json"]);
+		let unexpectedHttp = 0;
 		let wss = false;
-		page.on("request", (request) => { if (request.method() !== "GET") businessHttp.push(request.method()); });
+		page.on("request", (request) => {
+			const url = new URL(request.url());
+			if (request.method() !== "GET" || url.origin !== origin || url.search ||
+				!(allowedGets.has(url.pathname) || url.pathname.startsWith("/brand/"))) unexpectedHttp++;
+		});
 		page.on("websocket", (socket) => { if (socket.url().startsWith(`${origin.replace("https:", "wss:")}/noise/`)) wss = true; });
 		stage = "verified password sign-in over Noise";
 		await page.goto(origin);
@@ -90,7 +95,7 @@ async function main() {
 		const sentence = `Connect me to Rothcold so I can send you tasks from my workspace. Read the official setup guide at ${origin}/connect.md, then send me the authorization link.`;
 		const command = await settingsPrompt(page, sentence, pairing);
 		assert.ok(wss, "browser opened the verified WSS transport");
-		assert.deepEqual(businessHttp, [], "Web business actions must not use HTTP");
+		assert.equal(unexpectedHttp, 0, "Web HTTP must be same-origin static GETs only");
 		if (!pairing) return;
 		await command.click();
 		await page.getByText("Connection instructions copied.", { exact: true }).waitFor({ state: "attached" });
@@ -131,7 +136,7 @@ async function main() {
 		const replacement = await receive(directory, "replacement.json");
 		await preview(page, origin, replacement, "Replace and connect");
 		await publish(directory, "replacement-preview.json", true);
-		assert.deepEqual(businessHttp, [], "Web business actions must not use HTTP");
+		assert.equal(unexpectedHttp, 0, "Web HTTP must be same-origin static GETs only");
 	} finally {
 		await browser.close();
 	}
