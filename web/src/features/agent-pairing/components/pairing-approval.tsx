@@ -28,13 +28,21 @@ function readPreview(preview: AgentPairPreview, code: string) {
 	return preview;
 }
 
-const results = {
+const results: Record<AgentPairStatus, string> = {
 	waiting: "Allowed. Waiting for Hermes to connect…",
+	connecting: "Hermes is connecting…",
 	connected: "Hermes connected",
 	denied: "Pairing cancelled",
 	expired: "Pairing link expired",
 	superseded: "Pairing request no longer applies",
 };
+
+function pairingHeading(phase: Phase, approvalAcknowledged: boolean) {
+	if (phase.kind !== "result") return "Connect Hermes";
+	if (phase.status === "waiting" && !approvalAcknowledged)
+		return "Connection not yet confirmed";
+	return results[phase.status];
+}
 
 export function PairingApproval({
 	server,
@@ -65,15 +73,14 @@ export function PairingApproval({
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState("");
 	const heading = useRef<HTMLHeadingElement>(null);
-	const waiting = phase.kind === "result" && phase.status === "waiting";
-	const headingText =
-		waiting && !approvalAcknowledged
-			? "Connection not yet confirmed"
-			: phase.kind === "result"
-				? results[phase.status]
-				: "Connect Hermes";
+	const status = phase.kind === "result" ? phase.status : undefined;
+	const waiting = status === "waiting";
+	const connecting = status === "connecting";
+	const polling = waiting || connecting;
+	const headingText = pairingHeading(phase, approvalAcknowledged);
 	useEffect(() => {
-		if (heading.current?.textContent === headingText) heading.current.focus();
+		const element = heading.current;
+		if (element?.textContent === headingText) element.focus();
 	}, [headingText]);
 
 	const preview = phase.kind === "review" ? phase.preview : undefined;
@@ -104,36 +111,41 @@ export function PairingApproval({
 		return () => window.clearTimeout(timer);
 	}, [expires, preview, busy]);
 	useEffect(() => {
-		if ((!waiting && phase.kind !== "checking") || busy) return;
+		if ((!polling && phase.kind !== "checking") || busy) return;
 		const request = new AbortController();
 		let timer: number | undefined;
 		async function poll() {
 			try {
-				const { status } = await server.call(
+				const { status: progress } = await server.call(
 					"agent_pair_progress",
 					{ user_code: code },
 					request.signal,
 				);
-				if (!Object.hasOwn(results, status))
+				if (!Object.hasOwn(results, progress))
 					throw new Error("Unexpected pairing status.");
-				setPhase({ kind: "result", status });
-				if (waiting && status === "waiting")
+				setNotice("");
+				setPhase({ kind: "result", status: progress });
+				if (polling && progress === status)
 					timer = window.setTimeout(poll, 5000);
 			} catch {
-				if (!request.signal.aborted) {
-					setNotice(
-						"The pairing result could not be confirmed. Nothing was retried.",
-					);
-					setPhase({ kind: "unavailable" });
+				if (request.signal.aborted) return;
+				if (connecting) {
+					setNotice("Could not check whether Hermes is ready. Still checking…");
+					timer = window.setTimeout(poll, 5000);
+					return;
 				}
+				setNotice(
+					"The pairing result could not be confirmed. Nothing was retried.",
+				);
+				setPhase({ kind: "unavailable" });
 			}
 		}
-		timer = window.setTimeout(poll, waiting ? 5000 : 0);
+		timer = window.setTimeout(poll, polling ? 5000 : 0);
 		return () => {
 			request.abort();
 			window.clearTimeout(timer);
 		};
-	}, [server, code, busy, waiting, phase.kind]);
+	}, [server, code, busy, polling, connecting, status, phase.kind]);
 
 	async function act(action: PairingAction) {
 		if (busy || switching) return;
@@ -163,7 +175,14 @@ export function PairingApproval({
 			);
 		} catch (error) {
 			if (!server.signal.aborted) {
-				if (error instanceof NoiseError && error.code !== "storage") {
+				if (
+					action === "cancel" &&
+					error instanceof NoiseError &&
+					error.code === "conflict"
+				) {
+					// The grant may have activated since the last progress receipt.
+					setPhase({ kind: "checking" });
+				} else if (error instanceof NoiseError && error.code !== "storage") {
 					if (action !== "cancel") {
 						setSubmitted(false);
 						recordAttempt();
@@ -276,7 +295,16 @@ export function PairingApproval({
 					</button>
 				</>
 			)}
-			{phase.kind === "result" && phase.status === "connected" && (
+			{connecting && (
+				<>
+					<p>
+						Hermes is authorized for this workspace but has not confirmed it is
+						ready to receive tasks.
+					</p>
+					{notice && <p role="status">{notice}</p>}
+				</>
+			)}
+			{status === "connected" && (
 				// biome-ignore lint/a11y/useValidAnchor: Navigates to the category, retaining the verified session on ordinary clicks.
 				<a
 					href="/#channel/general"
@@ -289,7 +317,7 @@ export function PairingApproval({
 					Send your first task
 				</a>
 			)}
-			{phase.kind === "result" && phase.status !== "connected" && !waiting && (
+			{status && status !== "connected" && !polling && (
 				<p>
 					If you still want to connect, ask Hermes to start a new pairing
 					request.

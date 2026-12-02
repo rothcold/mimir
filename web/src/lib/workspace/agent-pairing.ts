@@ -15,6 +15,7 @@ export type AgentPairPreview = {
 };
 export type AgentPairStatus =
 	| "waiting"
+	| "connecting"
 	| "connected"
 	| "denied"
 	| "expired"
