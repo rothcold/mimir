@@ -241,3 +241,53 @@ fn message_times_are_optional_v1_epoch_seconds() -> TestResult {
     assert_eq!(serde_json::to_value(decoded)?, update);
     Ok(())
 }
+
+#[test]
+fn hosted_onboarding_vectors_round_trip_and_prevent_pin_drift() -> TestResult {
+    let samples: Value = serde_json::from_str(include_str!("../vectors/host-onboarding-v1.json"))?;
+    for sample in array(&samples["outcomes"])? {
+        let decoded: Outcome = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(decoded)?, *sample);
+    }
+    let keys = v1::generate_keypair()?;
+    let pin: Key = keys
+        .public
+        .try_into()
+        .map_err(|_| "wrong public key size")?;
+    let secret: Key = keys
+        .private
+        .try_into()
+        .map_err(|_| "wrong private key size")?;
+    let (init, first) = Initiator::start(pin)?;
+    let mut responder = v1::responder(&secret)?;
+    responder.read_message(&first, &mut [])?;
+    let mut handshake = [0; v1::HANDSHAKE_PACKET];
+    responder.write_message(&[], &mut handshake)?;
+    let mut initiator = init.verify(&handshake).map_err(invalid_record)?;
+    let mut responder = responder.into_transport_mode()?;
+    for sample in array(&samples["requests"])? {
+        let decoded: Request = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(&decoded)?, *sample);
+        let mut expected = sample.clone();
+        if sample.get("pin").is_some() {
+            assert!(initiator.request(&decoded).is_err());
+            expected["pin"] = json!(pin);
+        }
+        let packet = initiator
+            .request(&serde_json::from_value(expected.clone())?)
+            .map_err(invalid_record)?;
+        let Record::Control(decoded): Record<Request> =
+            v1::open(&mut responder, &packet).map_err(invalid_record)?
+        else {
+            return Err("unexpected vector record".into());
+        };
+        assert_eq!(serde_json::to_value(decoded)?, expected);
+    }
+    let mut invalid = array(&samples["requests"])?
+        .last()
+        .ok_or("missing onboarding browser enrollment vector")?
+        .clone();
+    invalid["device"]["owner_token"] = json!("not-a-device-proof");
+    assert!(serde_json::from_value::<Request>(invalid).is_err());
+    Ok(())
+}
