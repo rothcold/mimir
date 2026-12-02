@@ -52,6 +52,7 @@ async function settingsPrompt(page, sentence, pairing) {
 	if (pairing) {
 		await command.waitFor();
 		assert.equal(await section.getByText(sentence, { exact: true }).count(), 1);
+		assert.equal((await section.innerText()).replace(/\s+/g, " ").trim(), `Connect agent ${sentence}`);
 		assert.equal(await section.getByRole("button").count(), 1);
 		assert.equal(await section.getByRole("link").count(), 0);
 		assert.equal(await section.locator("input,textarea").count(), 0);
@@ -132,6 +133,8 @@ async function main() {
 
 		stage = "connected Settings still contains only the setup sentence";
 		await settingsPrompt(page, sentence, true);
+		assert.equal(await page.getByText(pair.code, { exact: true }).count(), 0);
+		assert.equal(await page.getByText(pair.instance, { exact: true }).count(), 0);
 		stage = "unapproved replacement preview, no second permission click";
 		const replacement = await receive(directory, "replacement.json");
 		await preview(page, origin, replacement, "Replace and connect");
