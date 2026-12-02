@@ -1,7 +1,8 @@
 export const agentPairingCapability = "agent_pairing_v1";
 
 export const isPairingCode = (value: unknown): value is string =>
-	typeof value === "string" && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(value);
+	typeof value === "string" &&
+	/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(value);
 
 export type AgentPairPreview = {
 	instance_name: string;

@@ -41,10 +41,14 @@ export function useWorkspaceSession(
 		function readRoute() {
 			setPairing(takeAgentPairingRoute());
 		}
-		window.addEventListener("hashchange", readRoute);
+		function readFragment() {
+			// popstate may already have consumed the fragment for the same history traversal.
+			if (location.pathname === agentPairingPath && location.hash) readRoute();
+		}
+		window.addEventListener("hashchange", readFragment);
 		window.addEventListener("popstate", readRoute);
 		return () => {
-			window.removeEventListener("hashchange", readRoute);
+			window.removeEventListener("hashchange", readFragment);
 			window.removeEventListener("popstate", readRoute);
 		};
 	}, []);
