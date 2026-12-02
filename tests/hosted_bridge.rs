@@ -306,10 +306,11 @@ async fn claim_files_workspace_fifo_and_late_final_use_the_originating_handle() 
     let file_bytes = 2 * 64 * 1024;
     let (scope, token, chat) = state
         .run(move |host| {
-            let (store, files) = host.store_and_attachment_dir();
+            let store = host.store();
             store.create_account(USER, PASSWORD)?;
             let login = store.login_native(&PIN, USER, PASSWORD, "fixture phone")?;
             let token = store.issue_integration(&login.scope)?;
+            let (store, files) = host.device_attachment_storage(&login.scope)?;
             store.stage_attachment(
                 &login.scope,
                 false,

@@ -29,11 +29,20 @@ pub(super) async fn run() -> io::Result<()> {
                 .to_str()
                 .ok_or_else(|| io::Error::other("Invalid username"))?
                 .to_owned();
-            administer(Some(name)).await
+            administer(AccountAdministration::Create(name)).await
         }
-        [command] if command == "reset-password" => administer(None).await,
+        [command] if command == "reset-password" => {
+            administer(AccountAdministration::Reset(None)).await
+        }
+        [command, username] if command == "reset-password" => {
+            let name = username
+                .to_str()
+                .ok_or_else(|| io::Error::other("Invalid username"))?
+                .to_owned();
+            administer(AccountAdministration::Reset(Some(name))).await
+        }
         _ => Err(io::Error::other(
-            "Usage: rothcold-agent [noise-pin | create-account USERNAME | reset-password]",
+            "Usage: rothcold-agent [noise-pin | create-account USERNAME | reset-password [USERNAME]]",
         )),
     }
 }
@@ -100,7 +109,7 @@ async fn serve() -> io::Result<()> {
     };
     let state = HostedState::open(dsn, dir).await.map_err(service_error)?;
     state
-        .run(|host| noise::recover_hosted_paths(host.attachment_dir()))
+        .run(|host| host.recover_attachment_paths(noise::recover_hosted_paths))
         .await
         .map_err(service_error)?;
     let router = hosted_bridge::router(state.clone(), integration_host);
@@ -135,7 +144,12 @@ fn service_error(error: HostedError) -> io::Error {
     io::Error::other(error)
 }
 
-async fn administer(username: Option<String>) -> io::Result<()> {
+enum AccountAdministration {
+    Create(String),
+    Reset(Option<String>),
+}
+
+async fn administer(command: AccountAdministration) -> io::Result<()> {
     let dsn = required(DATABASE_URL)?;
     tokio::task::spawn_blocking(move || {
         let input = io::stdin();
@@ -154,9 +168,11 @@ async fn administer(username: Option<String>) -> io::Result<()> {
         }
         let password = password?;
         let mut store = open_database(&dsn).map_err(service_error)?;
-        match username {
-            Some(username) => store.create_account(&username, &password),
-            None => store.reset_password(&password),
+        match command {
+            AccountAdministration::Create(username) => store.create_account(&username, &password),
+            AccountAdministration::Reset(username) => {
+                store.reset_account_password(username.as_deref(), &password)
+            }
         }
         .map_err(service_error)
     })

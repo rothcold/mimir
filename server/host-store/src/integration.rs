@@ -1,7 +1,8 @@
 use crate::{
-    DeviceScope, Error, Result, Store,
+    AccountId, DeviceScope, Error, Result, Store,
     auth::{constant_eq, hash, now},
     random,
+    workspaces::lock_workspace,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use postgres::Transaction;
@@ -11,11 +12,18 @@ const PUSH_LIFETIME: i64 = 120;
 const MAX_PUSH_HANDLES: i64 = 16;
 
 pub struct Integration {
+    account: AccountId,
     pub(crate) generation: i64,
     pub(crate) epoch: i64,
     token: Key,
     pub(crate) connection: Key,
     push_only: bool,
+}
+
+impl Integration {
+    pub fn account(&self) -> AccountId {
+        self.account
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,20 +49,31 @@ impl Store {
     pub fn issue_integration(&mut self, scope: &DeviceScope) -> Result<String> {
         let raw = random::<32>()?;
         let verifier = hash(b"integration-token", &[&raw]);
-        self.with_device(scope, |tx| change_grant(tx, Some(&verifier)))?;
+        self.with_device(scope, |tx| {
+            change_grant(tx, scope.account(), Some(&verifier))
+        })?;
         Ok(URL_SAFE_NO_PAD.encode(raw))
     }
 
     pub fn revoke_integration(&mut self, scope: &DeviceScope) -> Result<()> {
-        self.with_device(scope, |tx| change_grant(tx, None))
+        self.with_device(scope, |tx| change_grant(tx, scope.account(), None))
     }
 
     /// Replaces a consumer, or issues an independent short-lived push-only handle.
     pub fn connect_integration(&mut self, token: &str, push_only: bool) -> Result<String> {
+        self.connect_integration_scoped(token, push_only)
+            .map(|(_, connection)| connection)
+    }
+
+    pub fn connect_integration_scoped(
+        &mut self,
+        token: &str,
+        push_only: bool,
+    ) -> Result<(AccountId, String)> {
         let token = verifier(b"integration-token", token)?;
         let raw = random::<32>()?;
         let connection = hash(b"integration-connection", &[&raw]);
-        self.transaction(|tx| {
+        let account = self.grant_transaction(&token, |tx, account| {
             grant(tx, &token)?;
             let time = now();
             if push_only {
@@ -80,9 +99,9 @@ impl Store {
                 crate::interrupt(tx)?;
             }
             touch(tx, !push_only)?;
-            Ok(())
+            Ok(account)
         })?;
-        Ok(URL_SAFE_NO_PAD.encode(raw))
+        Ok((account, URL_SAFE_NO_PAD.encode(raw)))
     }
 
     /// Authenticate both headers. Every operation also rechecks this lease at its commit boundary.
@@ -93,13 +112,14 @@ impl Store {
     ) -> Result<Integration> {
         let token = verifier(b"integration-token", token)?;
         let connection = verifier(b"integration-connection", connection)?;
-        self.transaction(|tx| {
+        self.grant_transaction(&token, |tx, account| {
             let (generation, epoch, expected) = grant(tx, &token)?;
             let push_only = !expected.is_some_and(|k| constant_eq(&connection, &k));
             if push_only {
                 check_push_handle(tx, &connection)?;
             }
             Ok(Integration {
+                account,
                 generation,
                 epoch,
                 token,
@@ -119,7 +139,7 @@ impl Store {
         integration: &Integration,
         f: impl FnOnce(&mut Transaction<'_>, &Integration) -> Result<T>,
     ) -> Result<T> {
-        self.transaction(|tx| {
+        self.transaction(integration.account, |tx| {
             authorize(tx, integration, false)?;
             f(tx, integration)
         })
@@ -131,7 +151,7 @@ impl Store {
         allow_push: bool,
         f: impl FnOnce(&mut Transaction<'_>, &Integration) -> Result<T>,
     ) -> Result<T> {
-        self.transaction(|tx| {
+        self.transaction(integration.account, |tx| {
             authorize(tx, integration, allow_push)?;
             let result = f(tx, integration)?;
             touch(tx, !integration.push_only)?;
@@ -139,16 +159,41 @@ impl Store {
         })
     }
 
-    /// Call once on starting the workspace service, never when opening a request connection.
-    pub fn recover_after_restart(&mut self) -> Result<()> {
-        self.transaction(|tx| {
-            tx.execute(
-                "UPDATE host_integration SET connection=NULL,epoch=epoch+1,consumer_seen=NULL WHERE singleton",
-                &[],
-            )?;
-            tx.execute("DELETE FROM host_push_handles", &[])?;
-            crate::interrupt(tx)
+    pub(crate) fn grant_transaction<T>(
+        &mut self,
+        token: &Key,
+        f: impl FnOnce(&mut Transaction<'_>, AccountId) -> Result<T>,
+    ) -> Result<T> {
+        self.control(|tx| {
+            let row = tx
+                .query_opt(
+                    "SELECT account FROM rothcold_host.grant_routes WHERE verifier=$1",
+                    &[&&token[..]],
+                )?
+                .ok_or(Error::Unauthorized)?;
+            let account = AccountId::from_database(row.get(0));
+            lock_workspace(tx, account)?;
+            f(tx, account)
         })
+    }
+
+    /// Call once on starting the hosted service, never when opening a request connection.
+    pub fn recover_after_restart(&mut self) -> Result<()> {
+        let mut after = None;
+        loop {
+            let page = self.workspace_page(after)?;
+            if page.is_empty() {
+                return Ok(());
+            }
+            for account in page {
+                self.transaction(account, |tx| {
+                    tx.execute("UPDATE host_integration SET connection=NULL,epoch=epoch+1,consumer_seen=NULL WHERE singleton", &[])?;
+                    tx.execute("DELETE FROM host_push_handles", &[])?;
+                    crate::interrupt(tx)
+                })?;
+                after = Some(account);
+            }
+        }
     }
 }
 
@@ -210,7 +255,15 @@ fn check_push_handle(tx: &mut Transaction<'_>, connection: &Key) -> Result<()> {
     }
     Ok(())
 }
-fn change_grant(tx: &mut Transaction<'_>, token: Option<&Key>) -> Result<()> {
+fn change_grant(tx: &mut Transaction<'_>, account: AccountId, token: Option<&Key>) -> Result<()> {
+    if let Some(token) = token {
+        tx.execute("INSERT INTO rothcold_host.grant_routes (account,verifier) VALUES ($1,$2) ON CONFLICT (account) DO UPDATE SET verifier=EXCLUDED.verifier", &[&account.as_uuid(), &&token[..]])?;
+    } else {
+        tx.execute(
+            "DELETE FROM rothcold_host.grant_routes WHERE account=$1",
+            &[&account.as_uuid()],
+        )?;
+    }
     tx.execute("UPDATE host_integration SET generation=generation+1,epoch=epoch+1,verifier=$1,connection=NULL,last_seen=NULL,consumer_seen=NULL WHERE singleton", &[&token.map(<[u8; 32]>::as_slice)])?;
     tx.execute("DELETE FROM host_push_handles", &[])?;
     crate::interrupt(tx)

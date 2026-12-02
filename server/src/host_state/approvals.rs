@@ -181,6 +181,11 @@ impl Approvals {
         }
     }
 
+    pub(super) fn has_live_cards(&mut self) -> bool {
+        self.prune();
+        !self.live.is_empty()
+    }
+
     fn prune(&mut self) {
         if self.poll.is_some_and(|at| at.elapsed() >= LIVE) {
             *self = Self::default();

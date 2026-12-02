@@ -47,6 +47,14 @@ impl Workspace {
             .env("ROTHCOLD_HOST_INTEGRATION_HOST", INTEGRATION_HOST);
         cmd
     }
+    fn attachments(&self) -> io::Result<PathBuf> {
+        let mut namespaces = fs::read_dir(self.dir.join("workspaces"))?;
+        let account = namespaces
+            .next()
+            .ok_or_else(|| io::Error::other("no fixture workspace"))??;
+        assert!(namespaces.next().is_none(), "one fixture workspace");
+        Ok(account.path().join("attachments"))
+    }
     fn pin(&self) -> io::Result<Key> {
         let output = self.command().arg("noise-pin").output()?;
         assert!(output.status.success(), "hosted noise-pin failed");
@@ -728,11 +736,7 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
         first.receive()?,
         Record::Control(Reply::UploadCancelled)
     ));
-    assert!(
-        fs::read_dir(workspace.dir.join("attachments"))?
-            .next()
-            .is_none()
-    );
+    assert!(fs::read_dir(workspace.attachments()?)?.next().is_none());
     let content = vec![0x7d; v1::CHUNK_BYTES + 37];
     let Reply::UploadComplete { attachment } =
         first.upload(v1::UploadPurpose::Turn, "../fixture.svg".into(), &content)?
@@ -898,7 +902,7 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
     drop(anonymous);
     drop(server);
     assert_private_tree(&workspace.dir)?;
-    let root = workspace.dir.join("attachments");
+    let root = workspace.attachments()?;
     assert_eq!(
         fs::read_dir(&root)?.count(),
         1,
