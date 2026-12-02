@@ -44,6 +44,30 @@ pub struct TitleJob {
     pub text: String,
 }
 
+pub enum IntegrationPoll {
+    Profile(crate::profile::ProfileRequest),
+    Turn(Option<Claim>),
+}
+
+fn reserve_turn(tx: &mut Transaction<'_>, i: &Integration) -> Result<Option<Claim>> {
+    let Some(row) = tx.query_opt("SELECT t.id,t.chat,t.text,c.title FROM host_turns t JOIN host_threads c ON c.id=t.chat WHERE t.state='queued' AND NOT EXISTS(SELECT 1 FROM host_turns p WHERE p.chat=t.chat AND ((p.seq<t.seq AND p.state='queued') OR p.state IN ('reserved','accepted','unknown'))) ORDER BY t.seq LIMIT 1", &[])? else { return Ok(None); };
+    let id = row.get(0);
+    let chat = row.get(1);
+    let claim_id = new_id()?;
+    tx.execute("UPDATE host_turns SET state='reserved',claim_id=$1,claim_generation=$2,claim_epoch=$3,claim_handle=$4,revision=nextval('host_revision') WHERE id=$5", &[&claim_id,&i.generation,&i.epoch,&&i.connection[..],&id])?;
+    let workspace_capability =
+        URL_SAFE_NO_PAD.encode(owner_capability(i, chat, id, claim_id)?.as_ref());
+    Ok(Some(Claim {
+        id,
+        claim_id,
+        chat,
+        text: row.get(2),
+        title: row.get(3),
+        attachments: attachments(tx, id)?,
+        workspace_capability,
+    }))
+}
+
 impl Store {
     pub fn enqueue(
         &mut self,
@@ -116,14 +140,37 @@ impl Store {
     }
 
     pub fn claim(&mut self, integration: &Integration) -> Result<Option<Claim>> {
-        self.with_integration(integration,false,|tx,i| {
-            let Some(row) = tx.query_opt("SELECT t.id,t.chat,t.text,c.title FROM host_turns t JOIN host_threads c ON c.id=t.chat WHERE t.state='queued' AND NOT EXISTS(SELECT 1 FROM host_turns p WHERE p.chat=t.chat AND ((p.seq<t.seq AND p.state='queued') OR p.state IN ('reserved','accepted','unknown'))) ORDER BY t.seq LIMIT 1", &[])? else { return Ok(None); };
-            let id = row.get(0);
-            let chat = row.get(1);
-            let claim_id = new_id()?;
-            tx.execute("UPDATE host_turns SET state='reserved',claim_id=$1,claim_generation=$2,claim_epoch=$3,claim_handle=$4,revision=nextval('host_revision') WHERE id=$5", &[&claim_id,&i.generation,&i.epoch,&&i.connection[..],&id])?;
-            let workspace_capability = URL_SAFE_NO_PAD.encode(owner_capability(i, chat, id, claim_id)?.as_ref());
-            Ok(Some(Claim { id, claim_id, chat, text: row.get(2), title: row.get(3), attachments: attachments(tx,id)?, workspace_capability }))
+        self.with_integration(integration, false, reserve_turn)
+    }
+
+    /// Commit the selected delivery and this consumer's successful poll together.
+    pub fn poll_integration(&mut self, integration: &Integration) -> Result<IntegrationPoll> {
+        self.with_integration_poll(integration, |tx, i| {
+            if let Some(sync) = crate::profile::send_profile_sync(tx, i)? {
+                return Ok(IntegrationPoll::Profile(sync));
+            }
+            Ok(IntegrationPoll::Turn(reserve_turn(tx, i)?))
+        })
+    }
+
+    /// Persist poll readiness only if the decision is still authorized on this exact lease.
+    /// The caller must not consume its transient decision until this transaction commits.
+    pub fn confirm_approval_poll(
+        &mut self,
+        integration: &Integration,
+        owner: &DeviceScope,
+        chat: Uuid,
+        turn: Uuid,
+    ) -> Result<()> {
+        if integration.account() != owner.account() {
+            return Err(Error::Unauthorized);
+        }
+        self.with_integration_poll(integration, |tx, i| {
+            crate::auth::check_device(tx, owner)?;
+            if wire_active_claim(tx, i, turn, true)?.get::<_, Uuid>("chat") != chat {
+                return Err(Error::Unauthorized);
+            }
+            Ok(())
         })
     }
 

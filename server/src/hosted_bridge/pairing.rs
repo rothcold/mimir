@@ -69,20 +69,15 @@ fn reply<T: Serialize>(result: Result<Json<T>, Failure>) -> Response {
     }
 }
 
-async fn body(state: &Bridge, req: Request, start: bool) -> Result<axum::body::Bytes, Failure> {
+async fn body(state: &Bridge, req: Request) -> Result<axum::body::Bytes, Failure> {
     let content_type = one(req.headers(), &header::CONTENT_TYPE).and_then(|s| s.split(';').next());
     if !content_type.is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json")) {
         return Err(Failure(StatusCode::UNSUPPORTED_MEDIA_TYPE));
     }
-    let source = client_ip(&req)?;
     let _permit = state
-        .bodies
+        .pairing_bodies
         .try_acquire()
         .map_err(|_| Failure(StatusCode::TOO_MANY_REQUESTS))?;
-    state
-        .host
-        .run(move |host| host.store().rate_pair_connector(source, start))
-        .await?;
     tokio::time::timeout(Duration::from_secs(5), to_bytes(req.into_body(), 1024))
         .await
         .map_err(|_| Failure(StatusCode::REQUEST_TIMEOUT))?
@@ -117,13 +112,17 @@ async fn start_request(state: Bridge, req: Request) -> Result<Json<Started>, Fai
         .host
         .pairing_origin()
         .ok_or(Failure(StatusCode::NOT_FOUND))?;
+    let source = client_ip(&req)?;
     let Start {
         platform: AgentPairPlatform::Hermes,
         instance_name,
-    } = decode(&body(&state, req, true).await?)?;
+    } = decode(&body(&state, req).await?)?;
     let pair = state
         .host
-        .run(move |host| host.store().start_pair(&instance_name))
+        .run_public_pairing(move |store| {
+            store.rate_pair_connector(source, true)?;
+            store.start_pair(&instance_name)
+        })
         .await?;
     Ok(Json(Started {
         device_code: pair.device_code,
@@ -135,12 +134,15 @@ async fn start_request(state: Bridge, req: Request) -> Result<Json<Started>, Fai
 }
 
 async fn poll_request(state: Bridge, req: Request) -> Result<Json<Polled>, Failure> {
-    let credential = token(req.headers());
-    let Poll {} = decode(&body(&state, req, false).await?)?;
-    let credential = credential?;
+    let source = client_ip(&req)?;
+    let credential = token(req.headers())?;
+    let Poll {} = decode(&body(&state, req).await?)?;
     let pair = state
         .host
-        .run(move |host| host.store().poll_pair(&credential))
+        .run_public_pairing(move |store| {
+            store.rate_pair_connector(source, false)?;
+            store.poll_pair(&credential)
+        })
         .await?;
     Ok(Json(match pair {
         PairPoll::Pending => Polled::Pending,

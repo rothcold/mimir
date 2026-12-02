@@ -100,28 +100,17 @@ impl Store {
         per_source: i32,
         total: i32,
     ) -> Result<()> {
-        let accepted = self.control(|tx| {
-            tx.query_one("SELECT pg_advisory_xact_lock(41351329266232511)", &[])?;
+        self.control(|tx| {
+            tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&match operation { "start" => 41351329266232511_i64, "poll" => 41351329266232512, _ => 41351329266232513 }])?;
             let time = now();
-            tx.execute(
-                "DELETE FROM rothcold_host.agent_pair_limits WHERE expires_at<=$1",
-                &[&time],
-            )?;
-            if !charge(tx, &format!("{operation}:global"), time, total)? {
-                return Ok(false);
+            tx.execute("DELETE FROM rothcold_host.agent_pair_limits WHERE expires_at<=$1 AND bucket LIKE $2", &[&time, &format!("{operation}:%")])?;
+            if !charge(tx, &format!("{operation}:source:{source}"), time, per_source)?
+                || !charge(tx, &format!("{operation}:global"), time, total)?
+            {
+                return Err(Error::RateLimited);
             }
-            charge(
-                tx,
-                &format!("{operation}:source:{source}"),
-                time,
-                per_source,
-            )
-        })?;
-        if accepted {
             Ok(())
-        } else {
-            Err(Error::RateLimited)
-        }
+        })
     }
 
     pub fn start_pair(&mut self, name: &str) -> Result<PairStart> {
@@ -247,7 +236,7 @@ impl Store {
                 _ if generation != Some(current_grant) => AgentPairProgress::Superseded,
                 "activated" => {
                     let current = tx.query_opt("SELECT 1 FROM host_integration i JOIN rothcold_host.agent_pair_connections c ON c.account=$1 AND c.generation=i.generation WHERE i.singleton AND i.generation=$2 AND i.connection IS NOT NULL AND c.ready_epoch=i.epoch", &[&account, &row.get::<_, Option<i64>>(2)])?;
-                    if current.is_some() { AgentPairProgress::Connected } else { AgentPairProgress::Waiting }
+                    if current.is_some() { AgentPairProgress::Connected } else { AgentPairProgress::Connecting }
                 }
                 _ if row.get::<_, i64>(1) <= now() => AgentPairProgress::Expired,
                 _ => AgentPairProgress::Waiting,

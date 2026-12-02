@@ -12,6 +12,7 @@
     {"type":"status","service":"rothcold-agent","version":1,"capabilities":["agent_pairing_v1"]},
     {"type":"agent_pair_preview","instance_name":"Fixture Gateway","platform":"hermes","user_code":"ABCD-WXYZ","expires_at":1800000600,"workspace":"fixture-owner","replacing":true,"generation":"00000000-0000-4000-8000-000000000001"},
     {"type":"agent_pair_progress","status":"waiting"},
+    {"type":"agent_pair_progress","status":"connecting"},
     {"type":"agent_pair_progress","status":"connected"},
     {"type":"agent_pair_progress","status":"denied"},
     {"type":"agent_pair_progress","status":"expired"},

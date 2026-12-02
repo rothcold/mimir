@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use rothcold_host_store::Error as HostedError;
-use rothcold_host_store::{AccountId, DeviceScope, Integration, Store, postgres};
+use rothcold_host_store::{AccountId, DeviceScope, Integration, IntegrationPoll, Store, postgres};
 use rothcold_noise_protocol::v1::{ApprovalChoice, SlashCatalog, TurnUpdate};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use uuid::Uuid;
@@ -15,15 +15,17 @@ use approvals::{ApprovalDecision, Approvals, MAX_LIVE_CARDS};
 use tokio::sync::{mpsc, oneshot};
 
 const WORKSPACE_QUEUE: usize = 16;
+const PAIRING_QUEUE: usize = 1;
 const LIVE_WORKSPACES: usize = 128;
 const CATALOG_LIFETIME: Duration = Duration::from_secs(30);
 
-type Operation = Box<dyn FnOnce(&mut HostedStore) + Send>;
+type Operation<T> = Box<dyn FnOnce(&mut T) + Send>;
 
-/// Hosted operations from both listeners share this serial, bounded executor.
+/// Authenticated operations share a serial workspace executor; public pairing has its own.
 #[derive(Clone)]
 pub struct HostedState {
-    queue: mpsc::Sender<Operation>,
+    queue: mpsc::Sender<Operation<HostedStore>>,
+    pairing_queue: Option<mpsc::Sender<Operation<Store>>>,
     pairing_origin: Option<Arc<str>>,
 }
 
@@ -33,6 +35,11 @@ pub struct HostedStore {
     legacy_file_account: Option<AccountId>,
     catalogs: HashMap<AccountId, (Instant, Integration, SlashCatalog)>,
     approvals: HashMap<AccountId, Approvals>,
+}
+
+pub(crate) enum DeliveryPoll {
+    Approval(ApprovalDecision),
+    Durable(IntegrationPoll),
 }
 
 impl HostedState {
@@ -45,8 +52,9 @@ impl HostedState {
         data_dir: PathBuf,
         pairing_origin: Option<String>,
     ) -> Result<Self, HostedError> {
-        let pairing_enabled = pairing_origin.is_some();
-        let (queue, mut jobs) = mpsc::channel::<Operation>(WORKSPACE_QUEUE);
+        let pairing_dsn = pairing_origin.as_ref().map(|_| dsn.clone());
+        let pairing_enabled = pairing_dsn.is_some();
+        let (queue, mut jobs) = mpsc::channel::<Operation<HostedStore>>(WORKSPACE_QUEUE);
         let (ready, initialized) = oneshot::channel();
         std::thread::Builder::new()
             .name("hosted-workspace".into())
@@ -84,8 +92,13 @@ impl HostedState {
             })
             .map_err(|_| HostedError::Storage)?;
         initialized.await.map_err(|_| HostedError::Storage)??;
+        let pairing_queue = match pairing_dsn {
+            Some(dsn) => Some(open_pairing_worker(dsn).await?),
+            None => None,
+        };
         Ok(Self {
             queue,
+            pairing_queue,
             pairing_origin: pairing_origin.map(Arc::from),
         })
     }
@@ -98,17 +111,70 @@ impl HostedState {
         &self,
         operation: impl FnOnce(&mut HostedStore) -> Result<T, HostedError> + Send + 'static,
     ) -> Result<T, HostedError> {
-        let (reply, result) = oneshot::channel();
-        self.queue
-            .try_send(Box::new(move |host| {
-                let _ = reply.send(operation(host));
-            }))
-            .map_err(|err| match err {
-                mpsc::error::TrySendError::Full(_) => HostedError::Limit,
-                mpsc::error::TrySendError::Closed(_) => HostedError::Storage,
-            })?;
-        result.await.map_err(|_| HostedError::Storage)?
+        submit(&self.queue, operation).await
     }
+
+    pub(crate) async fn run_public_pairing<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Store) -> Result<T, HostedError> + Send + 'static,
+    ) -> Result<T, HostedError> {
+        submit(
+            self.pairing_queue
+                .as_ref()
+                .ok_or(HostedError::Unauthorized)?,
+            operation,
+        )
+        .await
+    }
+}
+
+async fn submit<W, T: Send + 'static>(
+    queue: &mpsc::Sender<Operation<W>>,
+    operation: impl FnOnce(&mut W) -> Result<T, HostedError> + Send + 'static,
+) -> Result<T, HostedError> {
+    let (reply, result) = oneshot::channel();
+    queue
+        .try_send(Box::new(move |worker| {
+            let _ = reply.send(operation(worker));
+        }))
+        .map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => HostedError::Limit,
+            mpsc::error::TrySendError::Closed(_) => HostedError::Storage,
+        })?;
+    result.await.map_err(|_| HostedError::Storage)?
+}
+
+async fn open_pairing_worker(dsn: String) -> Result<mpsc::Sender<Operation<Store>>, HostedError> {
+    let (queue, mut jobs) = mpsc::channel::<Operation<Store>>(PAIRING_QUEUE);
+    let (ready, initialized) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("hosted-public-pairing".into())
+        .spawn(move || {
+            let initialize = || {
+                let mut config = database_config(&dsn)?;
+                config.application_name("rothcold-public-pairing");
+                let mut client = config.connect(postgres::NoTls)?;
+                client.batch_execute("SET lock_timeout='100ms'; SET statement_timeout='500ms'")?;
+                let mut store = Store::new(client);
+                store.install_pairing_schema()?;
+                Ok::<_, HostedError>(store)
+            };
+            match initialize() {
+                Ok(mut store) => {
+                    if ready.send(Ok(())).is_ok() {
+                        while let Some(job) = jobs.blocking_recv() {
+                            job(&mut store);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = ready.send(Err(err));
+                }
+            }
+        })
+        .map_err(|_| HostedError::Storage)?;
+    initialized.await.map_err(|_| HostedError::Storage)??;
+    Ok(queue)
 }
 
 impl HostedStore {
@@ -264,11 +330,11 @@ impl HostedStore {
         }
     }
 
-    pub(crate) fn poll_approvals(
+    pub(crate) fn poll_delivery(
         &mut self,
         integration: &Integration,
         cards: Vec<ApprovalCard>,
-    ) -> Result<Option<ApprovalDecision>, HostedError> {
+    ) -> Result<DeliveryPoll, HostedError> {
         self.store.check_integration(integration)?;
         approvals::validate(&cards)?;
         let account = integration.account();
@@ -287,7 +353,10 @@ impl HostedStore {
             return state.poll(&mut self.store, integration, cards);
         }
         if cards.is_empty() {
-            return Ok(None);
+            return self
+                .store
+                .poll_integration(integration)
+                .map(DeliveryPoll::Durable);
         }
         let mut state = Approvals::default();
         let result = state.poll(&mut self.store, integration, cards)?;
@@ -350,11 +419,15 @@ impl HostedStore {
 /// For local account administration only; call outside a Tokio reactor.
 /// Opening for administration must not interrupt the running consumer.
 pub fn open_database(dsn: &str) -> Result<Store, HostedError> {
-    let mut config: postgres::Config = dsn.parse().map_err(|_| HostedError::Storage)?;
-    config.connect_timeout(Duration::from_secs(5));
-    let mut store = Store::new(config.connect(postgres::NoTls)?);
+    let mut store = Store::new(database_config(dsn)?.connect(postgres::NoTls)?);
     store.migrate()?;
     Ok(store)
+}
+
+fn database_config(dsn: &str) -> Result<postgres::Config, HostedError> {
+    let mut config: postgres::Config = dsn.parse().map_err(|_| HostedError::Storage)?;
+    config.connect_timeout(Duration::from_secs(5));
+    Ok(config)
 }
 
 fn prepare_directory(path: &Path) -> Result<(), HostedError> {
