@@ -1,0 +1,340 @@
+import {
+	type ReactNode,
+	type SubmitEventHandler,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import { EmailCodeForm } from "../../../components/email-code-form.tsx";
+import { useSubmit } from "../../../hooks/use-submit.ts";
+import { NoiseError } from "../../../lib/noise/noise-link.ts";
+import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
+import type {
+	EmailChallenge,
+	GitHubProof,
+} from "../../../lib/workspace/onboarding.ts";
+import type { Report } from "../../../utils/report.ts";
+import {
+	type GitHubCallback,
+	githubNonce,
+	redirectToGitHub,
+} from "../model/github-callback.ts";
+
+type Stage =
+	| { page: "login" | "signup" | "github_callback" }
+	| { page: "signup_code"; email: string; challenge: EmailChallenge }
+	| { page: "github_username"; nonce: number[]; proof: GitHubProof };
+
+export function HostedSignIn({
+	client,
+	callback,
+	consumeCallback,
+	onEnrolled,
+	report,
+	busy: signInBusy,
+	children,
+}: {
+	client: WorkspaceClient;
+	callback?: GitHubCallback;
+	consumeCallback: () => void;
+	onEnrolled: () => void;
+	report: Report;
+	busy: boolean;
+	children: (actions: ReactNode, busy: boolean) => ReactNode;
+}) {
+	const [stage, setStage] = useState<Stage>({
+		page: callback ? "github_callback" : "login",
+	});
+	const callbackRef = useRef(callback);
+	const heading = useRef<HTMLHeadingElement>(null);
+	const previousPage = useRef(stage.page);
+	const { busy, submit } = useSubmit(report);
+	useEffect(() => {
+		const incoming = callbackRef.current;
+		callbackRef.current = undefined;
+		if (!incoming) return;
+		consumeCallback();
+		void (async () => {
+			try {
+				if ("cancelled" in incoming || incoming.scope !== client.key)
+					throw new Error();
+				const { nonce, state, code } = incoming;
+				incoming.code = "";
+				const proof = await client.onboarding("github_exchange", {
+					client_nonce: nonce,
+					state,
+					code,
+				});
+				if (client.signal.aborted) return;
+				if (proof.needs_username)
+					setStage({ page: "github_username", nonce, proof });
+				else {
+					await client.enrollGitHub({
+						client_nonce: nonce,
+						proof: proof.proof,
+					});
+					onEnrolled();
+				}
+			} catch {
+				if (!client.signal.aborted) {
+					setStage({ page: "login" });
+					report("GitHub sign-in did not complete. Start again to continue.");
+				}
+			}
+		})();
+	}, [client, consumeCallback, onEnrolled, report]);
+	useEffect(() => {
+		if (stage.page === "signup" || stage.page === "github_callback") {
+			heading.current?.focus();
+		} else if (stage.page === "login" && previousPage.current !== "login") {
+			document.querySelector<HTMLInputElement>("#gate #username")?.focus();
+		}
+		previousPage.current = stage.page;
+	}, [stage.page]);
+	function cancel() {
+		report("");
+		setStage({ page: "login" });
+	}
+	if (stage.page === "login")
+		return children(
+			<div className="rename-actions hosted-sign-in-actions">
+				<button
+					type="button"
+					className="quiet"
+					disabled={signInBusy || busy}
+					onClick={() => {
+						report("");
+						setStage({ page: "signup" });
+					}}
+				>
+					Create account
+				</button>
+				<form
+					method="post"
+					onSubmit={submit(async () => {
+						try {
+							const nonce = githubNonce();
+							const { url, expires_at } = await client.onboarding(
+								"github_begin",
+								{ client_nonce: nonce },
+							);
+							client.signal.throwIfAborted();
+							redirectToGitHub(client.key, nonce, url, expires_at);
+						} catch {
+							throw new Error(
+								"Could not open GitHub sign-in. Try again from this workspace.",
+							);
+						}
+					})}
+				>
+					<button type="submit" className="quiet" disabled={signInBusy || busy}>
+						Continue with GitHub
+					</button>
+				</form>
+			</div>,
+			busy,
+		);
+	if (stage.page === "github_callback")
+		return (
+			<section id="gate">
+				<p className="eyebrow">02 / Sign in</p>
+				<h1 ref={heading} tabIndex={-1}>
+					Finishing GitHub sign-in…
+				</h1>
+			</section>
+		);
+	if (stage.page === "github_username")
+		return (
+			<GitHubUsername
+				busy={busy}
+				cancel={cancel}
+				submit={submit(async (form) => {
+					if (Date.now() / 1000 >= stage.proof.expires_at) {
+						setStage({ page: "login" });
+						report("GitHub sign-in expired. Start again to choose a username.");
+						return;
+					}
+					const username = String(
+						new FormData(form).get("username") ?? "",
+					).trim();
+					try {
+						await client.enrollGitHub({
+							client_nonce: stage.nonce,
+							proof: stage.proof.proof,
+							username,
+						});
+					} catch (error) {
+						if (error instanceof NoiseError && error.code === "conflict")
+							throw new Error(
+								"That username is already taken. Choose another.",
+							);
+						if (error instanceof NoiseError && error.code === "invalid")
+							throw new Error(
+								"Choose a valid workspace username and try again.",
+							);
+						throw new Error(
+							"GitHub sign-in could not be completed. Cancel and start again.",
+						);
+					}
+					onEnrolled();
+				})}
+			/>
+		);
+	if (stage.page === "signup_code")
+		return (
+			<section id="gate">
+				<p className="eyebrow">02 / Create account</p>
+				<h1>Verify your email</h1>
+				<EmailCodeForm
+					key={`${stage.challenge.challenge}:${stage.challenge.resend_at}`}
+					email={stage.email}
+					expiresAt={stage.challenge.expires_at}
+					resendAt={stage.challenge.resend_at}
+					busy={busy}
+					onVerify={submit(async (form) => {
+						const code = String(new FormData(form).get("code") ?? "").trim();
+						form.reset();
+						await client.onboarding("signup_verify", {
+							challenge: stage.challenge.challenge,
+							code,
+						});
+						setStage({ page: "login" });
+						report(
+							"Email verified. Sign in with your new username and password.",
+						);
+					})}
+					onResend={submit(async () => {
+						const challenge = await client.onboarding("signup_resend", {
+							challenge: stage.challenge.challenge,
+						});
+						setStage({ ...stage, challenge });
+						report("A new verification code was sent.");
+					})}
+					onCancel={cancel}
+				/>
+			</section>
+		);
+	return (
+		<section id="gate">
+			<p className="eyebrow">02 / Create account</p>
+			<h1 ref={heading} tabIndex={-1}>
+				Create your account
+			</h1>
+			<p>Verify your email to open your personal workspace.</p>
+			<form
+				method="post"
+				onSubmit={submit(async (form) => {
+					const fields = new FormData(form);
+					const email = String(fields.get("email") ?? "").trim();
+					const request = client.onboarding("signup_begin", {
+						username: String(fields.get("username") ?? "").trim(),
+						password: String(fields.get("password") ?? ""),
+						email,
+					});
+					fields.delete("password");
+					const password = form.elements.namedItem("password");
+					if (password instanceof HTMLInputElement) password.value = "";
+					const challenge = await request;
+					setStage({ page: "signup_code", email, challenge });
+				})}
+			>
+				<div className="gate-field">
+					<label htmlFor="signup-username">Username</label>
+					<input
+						id="signup-username"
+						name="username"
+						autoComplete="username"
+						required
+						maxLength={128}
+					/>
+				</div>
+				<div className="gate-field">
+					<label htmlFor="signup-password">Password</label>
+					<input
+						id="signup-password"
+						name="password"
+						type="password"
+						autoComplete="new-password"
+						required
+						maxLength={512}
+					/>
+				</div>
+				<div className="gate-field">
+					<label htmlFor="signup-email">Email address</label>
+					<input
+						id="signup-email"
+						name="email"
+						type="email"
+						autoComplete="email"
+						required
+						maxLength={254}
+					/>
+				</div>
+				<div className="rename-actions">
+					<button type="submit" className="primary-action" disabled={busy}>
+						Send verification code
+					</button>
+					<button
+						type="button"
+						className="quiet"
+						disabled={busy}
+						onClick={cancel}
+					>
+						Cancel
+					</button>
+				</div>
+			</form>
+		</section>
+	);
+}
+
+function GitHubUsername({
+	busy,
+	cancel,
+	submit,
+}: {
+	busy: boolean;
+	cancel: () => void;
+	submit: SubmitEventHandler<HTMLFormElement>;
+}) {
+	const username = useRef<HTMLInputElement>(null);
+	useEffect(() => {
+		username.current?.focus();
+	}, []);
+	return (
+		<section id="gate">
+			<p className="eyebrow">02 / Sign in with GitHub</p>
+			<h1>Choose a workspace username</h1>
+			<p>
+				GitHub verified your identity. Choose a unique username for this
+				workspace; no email is needed.
+			</p>
+			<form method="post" onSubmit={submit}>
+				<div className="gate-field">
+					<label htmlFor="github-username">Workspace username</label>
+					<input
+						ref={username}
+						id="github-username"
+						name="username"
+						autoComplete="username"
+						required
+						maxLength={128}
+					/>
+				</div>
+				<div className="rename-actions">
+					<button type="submit" className="primary-action" disabled={busy}>
+						Open workspace
+					</button>
+					<button
+						type="button"
+						className="quiet"
+						disabled={busy}
+						onClick={cancel}
+					>
+						Cancel
+					</button>
+				</div>
+			</form>
+		</section>
+	);
+}

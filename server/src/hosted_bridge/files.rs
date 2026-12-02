@@ -111,8 +111,9 @@ pub(super) async fn attachment(
     let (transfer, mime) = state
         .host
         .run(move |host| {
+            let integration = credentials.authenticate(host)?;
             let mut transfer = Download {
-                credentials,
+                integration,
                 turn,
                 id,
                 offset: 0,
@@ -164,7 +165,7 @@ pub(super) async fn attachment(
 }
 
 struct Download {
-    credentials: Credentials,
+    integration: rothcold_host_store::Integration,
     turn: Uuid,
     id: Uuid,
     offset: u64,
@@ -176,9 +177,8 @@ impl Download {
         host: &mut crate::host_state::HostedStore,
         read: impl FnOnce(Attachment, File) -> Result<T, HostedError>,
     ) -> Result<T, HostedError> {
-        let integration = self.credentials.authenticate(host)?;
-        let (store, dir) = host.integration_attachment_storage(&integration)?;
-        store.with_wire_attachment(&integration, self.turn, self.id, |item| {
+        let (store, dir) = host.integration_attachment_storage(&self.integration)?;
+        store.with_wire_attachment(&self.integration, self.turn, self.id, |item| {
             if item.size == 0 || item.size > FILE_LIMIT {
                 return Err(HostedError::Storage);
             }

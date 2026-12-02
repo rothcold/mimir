@@ -13,6 +13,7 @@ import {
 	useWorkspaceInbox,
 } from "../features/inbox/index.ts";
 import { useWorkspaceProfile } from "../features/profile/index.ts";
+import { useAccountEmail } from "../features/settings/index.ts";
 import {
 	ArchivePane,
 	activeDirectory,
@@ -52,6 +53,7 @@ function WorkspacePane({
 	profile,
 	expireWorkspace,
 	category,
+	accountEmail,
 }: {
 	config: WorkspaceProps;
 	route: WorkspaceRoute;
@@ -62,6 +64,7 @@ function WorkspacePane({
 	profile: ReturnType<typeof useWorkspaceProfile>;
 	expireWorkspace: Report;
 	category: ReactNode;
+	accountEmail: ReturnType<typeof useAccountEmail>;
 }) {
 	const { server, report, mediaClient, changeServer } = config;
 	if (route.settings)
@@ -73,6 +76,7 @@ function WorkspacePane({
 				changeServer={changeServer}
 				profile={profile}
 				mediaClient={mediaClient}
+				accountEmail={accountEmail}
 			/>
 		);
 	if (route.inbox)
@@ -108,6 +112,7 @@ function WorkspacePane({
 
 export function WorkspacePage(config: WorkspaceProps) {
 	const { server, report, expire } = config;
+	const accountEmail = useAccountEmail(server, report);
 	const workspace = useRef<HTMLDivElement>(null);
 	const expireWorkspace = useCallback(
 		(message: string) => {
@@ -119,10 +124,10 @@ export function WorkspacePage(config: WorkspaceProps) {
 	const [searchOpen, setSearchOpen] = useState(false);
 	const obscured = drawerOpen || searchOpen;
 	const firstMessage = useRef<ComposerEditorHandle>(null);
-	const alerts = useBrowserAlerts(report);
+	const alerts = useBrowserAlerts(server, report);
 	const directory = useWorkspaceDirectory(server, report);
 	const active = activeDirectory(directory);
-	const history = useCategoryHistory(workspace, report);
+	const history = useCategoryHistory(workspace, server.deviceId, report);
 	const route = workspaceRoute(directory, history.selected);
 	const focus = useThreadFocus(
 		workspace,
@@ -132,11 +137,10 @@ export function WorkspacePage(config: WorkspaceProps) {
 	);
 	useFirstMessageFocus(workspace, history);
 	const inbox = useWorkspaceInbox(server, report, alerts);
-	const profile = useWorkspaceProfile(
-		server,
-		report,
-		route.settings ? "settings" : route.chat ? "thread" : "other",
-	);
+	let profileView: "settings" | "thread" | "other" = "other";
+	if (route.settings) profileView = "settings";
+	else if (route.chat) profileView = "thread";
+	const profile = useWorkspaceProfile(server, report, profileView);
 	useBackgroundAlerts(inbox.events, history.selected, obscured, alerts.notify);
 	const { unread, total } = unreadCounts(inbox.events);
 	const submission = useSubmit(report);
@@ -211,6 +215,7 @@ export function WorkspacePage(config: WorkspaceProps) {
 				profile={profile}
 				expireWorkspace={expireWorkspace}
 				category={category}
+				accountEmail={accountEmail}
 			/>
 		</div>
 	);

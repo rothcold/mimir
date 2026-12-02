@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { useSubmit } from "../../../hooks/use-submit.ts";
 import type { Device, WorkspaceClient } from "../../../lib/workspace/client.ts";
+import type { AccountEmail } from "../../../lib/workspace/onboarding.ts";
 import { failure, type Report } from "../../../utils/report.ts";
 import { AppearanceSettings } from "./appearance-settings.tsx";
+import { EmailSettings } from "./email-settings.tsx";
 import { IntegrationSettings } from "./integration-settings.tsx";
 import { PasswordSettings } from "./password-settings.tsx";
 
@@ -12,12 +14,16 @@ export function DeviceSettings({
 	report,
 	logout,
 	changeServer,
+	account,
+	updateAccount,
 	children,
 }: {
 	server: WorkspaceClient;
 	report: Report;
 	logout: Report;
 	changeServer?: () => void;
+	account?: AccountEmail;
+	updateAccount: (account: AccountEmail) => void;
 	children: ReactNode;
 }) {
 	const [devices, setDevices] = useState<Devices>();
@@ -25,7 +31,9 @@ export function DeviceSettings({
 	const integration =
 		server.selection.official && server.supports("hermes_integration_v1");
 	const passwordChange =
-		server.selection.official && server.supports("change_password_v1");
+		server.selection.official &&
+		server.supports("change_password_v1") &&
+		(!server.supportsAccountMetadata || account?.has_password === true);
 	useEffect(() => {
 		let active = true;
 		void server.devices().then(
@@ -54,6 +62,7 @@ export function DeviceSettings({
 						["appearance", "Appearance"],
 						["profile-heading", "Profile"],
 						...(integration ? [["integration-heading", "Integration"]] : []),
+						...(account ? [["email-heading", "Email address"]] : []),
 						...(passwordChange ? [["password-heading", "Password"]] : []),
 						["device-list", "Device sessions"],
 					].map(([id, name], i) => (
@@ -102,6 +111,13 @@ export function DeviceSettings({
 				<AppearanceSettings />
 				{children}
 				{integration && <IntegrationSettings server={server} report={report} />}
+				{account && (
+					<EmailSettings
+						server={server}
+						account={account}
+						onAccount={updateAccount}
+					/>
+				)}
 				{passwordChange && (
 					<PasswordSettings server={server} signedOut={logout} />
 				)}

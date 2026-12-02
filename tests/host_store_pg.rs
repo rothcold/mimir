@@ -9,6 +9,8 @@ use rothcold_host_store::{
 use rothcold_noise_protocol::v1;
 use uuid::Uuid;
 
+mod host_pg_schema;
+
 #[path = "host_store_isolation.rs"]
 mod isolation;
 
@@ -1317,7 +1319,7 @@ fn message_times_migrate_v5_and_project_distinct_idempotent_commits() -> TestRes
     let config = new_database()?;
     let mut db = config.connect(NoTls)?;
     let mut tx = db.transaction()?;
-    isolation::install_legacy(&mut tx, 5)?;
+    host_pg_schema::install_legacy(&mut tx, 5)?;
     tx.execute(
         "INSERT INTO host_account(singleton,username,salt,verifier) VALUES(true,$1,$2,$3)",
         &[&USER, &&[0_u8; 16][..], &&[0_u8; 32][..]],

@@ -2,7 +2,10 @@ import {
 	ProfileSettings,
 	type useWorkspaceProfile,
 } from "../features/profile/index.ts";
-import { DeviceSettings } from "../features/settings/index.ts";
+import {
+	DeviceSettings,
+	type useAccountEmail,
+} from "../features/settings/index.ts";
 import type { WorkspaceClient } from "../lib/workspace/client.ts";
 import type { Report } from "../utils/report.ts";
 export function SettingsPage({
@@ -12,6 +15,7 @@ export function SettingsPage({
 	changeServer,
 	profile,
 	mediaClient,
+	accountEmail,
 }: {
 	server: WorkspaceClient;
 	report: Report;
@@ -19,6 +23,7 @@ export function SettingsPage({
 	changeServer?: () => void;
 	profile: ReturnType<typeof useWorkspaceProfile>;
 	mediaClient: WorkspaceClient;
+	accountEmail: ReturnType<typeof useAccountEmail>;
 }) {
 	return (
 		<DeviceSettings
@@ -26,6 +31,8 @@ export function SettingsPage({
 			report={report}
 			logout={logout}
 			changeServer={changeServer}
+			account={accountEmail.account}
+			updateAccount={accountEmail.update}
 		>
 			<ProfileSettings
 				profile={profile.profile}

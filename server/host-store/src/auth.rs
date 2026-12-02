@@ -337,26 +337,25 @@ pub(crate) fn account_for_live_device_tx(
     tx: &mut Transaction<'_>,
     scope: &DeviceScope,
 ) -> Result<Uuid> {
-    lock_workspace(tx, scope.account)?;
-    check_device(tx, scope)?;
-    control_path(tx)?;
-    Ok(scope.account.as_uuid())
+    with_onboarding_workspace(tx, scope.account, |tx| {
+        check_device(tx, scope)?;
+        Ok(scope.account.as_uuid())
+    })
 }
 
 pub(crate) fn account_has_password_tx(
     tx: &mut Transaction<'_>,
     scope: &DeviceScope,
 ) -> Result<bool> {
-    lock_workspace(tx, scope.account)?;
-    check_device(tx, scope)?;
-    let has_password = tx
-        .query_one(
-            "SELECT salt IS NOT NULL FROM host_account WHERE singleton",
-            &[],
-        )?
-        .try_get(0)?;
-    control_path(tx)?;
-    Ok(has_password)
+    with_onboarding_workspace(tx, scope.account, |tx| {
+        check_device(tx, scope)?;
+        Ok(tx
+            .query_one(
+                "SELECT salt IS NOT NULL FROM host_account WHERE singleton",
+                &[],
+            )?
+            .try_get(0)?)
+    })
 }
 
 pub(crate) fn enroll_onboarding_native_tx(
@@ -368,20 +367,20 @@ pub(crate) fn enroll_onboarding_native_tx(
     let name = device_name(name)?;
     let credential = random()?;
     let account = AccountId::from_database(account);
-    lock_workspace(tx, account)?;
-    let (device, scope) = insert_device(
-        tx,
-        account,
-        pin,
-        "native",
-        hash(b"native-device", &[pin, &credential]),
-        name,
-    )?;
-    control_path(tx)?;
-    Ok(NativeLogin {
-        device,
-        credential,
-        scope,
+    with_onboarding_workspace(tx, account, |tx| {
+        let (device, scope) = insert_device(
+            tx,
+            account,
+            pin,
+            "native",
+            hash(b"native-device", &[pin, &credential]),
+            name,
+        )?;
+        Ok(NativeLogin {
+            device,
+            credential,
+            scope,
+        })
     })
 }
 
@@ -394,10 +393,20 @@ pub(crate) fn enroll_onboarding_browser_tx(
     let name = device_name(name)?;
     let verifier = proof.verify(None)?;
     let account = AccountId::from_database(account);
-    lock_workspace(tx, account)?;
-    let result = insert_device(tx, account, proof.pin, "browser", verifier, name)?;
+    with_onboarding_workspace(tx, account, |tx| {
+        insert_device(tx, account, proof.pin, "browser", verifier, name)
+    })
+}
+
+fn with_onboarding_workspace<T>(
+    tx: &mut Transaction<'_>,
+    account: AccountId,
+    operation: impl FnOnce(&mut Transaction<'_>) -> Result<T>,
+) -> Result<T> {
     control_path(tx)?;
-    Ok(result)
+    let result = lock_workspace(tx, account).and_then(|()| operation(tx));
+    let restore = control_path(tx);
+    result.and_then(|value| restore.map(|()| value))
 }
 
 fn insert_device(
@@ -550,3 +559,7 @@ pub(crate) fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     use subtle::ConstantTimeEq;
     bool::from(a.ct_eq(b))
 }
+
+#[cfg(test)]
+#[path = "../../../tests/host_store_onboarding_transactions.rs"]
+mod onboarding_transactions_tests;

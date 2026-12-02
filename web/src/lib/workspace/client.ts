@@ -32,6 +32,14 @@ import type {
 	TurnUpdate,
 	WorkspaceDirectory,
 } from "./models.ts";
+import {
+	type AccountEmailCommands,
+	accountEmailOutcomes,
+	hostedAccountMetadata,
+	hostedRegistration,
+	type OnboardingRequests,
+	onboardingOutcomes,
+} from "./onboarding.ts";
 
 export type IntegrationStatus = { bound: boolean; last_seen: number | null };
 export type Device = {
@@ -57,7 +65,7 @@ export type IdentityPatch = {
 type Archived<T extends { archived: 0 | 1 }> = Omit<T, "archived"> & {
 	archived: boolean;
 };
-type Commands = {
+type Commands = AccountEmailCommands & {
 	categories: [
 		{ include_archived: boolean; after?: string | null },
 		"categories",
@@ -152,6 +160,7 @@ type Commands = {
 	logout: [object, "ok", object];
 };
 const outcomes: { [K in keyof Commands]: Commands[K][1] } = {
+	...accountEmailOutcomes,
 	categories: "categories",
 	threads: "threads",
 	history: "history",
@@ -192,6 +201,7 @@ const reads = new Set<keyof Commands>([
 	"slash_catalog",
 	"devices",
 	"integration_status",
+	"account_email",
 ]);
 export type ConnectionLoss = { uncertain: boolean };
 class LocalFileError extends Error {}
@@ -216,6 +226,24 @@ async function pages<T>(
 		}
 	} while (after !== null);
 	return items;
+}
+
+async function createBrowserDevice() {
+	const keys = await crypto.subtle.generateKey(
+		{ name: "ECDSA", namedCurve: "P-256" },
+		false,
+		["sign", "verify"],
+	);
+	const publicKey = new Uint8Array(
+		await crypto.subtle.exportKey("raw", keys.publicKey),
+	);
+	if (
+		publicKey.length !== 65 ||
+		publicKey[0] !== 4 ||
+		keys.privateKey.extractable
+	)
+		throw new Error("Could not create a non-extractable browser device key.");
+	return { publicKey: Array.from(publicKey), privateKey: keys.privateKey };
 }
 
 async function browserProof(
@@ -282,6 +310,9 @@ export class WorkspaceClient {
 	}
 	get authorized() {
 		return Boolean(this.#device);
+	}
+	get deviceId() {
+		return this.#device?.id;
 	}
 	onExpired(listener?: (error: SessionExpired) => void) {
 		this.#onExpired = listener;
@@ -398,6 +429,95 @@ export class WorkspaceClient {
 		if (result.device.id !== device.id)
 			throw new Error("Invalid restored device receipt.");
 	}
+	get supportsOnboarding() {
+		return Boolean(
+			this.selection.official && this.supports(hostedRegistration),
+		);
+	}
+	get supportsAccountMetadata() {
+		return Boolean(
+			this.selection.official &&
+				(this.supports(hostedAccountMetadata) || this.supportsOnboarding),
+		);
+	}
+	async #onboardingLink() {
+		this.signal.throwIfAborted();
+		if (this.authorized || !this.supportsOnboarding)
+			throw new Error("This verified workspace does not offer public sign-in.");
+		const link = this.#link?.open ? this.#link : await this.#verifyService();
+		if (!this.supportsOnboarding)
+			throw new Error("Public sign-in is unavailable.");
+		return link;
+	}
+	async onboarding<K extends keyof OnboardingRequests>(
+		type: K,
+		fields: OnboardingRequests[K][0],
+	) {
+		const clear = () => {
+			if ("password" in fields) fields.password = "";
+			if ("code" in fields) fields.code = "";
+		};
+		try {
+			const link = await this.#onboardingLink();
+			const reply = link.outcome(
+				Object.assign(fields, { type, pin: this.#pin }),
+				onboardingOutcomes[type],
+			);
+			clear();
+			return (await reply) as OnboardingRequests[K][2] & { type: string };
+		} finally {
+			clear();
+		}
+	}
+	async #finishEnrollment(
+		link: NoiseLink,
+		device: Omit<BrowserDevice, "id">,
+		receipt: Device,
+	) {
+		this.signal.throwIfAborted();
+		try {
+			await saveDevice(this.key, { ...device, id: receipt.id });
+			const saved = await loadDevice(this.key);
+			if (!saved || saved.id !== receipt.id)
+				throw new Error("Device key not stored.");
+			if (this.signal.aborted) {
+				await removeDevice(this.key, receipt.id);
+				return;
+			}
+			this.#device = saved;
+		} catch {
+			throw new Error(
+				"The server enrolled a device, but its key could not be saved securely. Revoke the orphaned device by name and ID before retrying.",
+			);
+		}
+		if (!link.open) {
+			this.#lost();
+			throw lost();
+		}
+	}
+	async enrollGitHub(fields: {
+		client_nonce: number[];
+		proof: string;
+		username?: string;
+	}) {
+		const link = await this.#onboardingLink();
+		const device = await createBrowserDevice();
+		const message = {
+			...fields,
+			type: "github_enroll",
+			pin: this.#pin,
+			device: {
+				type: "browser",
+				name: "Web browser",
+				...(await browserProof(link, device)),
+			},
+		};
+		const result = (await link.outcome(message, "device")) as {
+			type: string;
+			device: Device;
+		};
+		await this.#finishEnrollment(link, device, result.device);
+	}
 	async enroll(
 		credentials:
 			| { owner_token: string }
@@ -416,22 +536,7 @@ export class WorkspaceClient {
 					"The selected server does not accept this sign-in method.",
 				);
 			link = this.#link?.open ? this.#link : await this.#verifyService();
-			const keys = await crypto.subtle.generateKey(
-				{ name: "ECDSA", namedCurve: "P-256" },
-				false,
-				["sign", "verify"],
-			);
-			const key = new Uint8Array(
-				await crypto.subtle.exportKey("raw", keys.publicKey),
-			);
-			if (key.length !== 65 || key[0] !== 4 || keys.privateKey.extractable)
-				throw new Error(
-					"Could not create a non-extractable browser device key.",
-				);
-			const device = {
-				publicKey: Array.from(key),
-				privateKey: keys.privateKey,
-			};
+			const device = await createBrowserDevice();
 			const message = Object.assign(credentials, {
 				type: passwordLogin ? "register_browser_password" : "register_browser",
 				pin: this.#pin,
@@ -443,21 +548,7 @@ export class WorkspaceClient {
 			// reference now without claiming to erase the JavaScript string.
 			clearCredentials();
 			const result = (await outcome) as { type: string; device: Device };
-			try {
-				await saveDevice(this.key, { ...device, id: result.device.id });
-				const saved = await loadDevice(this.key);
-				if (!saved || saved.id !== result.device.id)
-					throw new Error("Device key not stored.");
-				this.#device = saved;
-			} catch {
-				throw new Error(
-					"The server enrolled a device, but its key could not be saved securely. Revoke the orphaned device by name and ID before retrying.",
-				);
-			}
-			if (!link.open) {
-				this.#lost();
-				throw lost();
-			}
+			await this.#finishEnrollment(link, device, result.device);
 		} catch (error) {
 			link?.close();
 			if (
@@ -581,6 +672,25 @@ export class WorkspaceClient {
 		} finally {
 			clear();
 		}
+	}
+
+	verifyAccountEmail(fields: AccountEmailCommands["email_bind_verify"][0]) {
+		return this.#run(
+			async (link) => {
+				const receipt = link.outcome(
+					Object.assign(fields, { type: "email_bind_verify" }),
+					accountEmailOutcomes.email_bind_verify,
+				);
+				fields.code = "";
+				return (await receipt) as {
+					type: string;
+				} & AccountEmailCommands["email_bind_verify"][2];
+			},
+			undefined,
+			true,
+		).finally(() => {
+			fields.code = "";
+		});
 	}
 
 	call<K extends keyof Commands>(

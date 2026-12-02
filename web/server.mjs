@@ -52,6 +52,19 @@ assets.set("/backends.json", {
 	body: JSON.stringify(publicConfig),
 });
 
+function isGitHubCallback(target) {
+	if (!publicConfig.official || !target.startsWith("/?")) return false;
+	const params = new URLSearchParams(target.slice(2));
+	return (
+		(params.has("code") || params.has("error") || params.has("state")) &&
+		[...params.keys()].every((key) =>
+			["code", "state", "error", "error_description", "error_uri"].includes(
+				key,
+			),
+		)
+	);
+}
+
 const only = (req, key, value) => {
 	const values = req.headersDistinct[key];
 	return values?.length === 1 && values[0] === value;
@@ -67,7 +80,9 @@ const server = createServer(
 		res.setHeader("Referrer-Policy", "no-referrer");
 		res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 		res.setHeader("Cache-Control", "no-store");
-		const asset = req.method === "GET" && assets.get(req.url);
+		const asset =
+			req.method === "GET" &&
+			assets.get(isGitHubCallback(req.url) ? "/" : req.url);
 		if (!only(req, "host", origin.host)) res.writeHead(403).end();
 		else if (asset)
 			res.writeHead(200, { "Content-Type": asset.type }).end(asset.body);

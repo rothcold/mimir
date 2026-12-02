@@ -1,4 +1,4 @@
-import type { SubmitEventHandler } from "react";
+import type { ReactNode, SubmitEventHandler } from "react";
 import type { Backend } from "../lib/workspace/backend.ts";
 export function LoginPage({
 	backend,
@@ -6,12 +6,14 @@ export function LoginPage({
 	busy,
 	submit,
 	changeServer,
+	children,
 }: {
 	backend: Backend;
 	official: boolean;
 	busy: boolean;
 	submit: SubmitEventHandler<HTMLFormElement>;
 	changeServer?: () => void;
+	children?: ReactNode;
 }) {
 	return (
 		<section id="gate">
@@ -83,6 +85,7 @@ export function LoginPage({
 					)}
 				</div>
 			</form>
+			{children}
 		</section>
 	);
 }

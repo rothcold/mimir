@@ -1,10 +1,17 @@
+import { useCallback, useState } from "react";
 import { MeridianMark, OrbitalPlate } from "../components/orbital.tsx";
-import { useWorkspaceSession } from "../features/auth/index.ts";
+import {
+	type GitHubCallback,
+	HostedSignIn,
+	useWorkspaceSession,
+} from "../features/auth/index.ts";
 import { ConnectPage } from "../pages/connect-page.tsx";
 import { LoginPage } from "../pages/login-page.tsx";
 import { ReconnectPage } from "../pages/reconnect-page.tsx";
 import { WorkspacePage } from "../pages/workspace-page.tsx";
-export function App() {
+export function App({ callback }: { callback?: GitHubCallback }) {
+	const [githubCallback, setGitHubCallback] = useState(callback);
+	const consumeCallback = useCallback(() => setGitHubCallback(undefined), []);
 	const {
 		gate,
 		backends,
@@ -28,7 +35,13 @@ export function App() {
 		reportWorkspace,
 		choose,
 		openOfficial,
-	} = useWorkspaceSession();
+		enterWorkspace,
+		report,
+	} = useWorkspaceSession(Boolean(callback));
+	const loginClient = gate.page === "login" ? gate.client : undefined;
+	const enrolled = useCallback(() => {
+		if (loginClient) enterWorkspace(loginClient, true);
+	}, [enterWorkspace, loginClient]);
 	return (
 		<>
 			{gate.page !== "workspace" && (
@@ -48,7 +61,7 @@ export function App() {
 				{gate.page !== "workspace" && <OrbitalPlate />}
 				{gate.page === "workspace" && (
 					<WorkspacePage
-						key={gate.client.key}
+						key={`${gate.client.key}:${gate.client.deviceId}`}
 						server={gate.client}
 						mediaClient={gate.client}
 						attachmentDrafts={attachmentDrafts}
@@ -87,15 +100,37 @@ export function App() {
 						})}
 					/>
 				)}
-				{gate.page === "login" && (
-					<LoginPage
-						backend={gate.client.selection.backend}
-						official={!!gate.client.selection.official}
-						busy={busy}
-						submit={submit(signIn)}
-						changeServer={changeServer}
-					/>
-				)}
+				{loginClient &&
+					(loginClient.supportsOnboarding ? (
+						<HostedSignIn
+							client={loginClient}
+							callback={githubCallback}
+							consumeCallback={consumeCallback}
+							onEnrolled={enrolled}
+							report={report}
+							busy={busy}
+						>
+							{(actions, onboardingBusy) => (
+								<LoginPage
+									backend={loginClient.selection.backend}
+									official
+									busy={busy || onboardingBusy}
+									submit={submit(signIn)}
+									changeServer={changeServer}
+								>
+									{actions}
+								</LoginPage>
+							)}
+						</HostedSignIn>
+					) : (
+						<LoginPage
+							backend={loginClient.selection.backend}
+							official={!!loginClient.selection.official}
+							busy={busy}
+							submit={submit(signIn)}
+							changeServer={changeServer}
+						/>
+					))}
 				<p id="notice" role="status">
 					{notice}
 				</p>

@@ -18,7 +18,14 @@ const USER: &str = "fixture-owner";
 const PASSWORD: &str = "synthetic hosted passphrase";
 const PIN: [u8; 32] = [29; 32];
 
+mod host_pg_schema;
+
 async fn hosted() -> (TempDir, HostedState, Router) {
+    let (temp, state, app, _) = hosted_with_dsn().await;
+    (temp, state, app)
+}
+
+async fn hosted_with_dsn() -> (TempDir, HostedState, Router, String) {
     let socket = std::env::var("ROTHCOLD_HOST_TEST_PG_SOCKET")
         .expect("run script/test-host-bridge for disposable PostgreSQL 17");
     let database = format!("bridge_{}", Uuid::new_v4().simple());
@@ -38,14 +45,12 @@ async fn hosted() -> (TempDir, HostedState, Router) {
     .await
     .expect("database setup worker");
     let temp = tempfile::tempdir().expect("disposable working directory");
-    let state = HostedState::open(
-        format!("host={socket} user=postgres dbname={database}"),
-        temp.path().join("private"),
-    )
-    .await
-    .expect("open hosted workspace");
+    let dsn = format!("host={socket} user=postgres dbname={database}");
+    let state = HostedState::open(dsn.clone(), temp.path().join("private"))
+        .await
+        .expect("open hosted workspace");
     let app = router(state.clone(), Authority::from_static(AUTHORITY));
-    (temp, state, app)
+    (temp, state, app, dsn)
 }
 
 fn request(route: &str, token: &str, connection: Option<&str>, json: Value) -> Request<Body> {
@@ -914,4 +919,241 @@ async fn approvals_require_the_exact_live_update_device_and_advertised_choice() 
         })
         .await
         .expect("replacement consumer cannot inherit dormant card");
+}
+
+#[tokio::test]
+async fn account_bound_ingress_keeps_identical_ids_files_profiles_and_live_decisions_private() {
+    use rothcold_host_store::Error;
+    use rothcold_noise_protocol::v1::{ApprovalChoice, IdentityPatch};
+    use std::sync::Arc;
+
+    const OTHER: &str = "fixture-other-owner";
+    let (temp, state, app, dsn) = hosted_with_dsn().await;
+    let login_a = state
+        .run(|host| {
+            host.store().create_account(USER, PASSWORD)?;
+            host.store()
+                .login_native(&PIN, USER, PASSWORD, "first account")
+        })
+        .await
+        .expect("bootstrap one account");
+    let source = login_a.scope.account().as_uuid();
+    tokio::task::spawn_blocking(move || -> Result<Uuid, postgres::Error> {
+        // Fixture seeding without an unverified public account-creation API.
+        let mut db = postgres::Client::connect(&dsn, postgres::NoTls)?;
+        host_pg_schema::seed_password_account(&mut db, OTHER, source)
+    })
+    .await
+    .expect("fixture seed worker")
+    .expect("fixture second directory namespace");
+
+    let turn = Uuid::new_v4();
+    let shared_file = Uuid::new_v4();
+    let a_only = Uuid::new_v4();
+    let a = Arc::new(login_a.scope);
+    let seed_a = a.clone();
+    let (b, token_a, token_b) = state
+        .run(move |host| {
+            let b = Arc::new(
+                host.store()
+                    .login_native(&PIN, OTHER, PASSWORD, "other account")?
+                    .scope,
+            );
+            assert!(!host.store().integration_status(&b)?.bound);
+            let mut tokens = Vec::new();
+            for (scope, name, bytes, files) in [
+                (&seed_a, "owner A", b"A", vec![shared_file, a_only]),
+                (&b, "owner B", b"B", vec![shared_file]),
+            ] {
+                let (store, path) = host.device_attachment_storage(scope)?;
+                store.update_profile(
+                    scope,
+                    Some(IdentityPatch {
+                        name: Some(name.to_owned()),
+                        avatar: None,
+                    }),
+                    None,
+                )?;
+                for id in &files {
+                    store.stage_attachment(
+                        scope,
+                        false,
+                        Upload {
+                            id: *id,
+                            filename: "fixture.txt",
+                            mime: "application/octet-stream",
+                            kind: "file",
+                            size: 1,
+                        },
+                        || {
+                            std::fs::write(path.join(id.to_string()), bytes)
+                                .map_err(|_| Error::Storage)
+                        },
+                    )?;
+                }
+                assert_eq!(
+                    store
+                        .enqueue(
+                            scope,
+                            Enqueue::Start { channel: "general" },
+                            turn,
+                            name,
+                            &files
+                        )?
+                        .chat,
+                    turn
+                );
+                tokens.push(store.issue_integration(scope)?);
+            }
+            let token_b = tokens.pop().ok_or(Error::Storage)?;
+            let token_a = tokens.pop().ok_or(Error::Storage)?;
+            Ok((b, token_a, token_b))
+        })
+        .await
+        .expect("independent profiles, file bytes, and grants");
+    assert_ne!(a.account(), b.account());
+    assert!(!temp.path().join("private/attachments").exists());
+    let connection_a = connect(&app, &token_a).await;
+    let connection_b = connect(&app, &token_b).await;
+    for (token, connection, expected) in [
+        (&token_a, &connection_a, "owner A"),
+        (&token_b, &connection_b, "owner B"),
+    ] {
+        let claimed = claim(&app, token, connection).await;
+        assert_eq!(claimed["id"], json!(turn));
+        assert_eq!(claimed["text"], expected);
+        command(
+            &app,
+            token,
+            connection,
+            "admission",
+            json!({"id":turn,"accepted":true}),
+            StatusCode::OK,
+        )
+        .await;
+    }
+    for (token, connection, id, expected, body) in [
+        (
+            &token_a,
+            &connection_a,
+            shared_file,
+            StatusCode::OK,
+            &b"A"[..],
+        ),
+        (
+            &token_b,
+            &connection_b,
+            shared_file,
+            StatusCode::OK,
+            &b"B"[..],
+        ),
+        (
+            &token_b,
+            &connection_b,
+            a_only,
+            StatusCode::NOT_FOUND,
+            &b""[..],
+        ),
+        (
+            &token_a,
+            &connection_b,
+            shared_file,
+            StatusCode::UNAUTHORIZED,
+            &b""[..],
+        ),
+    ] {
+        let request = file_request(&format!("attachments/{id}"), token, connection, Some(turn))
+            .body(Body::empty())
+            .expect("fixture file read");
+        let response = app.clone().oneshot(request).await.expect("file response");
+        assert_eq!(response.status(), expected);
+        assert_eq!(
+            to_bytes(response.into_body(), 1024)
+                .await
+                .expect("file body"),
+            body
+        );
+    }
+    let prompt = Uuid::new_v4().to_string();
+    let approval =
+        json!({"backend":"hermes","approvals":[{"id":prompt,"chat":turn,"choices":["once"]}]});
+    command(&app, &token_a, &connection_a, "update", json!({"chat":turn,"turn":turn,"id":prompt,"kind":"progress","text":"Account A live prompt"}), StatusCode::OK).await;
+    command(
+        &app,
+        &token_a,
+        &connection_a,
+        "claim",
+        approval.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    command(
+        &app,
+        &token_a,
+        &connection_a,
+        "slash-catalog",
+        json!({"catalog":{"commands":["only-a"],"skills":[]}}),
+        StatusCode::OK,
+    )
+    .await;
+    command(
+        &app,
+        &token_b,
+        &connection_b,
+        "slash-catalog",
+        json!({"catalog":{"commands":["only-b"],"skills":[]}}),
+        StatusCode::OK,
+    )
+    .await;
+    let denied = b.clone();
+    let allowed = a.clone();
+    let id = prompt.clone();
+    state
+        .run(move |host| {
+            assert_eq!(host.store().profile(&denied)?.owner.name, "owner B");
+            assert_eq!(host.store().profile(&allowed)?.owner.name, "owner A");
+            assert_eq!(
+                host.slash_catalog(&denied)?.ok_or(Error::Missing)?.commands,
+                ["only-b"]
+            );
+            assert_eq!(
+                host.slash_catalog(&allowed)?
+                    .ok_or(Error::Missing)?
+                    .commands,
+                ["only-a"]
+            );
+            assert!(host.live_approvals(&denied, turn, turn)?.is_empty());
+            assert!(matches!(
+                host.decide_approval(denied, turn, &id, ApprovalChoice::Once),
+                Err(Error::Conflict(_))
+            ));
+            host.decide_approval(allowed, turn, &id, ApprovalChoice::Once)
+        })
+        .await
+        .expect("only A can see and decide A's approval");
+    let replacement_b = connect(&app, &token_b).await;
+    assert_eq!(
+        command(
+            &app,
+            &token_b,
+            &replacement_b,
+            "claim",
+            approval.clone(),
+            StatusCode::OK
+        )
+        .await,
+        Value::Null
+    );
+    assert_eq!(
+        command(
+            &app,
+            &token_a,
+            &connection_a,
+            "claim",
+            approval,
+            StatusCode::OK
+        )
+        .await,
+        json!({"approval":prompt,"chat":turn,"choice":"once"})
+    );
 }

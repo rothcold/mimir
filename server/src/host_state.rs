@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 mod approvals;
 pub(crate) use approvals::ApprovalCard;
-use approvals::{ApprovalDecision, Approvals};
+use approvals::{ApprovalDecision, Approvals, MAX_LIVE_CARDS};
 use tokio::sync::{mpsc, oneshot};
 
 const WORKSPACE_QUEUE: usize = 16;
@@ -126,8 +126,10 @@ impl HostedStore {
             for account in page {
                 // Never walk an unrecognized namespace, or create one just to recover it.
                 let dir = self.attachment_path(account);
-                if dir.try_exists().map_err(|_| HostedError::Storage)? {
-                    recover(&self.attachment_dir(account)?)?;
+                match fs::symlink_metadata(&dir) {
+                    Ok(_) => recover(&self.attachment_dir(account)?)?,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => return Err(HostedError::Storage),
                 }
                 after = Some(account);
             }
@@ -237,20 +239,28 @@ impl HostedStore {
         cards: Vec<ApprovalCard>,
     ) -> Result<Option<ApprovalDecision>, HostedError> {
         self.store.check_integration(integration)?;
-        self.approvals.retain(|_, state| state.has_live_cards());
+        approvals::validate(&cards)?;
         let account = integration.account();
+        let mut other_cards = 0;
+        self.approvals.retain(|id, state| {
+            let count = state.live_card_count();
+            if *id != account {
+                other_cards += count;
+            }
+            count > 0
+        });
+        if other_cards + cards.len() > MAX_LIVE_CARDS {
+            return Err(HostedError::Limit);
+        }
         if let Some(state) = self.approvals.get_mut(&account) {
             return state.poll(&mut self.store, integration, cards);
         }
         if cards.is_empty() {
             return Ok(None);
         }
-        if self.approvals.len() >= LIVE_WORKSPACES {
-            return Err(HostedError::Limit);
-        }
         let mut state = Approvals::default();
         let result = state.poll(&mut self.store, integration, cards)?;
-        if state.has_live_cards() {
+        if state.live_card_count() > 0 {
             self.approvals.insert(account, state);
         }
         Ok(result)
