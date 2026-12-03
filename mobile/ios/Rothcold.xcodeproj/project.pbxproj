@@ -58,6 +58,7 @@
 		B52AE0538CC920A3B12FBBBB /* WorkspaceBackNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceBackNavigation.swift"; sourceTree = "<group>"; };
 		7E64D9A68FCCCE82CD5FC3D3 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceView.swift"; sourceTree = "<group>"; };
 		102000000000000000000007 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "App.xcconfig"; sourceTree = "<group>"; };
+		C57638E41C654DD589D64C22 /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Debug.xcconfig"; sourceTree = "<group>"; };
 		102000000000000000000003 /* NativeAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NativeAPI.swift"; sourceTree = "<group>"; };
 		102000000000000000000010 /* NoiseFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoiseFiles.swift"; sourceTree = "<group>"; };
 		102000000000000000000009 /* NoiseMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoiseMessages.swift"; sourceTree = "<group>"; };
@@ -111,6 +112,7 @@
 				A7F4BD9DA21AE4F01252D81F /* Tests */,
 				026C5FB27EEB9AA1D37ECC87 /* UI */,
 				102000000000000000000007 /* App.xcconfig */,
+				C57638E41C654DD589D64C22 /* Debug.xcconfig */,
 				58C6C4E16E60E8C4155E662B /* GitHub.entitlements */,
 				2FAD566AB97C9CDEF9AAE9BD /* Info.plist */,
 				103000000000000000000004 /* Products */,
@@ -575,7 +577,7 @@
 		};
 		107000000000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 102000000000000000000007 /* App.xcconfig */;
+			baseConfigurationReference = C57638E41C654DD589D64C22 /* Debug.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = 9Z9ZBKJ5Z8;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";

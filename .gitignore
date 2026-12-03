@@ -30,7 +30,8 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 
-# Local Xcode build-server settings and compiler commands.
+# Local Xcode settings and compiler commands.
+/mobile/ios/Local.xcconfig
 .compile
 buildServer.json
 
