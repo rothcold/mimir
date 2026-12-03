@@ -30,11 +30,9 @@ if (
 		"Expected an exact public HTTPS origin and valid local web port",
 	);
 
-const { targets, publicConfig, pairingGuideSha256 } = deployment(
-	config,
-	port,
-	publicOrigin,
-);
+const { targets, publicConfig, pairingGuideSha256, handtestSumsSha256 } =
+	deployment(config, port, publicOrigin);
+const sha256 = (body) => createHash("sha256").update(body).digest("hex");
 
 const assets = new Map();
 for (const [path, file, type] of [
@@ -52,12 +50,53 @@ for (const [path, file, type] of [
 }
 if (pairingGuideSha256) {
 	const body = await readFile(new URL("./connect.md", import.meta.url));
-	if (createHash("sha256").update(body).digest("hex") !== pairingGuideSha256)
+	if (sha256(body) !== pairingGuideSha256)
 		throw new Error(
 			"The staged official agent setup guide does not match its trusted digest",
 		);
 	assets.set("/connect", assets.get("/"));
 	assets.set("/connect.md", { type: "text/markdown; charset=utf-8", body });
+}
+if (handtestSumsSha256) {
+	const prefix = "/downloads/hermes-connect-v0.3.0/";
+	const readDownload = (name) =>
+		readFile(new URL(`.${prefix}${name}`, import.meta.url));
+	const addDownload = (name, body) =>
+		assets.set(prefix + name, {
+			type: "application/octet-stream",
+			body,
+			attachment: name,
+		});
+	const sums = await readDownload("SHA256SUMS");
+	if (sha256(sums) !== handtestSumsSha256)
+		throw new Error(
+			"The staged Hermes handtest checksum list does not match its trusted digest",
+		);
+	let expected = "";
+	for (const name of [
+		"rothcold-hermes-connect.pyz",
+		"hermes_rothcold_agent-0.3.0-py3-none-any.whl",
+		"manifest.json",
+	]) {
+		const body = await readDownload(name);
+		expected += `${sha256(body)}  ${name}\n`;
+		addDownload(name, body);
+	}
+	if (!sums.equals(Buffer.from(expected)))
+		throw new Error(
+			"The staged Hermes handtest files do not match the checksum list",
+		);
+	let manifest;
+	try {
+		manifest = JSON.parse(assets.get(`${prefix}manifest.json`).body);
+	} catch {
+		throw new Error("Invalid staged Hermes handtest manifest JSON");
+	}
+	if (manifest?.site_origin !== publicOrigin)
+		throw new Error(
+			"The staged Hermes handtest manifest is for another Web origin",
+		);
+	addDownload("SHA256SUMS", sums);
 }
 // This is Public deployment configuration, never business status, connector discovery or credentials.
 assets.set("/backends.json", {
@@ -110,9 +149,20 @@ const server = createServer(
 		res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 		res.setHeader("Cache-Control", "no-store");
 		const callback = req.method === "GET" && isGitHubCallback(req.url);
-		const asset = req.method === "GET" && assets.get(callback ? "/" : req.url);
+		const asset = assets.get(callback ? "/" : req.url);
 		if (!only(req, "host", origin.host)) res.writeHead(403).end();
-		else if (asset)
+		else if (
+			asset?.attachment &&
+			(req.method === "GET" || req.method === "HEAD")
+		)
+			res
+				.writeHead(200, {
+					"Content-Type": asset.type,
+					"Content-Disposition": `attachment; filename="${asset.attachment}"`,
+					"Content-Length": asset.body.length,
+				})
+				.end(req.method === "HEAD" ? undefined : asset.body);
+		else if (asset && req.method === "GET")
 			res.writeHead(200, { "Content-Type": asset.type }).end(asset.body);
 		else res.writeHead(404).end();
 	},

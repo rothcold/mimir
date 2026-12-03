@@ -22,6 +22,15 @@ export function deployment(config, port, publicOrigin) {
 			!/^[0-9a-f]{64}$/.test(pairing.guideSha256))
 	)
 		throw new Error("Invalid trusted official agent pairing configuration");
+	const handtestDownloads = pairing?.handtestDownloads;
+	if (
+		handtestDownloads !== undefined &&
+		(handtestDownloads?.version !== 1 ||
+			Object.keys(handtestDownloads).length !== 2 ||
+			typeof handtestDownloads.sumsSha256 !== "string" ||
+			!/^[0-9a-f]{64}$/.test(handtestDownloads.sumsSha256))
+	)
+		throw new Error("Invalid trusted Hermes handtest downloads configuration");
 
 	const targets = new Map();
 	const backends = [];
@@ -86,6 +95,7 @@ export function deployment(config, port, publicOrigin) {
 	return {
 		targets,
 		pairingGuideSha256: pairing?.guideSha256,
+		handtestSumsSha256: handtestDownloads?.sumsSha256,
 		publicConfig: {
 			defaultBackend: config.defaultBackend,
 			backends,
