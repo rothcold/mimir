@@ -1,3 +1,4 @@
+use super::DeliveryPoll;
 use rothcold_host_store::{DeviceScope, Error, Integration, Store};
 use rothcold_noise_protocol::v1::{ApprovalChoice, TurnUpdate, UpdateKind};
 use serde::Deserialize;
@@ -33,6 +34,7 @@ struct LiveCard {
     response: Response,
 }
 
+#[derive(Clone)]
 enum Response {
     Open,
     Waiting {
@@ -54,7 +56,7 @@ impl Approvals {
         store: &mut Store,
         integration: &Integration,
         cards: Vec<ApprovalCard>,
-    ) -> Result<Option<ApprovalDecision>, Error> {
+    ) -> Result<DeliveryPoll, Error> {
         store.check_integration(integration)?;
         self.prune();
         let mut next = Vec::with_capacity(cards.len());
@@ -66,17 +68,15 @@ impl Approvals {
             };
             let response = self
                 .live
-                .iter_mut()
+                .iter()
                 .find(|prior| {
                     prior.turn == turn && prior.chat == card.chat && prior.update.id == card.id
                 })
-                .map_or(Response::Open, |prior| {
-                    match std::mem::replace(&mut prior.response, Response::Open) {
-                        Response::Waiting { choice, .. } if !offered(&card.choices, choice) => {
-                            Response::Open
-                        }
-                        retained => retained,
+                .map_or(Response::Open, |prior| match prior.response.clone() {
+                    Response::Waiting { choice, .. } if !offered(&card.choices, choice) => {
+                        Response::Open
                     }
+                    retained => retained,
                 });
             update.choices = card.choices;
             next.push(LiveCard {
@@ -86,32 +86,34 @@ impl Approvals {
                 response,
             });
         }
-        self.live = next;
-        self.poll = Some(Instant::now());
-        for card in &mut self.live {
+        let mut decision = None;
+        for card in &mut next {
             let Response::Waiting { choice, owner } = &card.response else {
                 continue;
             };
-            // Recheck the deciding owner and the exact still-accepted claim together. If
-            // the response is lost after this boundary it is not replayed on another poll.
-            match store.with_device_live_claim(owner, card.chat, card.turn, || Ok(())) {
+            // Keep the mailbox unchanged if local readiness cannot commit. Once this
+            // succeeds the decision is not replayed, even if the HTTP response is lost.
+            match store.confirm_approval_poll(integration, owner, card.chat, card.turn) {
                 Ok(()) => {
-                    let decision = ApprovalDecision {
+                    decision = Some(ApprovalDecision {
                         chat: card.chat,
                         id: card.update.id.clone(),
                         choice: *choice,
-                    };
+                    });
                     card.response = Response::Delivered;
-                    return Ok(Some(decision));
+                    break;
                 }
                 Err(Error::Unauthorized) => card.response = Response::Open,
-                Err(err) => {
-                    card.response = Response::Open;
-                    return Err(err);
-                }
+                Err(err) => return Err(err),
             }
         }
-        Ok(None)
+        let result = match decision {
+            Some(decision) => DeliveryPoll::Approval(decision),
+            None => DeliveryPoll::Durable(store.poll_integration(integration)?),
+        };
+        self.live = next;
+        self.poll = Some(Instant::now());
+        Ok(result)
     }
 
     pub(super) fn decide(

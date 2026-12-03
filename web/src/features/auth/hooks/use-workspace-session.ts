@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSubmit } from "../../../hooks/use-submit.ts";
+import {
+	type AgentPairingRoute,
+	agentPairingPath,
+	takeAgentPairingRoute,
+} from "../../../lib/workspace/agent-pairing-route.ts";
 import { isApprovalDraft } from "../../../lib/workspace/approval.ts";
+import { isPairingCode } from "../../../lib/workspace/agent-pairing.ts";
 import {
 	type Backend,
 	configuredBackends,
@@ -26,7 +32,27 @@ type Gate =
 	| { page: "loading" | "connect" }
 	| { page: "login"; client: WorkspaceClient; callback?: GitHubCallback }
 	| { page: "workspace" | "reconnect"; client: WorkspaceClient };
-export function useWorkspaceSession(callback?: GitHubCallback) {
+export function useWorkspaceSession(
+	callback?: GitHubCallback,
+	initialPairing?: AgentPairingRoute,
+) {
+	const [pairing, setPairing] = useState(initialPairing);
+	const pairingEntry = useRef(initialPairing);
+	useEffect(() => {
+		function readRoute() {
+			setPairing(takeAgentPairingRoute());
+		}
+		function readFragment() {
+			// popstate may already have consumed the fragment for the same history traversal.
+			if (location.pathname === agentPairingPath && location.hash) readRoute();
+		}
+		window.addEventListener("hashchange", readFragment);
+		window.addEventListener("popstate", readRoute);
+		return () => {
+			window.removeEventListener("hashchange", readFragment);
+			window.removeEventListener("popstate", readRoute);
+		};
+	}, []);
 	const [gate, setGate] = useState<Gate>({ page: "loading" });
 	const initialCallback = useRef(callback);
 	// A callback visit must sign in explicitly, even if it reconnects or selects a server.
@@ -150,6 +176,25 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 		},
 		[clearIncompleteUploads, expire],
 	);
+	const beginPairing = useCallback(
+		(code: string) => {
+			const client = clientRef.current;
+			if (
+				!isPairingCode(code) ||
+				gate.page !== "workspace" ||
+				!client?.authorized ||
+				!client.pairingOrigin ||
+				location.pathname !== agentPairingPath
+			)
+				return;
+			setPairing({
+				kind: "request",
+				code,
+				expires: Math.floor(Date.now() / 1000) + 600,
+			});
+		},
+		[gate.page],
+	);
 	const consumeCallback = useCallback(() => {
 		setGate((current) =>
 			current.page === "login" && current.callback
@@ -178,12 +223,14 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 					clearDrafts();
 					clearWorkspaceRoute();
 				}
-				if (incoming && !client.supportsOnboarding)
+				if (incoming && !client.supportsGitHubSignIn) {
+					if ("code" in incoming) incoming.code = "";
 					report("GitHub sign-in is unavailable on this verified server.");
+				}
 				setGate({
 					page: "login",
 					client,
-					callback: client.supportsOnboarding ? incoming : undefined,
+					callback: client.supportsGitHubSignIn ? incoming : undefined,
 				});
 			}
 		},
@@ -219,7 +266,16 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 						backend,
 						pin: configuredOfficial.pin,
 						official: true,
+						pairing: configuredOfficial.pairing,
 					};
+					if (
+						incoming?.pairing &&
+						incoming.scope === selectionKey(officialSelection) &&
+						officialSelection.pairing?.origin === location.origin
+					) {
+						setPairing(incoming.pairing);
+						history.replaceState(null, "", agentPairingPath);
+					}
 					setOfficial(officialSelection);
 				}
 				setBackends(manual);
@@ -240,6 +296,8 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 							"GitHub sign-in requires a verified official server.",
 						);
 					await openSelection(officialSelection, undefined, incoming);
+				} else if (pairingEntry.current && officialSelection) {
+					await openSelection(officialSelection);
 				} else if (backend && remembered) {
 					setPin(remembered.pin);
 					await openSelection({ backend, pin: remembered.pin });
@@ -381,6 +439,13 @@ export function useWorkspaceSession(callback?: GitHubCallback) {
 		});
 	return {
 		gate,
+		pairing,
+		beginPairing,
+		managePairing: () => setPairing({ kind: "management" }),
+		returnToWorkspace: (firstTask: boolean) => {
+			history.pushState(null, "", firstTask ? "/#channel/general" : "/");
+			setPairing(undefined);
+		},
 		backends,
 		serverId,
 		pin,

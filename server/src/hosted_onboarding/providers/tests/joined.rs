@@ -45,8 +45,8 @@ async fn providers_fixture(origin: &str) -> TestResult<ProvidersFixture> {
         mail_address("sender@example.test").ok_or("invalid fixture sender")?,
     );
     let mut github = fixture_github(root, &github_listener)?;
-    github.callback = format!("{origin}/");
-    let callback = github.callback.clone();
+    github.browser_origin = origin.into();
+    let callback = github.callback_uri(github.callback_path);
     let key = OnboardingKey::parse(&URL_SAFE_NO_PAD.encode(ring_random()?))
         .ok_or("invalid fixture key")?;
     let (sender, mail) = mpsc::channel(8);
@@ -104,7 +104,10 @@ async fn providers_fixture(origin: &str) -> TestResult<ProvidersFixture> {
     Ok(ProvidersFixture {
         onboarding: HostedOnboarding {
             key: Arc::new(key),
-            providers: Providers { smtp, github },
+            providers: Providers {
+                smtp,
+                github: Some(github),
+            },
             mail_slots: Semaphore::new(4),
             exchange_slots: Semaphore::new(8),
         },

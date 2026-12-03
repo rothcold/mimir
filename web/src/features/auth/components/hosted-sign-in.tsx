@@ -8,6 +8,7 @@ import {
 import { EmailCodeForm } from "../../../components/email-code-form.tsx";
 import { useSubmit } from "../../../hooks/use-submit.ts";
 import { NoiseError } from "../../../lib/noise/noise-link.ts";
+import type { AgentPairingRoute } from "../../../lib/workspace/agent-pairing-route.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type {
 	EmailChallenge,
@@ -29,6 +30,7 @@ type Stage =
 export function HostedSignIn({
 	client,
 	callback,
+	pairing,
 	consumeCallback,
 	onEnrolled,
 	report,
@@ -37,6 +39,7 @@ export function HostedSignIn({
 }: {
 	client: WorkspaceClient;
 	callback?: GitHubCallback;
+	pairing?: AgentPairingRoute;
 	consumeCallback: () => void;
 	onEnrolled: () => void;
 	report: Report;
@@ -99,39 +102,47 @@ export function HostedSignIn({
 	if (stage.page === "login")
 		return children(
 			<div className="rename-actions hosted-sign-in-actions">
-				<button
-					type="button"
-					className="quiet"
-					disabled={signInBusy || busy}
-					onClick={() => {
-						report("");
-						setStage({ page: "signup" });
-					}}
-				>
-					Create account
-				</button>
-				<form
-					method="post"
-					onSubmit={submit(async () => {
-						try {
-							const nonce = githubNonce();
-							const { url, expires_at } = await client.onboarding(
-								"github_begin",
-								{ client_nonce: nonce },
-							);
-							client.signal.throwIfAborted();
-							redirectToGitHub(client.key, nonce, url, expires_at);
-						} catch {
-							throw new Error(
-								"Could not open GitHub sign-in. Try again from this workspace.",
-							);
-						}
-					})}
-				>
-					<button type="submit" className="quiet" disabled={signInBusy || busy}>
-						Continue with GitHub
+				{!pairing && (
+					<button
+						type="button"
+						className="quiet"
+						disabled={signInBusy || busy}
+						onClick={() => {
+							report("");
+							setStage({ page: "signup" });
+						}}
+					>
+						Create account
 					</button>
-				</form>
+				)}
+				{client.supportsGitHubSignIn && (
+					<form
+						method="post"
+						onSubmit={submit(async () => {
+							try {
+								const nonce = githubNonce();
+								const { url, expires_at } = await client.onboarding(
+									"github_begin",
+									{ client_nonce: nonce },
+								);
+								client.signal.throwIfAborted();
+								redirectToGitHub(client.key, nonce, url, expires_at, pairing);
+							} catch {
+								throw new Error(
+									"Could not open GitHub sign-in. Try again from this workspace.",
+								);
+							}
+						})}
+					>
+						<button
+							type="submit"
+							className="quiet"
+							disabled={signInBusy || busy}
+						>
+							Continue with GitHub
+						</button>
+					</form>
+				)}
 			</div>,
 			busy,
 		);

@@ -1,13 +1,12 @@
 name: rothcold_agent
 label: Rothcold Agent
 kind: platform
-version: 0.1.0
+version: 0.3.1
 description: Single-owner chat adapter on IPv4 loopback or outbound HTTPS.
-requires_env:
-  - name: ROTHCOLD_AGENT_ALLOWED_USERS
-    description: Set to owner for this private adapter
-    password: false
 optional_env:
+  - name: ROTHCOLD_AGENT_ALLOWED_USERS
+    description: Set to owner for manual adapter configuration
+    password: false
   - name: ROTHCOLD_AGENT_MODE
     description: selfhost (default) or hosted
     password: false

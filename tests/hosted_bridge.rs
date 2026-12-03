@@ -20,12 +20,19 @@ const PIN: [u8; 32] = [29; 32];
 
 mod host_pg_schema;
 
+#[path = "hosted_bridge_pairing.rs"]
+mod pairing;
+
 async fn hosted() -> (TempDir, HostedState, Router) {
     let (temp, state, app, _) = hosted_with_dsn().await;
     (temp, state, app)
 }
 
 async fn hosted_with_dsn() -> (TempDir, HostedState, Router, String) {
+    hosted_with_pairing(None).await
+}
+
+async fn hosted_with_pairing(origin: Option<String>) -> (TempDir, HostedState, Router, String) {
     let socket = std::env::var("ROTHCOLD_HOST_TEST_PG_SOCKET")
         .expect("run script/test-host-bridge for disposable PostgreSQL 17");
     let database = format!("bridge_{}", Uuid::new_v4().simple());
@@ -46,7 +53,7 @@ async fn hosted_with_dsn() -> (TempDir, HostedState, Router, String) {
     .expect("database setup worker");
     let temp = tempfile::tempdir().expect("disposable working directory");
     let dsn = format!("host={socket} user=postgres dbname={database}");
-    let state = HostedState::open(dsn.clone(), temp.path().join("private"))
+    let state = HostedState::open_with_pairing(dsn.clone(), temp.path().join("private"), origin)
         .await
         .expect("open hosted workspace");
     let app = router(state.clone(), Authority::from_static(AUTHORITY));

@@ -53,27 +53,24 @@ fn onboarding_provider_settings_require_tls_auth_and_exact_first_party_callback(
         (SMTP_FROM, "sender@example.test"),
         (GITHUB_CLIENT_ID, "fixture-oauth-app"),
         (GITHUB_CLIENT_SECRET, "fixture-not-a-secret"),
-        (GITHUB_CALLBACK, "https://host.example.test/"),
+        (GITHUB_CALLBACK, "https://host.example.test/auth/callback"),
     ]);
     let parse = |values: &BTreeMap<&str, &str>| {
-        Providers::from_settings("https://host.example.test", |name| {
+        Providers::from_settings("https://host.example.test", true, |name| {
             values.get(name).map(|value| (*value).to_owned())
         })
     };
     let providers = parse(&values)?;
-    assert_eq!(providers.github.user_url.as_str(), GITHUB_USER);
-    assert_eq!(providers.github.token_url.as_str(), GITHUB_TOKEN);
-    let url = Url::parse(
-        &providers
-            .github
-            .authorize_url("fixture-state", "fixture-s256"),
-    )?;
+    let github = providers.github.ok_or("full mode must configure GitHub")?;
+    assert_eq!(github.user_url.as_str(), GITHUB_USER);
+    assert_eq!(github.token_url.as_str(), GITHUB_TOKEN);
+    let url = Url::parse(&github.authorize_url("fixture-state", "fixture-s256"))?;
     assert_eq!(url.origin().ascii_serialization(), "https://github.com");
     assert_eq!(url.path(), "/login/oauth/authorize");
     let query: BTreeMap<_, _> = url.query_pairs().collect();
     assert_eq!(
         query.get("redirect_uri").ok_or("fixture callback query")?,
-        "https://host.example.test/"
+        "https://host.example.test/auth/callback"
     );
     assert_eq!(query.get("scope").ok_or("fixture scope query")?, "");
     assert_eq!(
@@ -87,7 +84,37 @@ fn onboarding_provider_settings_require_tls_auth_and_exact_first_party_callback(
         "fixture-state"
     );
     assert!(!query.contains_key("client_secret"));
+
+    let ip_origin = "https://192.168.31.183:8765";
+    let email_only = Providers::from_settings(ip_origin, false, |name| {
+        assert!(!name.starts_with("ROTHCOLD_HOST_GITHUB_"));
+        values.get(name).map(|value| (*value).to_owned())
+    })?;
+    assert!(email_only.github.is_none());
+    let without_password = Providers::from_settings(ip_origin, false, |name| {
+        (name != SMTP_PASSWORD)
+            .then(|| values.get(name).map(|value| (*value).to_owned()))
+            .flatten()
+    });
+    assert!(without_password.is_err_and(|error| error.to_string().ends_with(SMTP_PASSWORD)));
+
     let original = values.clone();
+    values.insert(GITHUB_CALLBACK, "https://host.example.test/");
+    let legacy = parse(&values)?
+        .github
+        .ok_or("legacy mode must configure GitHub")?;
+    assert_eq!(
+        legacy.callback_uri(legacy.callback_path),
+        "https://host.example.test/"
+    );
+    values = original.clone();
+    for origin in [
+        "https://127.0.0.1",
+        "https://[::1]",
+        "http://host.example.test",
+    ] {
+        assert!(callback_path(origin, &format!("{origin}/auth/callback")).is_none());
+    }
     for (name, value) in [
         (SMTP_TLS, "opportunistic"),
         (SMTP_HOST, "mail.example.test/tmp"),
@@ -96,8 +123,31 @@ fn onboarding_provider_settings_require_tls_auth_and_exact_first_party_callback(
         (SMTP_FROM, "Display name <sender@example.test>"),
         (GITHUB_CALLBACK, "http://host.example.test/"),
         (GITHUB_CALLBACK, "https://host.example.test/?other=1"),
-        (GITHUB_CALLBACK, "https://host.example.test/not-root"),
-        (GITHUB_CALLBACK, "https://untrusted.example.test/"),
+        (GITHUB_CALLBACK, "https://host.example.test/callback"),
+        (GITHUB_CALLBACK, "https://host.example.test/auth/callback/"),
+        (GITHUB_CALLBACK, "https://host.example.test/auth%2Fcallback"),
+        (GITHUB_CALLBACK, "https://host.example.test/auth/%63allback"),
+        (
+            GITHUB_CALLBACK,
+            "https://host.example.test/auth/x/../callback",
+        ),
+        (GITHUB_CALLBACK, "https://host.example.test/auth/callback?"),
+        (
+            GITHUB_CALLBACK,
+            "https://host.example.test/auth/callback#fragment",
+        ),
+        (
+            GITHUB_CALLBACK,
+            "https://user@host.example.test/auth/callback",
+        ),
+        (
+            GITHUB_CALLBACK,
+            "https://host.example.test@untrusted.example.test/auth/callback",
+        ),
+        (
+            GITHUB_CALLBACK,
+            "https://untrusted.example.test/auth/callback",
+        ),
         (GITHUB_CLIENT_SECRET, ""),
     ] {
         values.insert(name, value);
@@ -139,14 +189,16 @@ fn fixture_github(root: CertificateDer<'static>, listener: &TcpListener) -> Test
         http: github_client(roots.roots).map_err(|_| "fixture GitHub TLS client")?,
         client_id: "fixture-client".into(),
         client_secret: Zeroizing::new("fixture-only-secret".into()),
-        callback: "https://host.example.test/".into(),
+        browser_origin: "https://host.example.test".into(),
+        callback_path: GithubCallbackPath::AuthCallback,
         token_url: Url::parse(&format!("https://localhost:{port}/token"))?,
         user_url: Url::parse(&format!("https://localhost:{port}/user"))?,
     })
 }
 
 #[tokio::test]
-async fn github_uses_tls_form_pkce_and_bearer_only_to_fetch_numeric_identity() -> TestResult {
+async fn github_uses_claimed_legacy_redirect_pkce_and_bearer_only_to_fetch_numeric_identity()
+-> TestResult {
     let (root, tls) = tls_fixture()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let github = fixture_github(root, &listener)?;
@@ -215,7 +267,11 @@ async fn github_uses_tls_form_pkce_and_bearer_only_to_fetch_numeric_identity() -
     });
     assert_eq!(
         github
-            .identify("sample-code", "sample-verifier")
+            .identify(
+                "sample-code",
+                "sample-verifier",
+                GithubCallbackPath::LegacyRoot
+            )
             .await
             .map_err(|_| "fixture GitHub identity exchange")?,
         987654321
@@ -265,7 +321,11 @@ async fn github_rejects_redirects_excess_scope_and_oversized_provider_responses(
     for _ in 0..3 {
         assert!(
             github
-                .identify("sample-code", "sample-verifier")
+                .identify(
+                    "sample-code",
+                    "sample-verifier",
+                    GithubCallbackPath::AuthCallback
+                )
                 .await
                 .is_err()
         );

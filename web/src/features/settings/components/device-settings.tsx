@@ -3,9 +3,9 @@ import { useSubmit } from "../../../hooks/use-submit.ts";
 import type { Device, WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type { AccountEmail } from "../../../lib/workspace/onboarding.ts";
 import { failure, type Report } from "../../../utils/report.ts";
+import { PairingInstruction } from "../../agent-pairing/index.ts";
 import { AppearanceSettings } from "./appearance-settings.tsx";
 import { EmailSettings } from "./email-settings.tsx";
-import { IntegrationSettings } from "./integration-settings.tsx";
 import { PasswordSettings } from "./password-settings.tsx";
 
 type Devices = { current: string; devices: Device[] };
@@ -28,8 +28,7 @@ export function DeviceSettings({
 }) {
 	const [devices, setDevices] = useState<Devices>();
 	const { busy, submit } = useSubmit(report);
-	const integration =
-		server.selection.official && server.supports("hermes_integration_v1");
+	const pairingOrigin = server.pairingOrigin;
 	const passwordChange =
 		server.selection.official &&
 		server.supports("change_password_v1") &&
@@ -61,7 +60,7 @@ export function DeviceSettings({
 						["connection", "Connection"],
 						["appearance", "Appearance"],
 						["profile-heading", "Profile"],
-						...(integration ? [["integration-heading", "Integration"]] : []),
+						...(pairingOrigin ? [["connect-agent", "Connect agent"]] : []),
 						...(account ? [["email-heading", "Email address"]] : []),
 						...(passwordChange ? [["password-heading", "Password"]] : []),
 						["device-list", "Device sessions"],
@@ -110,7 +109,15 @@ export function DeviceSettings({
 				</div>
 				<AppearanceSettings />
 				{children}
-				{integration && <IntegrationSettings server={server} report={report} />}
+				{pairingOrigin && (
+					<section
+						className="settings-pairing"
+						id="connect-agent"
+						aria-label="Connect agent"
+					>
+						<PairingInstruction origin={pairingOrigin} server={server} />
+					</section>
+				)}
 				{account && (
 					<EmailSettings
 						server={server}

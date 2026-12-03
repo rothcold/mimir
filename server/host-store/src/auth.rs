@@ -434,7 +434,7 @@ fn insert_device(
     ))
 }
 
-fn check_device(tx: &mut Transaction<'_>, scope: &DeviceScope) -> Result<Device> {
+pub(crate) fn check_device(tx: &mut Transaction<'_>, scope: &DeviceScope) -> Result<Device> {
     let row = tx.query_opt("SELECT id,name,created_at,expires_at FROM host_devices WHERE id=$1 AND pin=$2 AND connector=$3 AND verifier=$4 AND expires_at>$5", &[&scope.id, &&scope.pin[..], &scope.connector, &&scope.verifier[..], &now()])?.ok_or(Error::Unauthorized)?;
     Ok(device(&row))
 }

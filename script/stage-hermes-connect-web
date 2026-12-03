@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Stage a reviewed connector candidate for an isolated pre-v1 Web handtest."""
+
+import argparse
+import hashlib
+import io
+import ipaddress
+import json
+import os
+import re
+import shutil
+import stat
+from email.parser import BytesParser
+from pathlib import Path
+from string import Template
+from urllib.parse import urlsplit
+from zipfile import BadZipFile, ZipFile
+
+from hermes_connect_contract import (
+    HERMES_CONTRACT,
+    PUBLISHER,
+    RELEASE_TAG,
+    RELEASE_WHEEL,
+)
+from stage_wheel import PACKAGE, wheel_files
+
+ROOT = Path(__file__).resolve().parents[1]
+ADAPTER = ROOT / 'hermes-adapter'
+ZIPAPP = 'rothcold-hermes-connect.pyz'
+CANDIDATE_FILES = (ZIPAPP, RELEASE_WHEEL, 'manifest.json')
+BOOTSTRAP_SOURCES = {
+    '__main__.py': 'install-hermes-connect.py',
+    'hermes_connect_contract.py': 'hermes_connect_contract.py',
+    'stage_wheel.py': 'stage_wheel.py',
+}
+ARCHIVE_LIMIT = 1024 * 1024
+
+
+def sha256(body):
+    return hashlib.sha256(body).hexdigest()
+
+
+def https_origin(value):
+    parts = urlsplit(value)
+    host = parts.hostname or ''
+    if ':' in host:
+        host = f'[{ipaddress.IPv6Address(host)}]'
+    elif not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', host):
+        raise ValueError('Expected a canonical HTTPS origin')
+    elif re.fullmatch(r'(?:[0-9]+|0x[0-9a-f]*)', host.rsplit('.', 1)[-1]):
+        host = str(ipaddress.IPv4Address(host))
+    authority = host if parts.port in (None, 443) else f'{host}:{parts.port}'
+    if value != f'https://{authority}' or parts.port == 0:
+        raise ValueError('Expected a canonical HTTPS origin')
+    return value
+
+
+def read_candidate(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError(f'Expected a regular candidate file: {path.name}')
+        body = file.read(limit + 1)
+    if len(body) > limit:
+        raise ValueError(f'Candidate file exceeds its limit: {path.name}')
+    return body
+
+
+def candidate_files(candidate, site, integration):
+    if candidate.is_symlink() or {entry.name for entry in candidate.iterdir()} != set(CANDIDATE_FILES):
+        raise ValueError('Expected exactly the three fixed connector candidate files')
+    bootstrap, wheel, manifest = (read_candidate(candidate / name, 8192 if name == 'manifest.json' else ARCHIVE_LIMIT)
+                                  for name in CANDIDATE_FILES)
+    expected_manifest = {
+        'version': 1, 'publisher': PUBLISHER, 'release': RELEASE_TAG,
+        'wheel': RELEASE_WHEEL, 'wheel_sha256': sha256(wheel),
+        'site_origin': site, 'integration_origin': integration, 'hermes_contract': HERMES_CONTRACT,
+    }
+    if manifest != (json.dumps(expected_manifest, sort_keys=True, indent=2) + '\n').encode():
+        raise ValueError('Candidate manifest does not match the approved origins, release, wheel and Hermes contract')
+
+    expected_bootstrap = {name: (ROOT / 'script' / source).read_bytes() for name, source in BOOTSTRAP_SOURCES.items()}
+    expected_bootstrap['manifest.json'] = manifest
+    if not bootstrap.startswith(b'PK\x03\x04') or not wheel.startswith(b'PK\x03\x04'):
+        raise ValueError('Expected plain ZIP release archives')
+    with ZipFile(io.BytesIO(bootstrap)) as archive:
+        if sorted(archive.namelist()) != sorted(expected_bootstrap):
+            raise ValueError('Unexpected connector zipapp contents')
+        for name, body in expected_bootstrap.items():
+            if archive.getinfo(name).file_size != len(body) or archive.read(name) != body:
+                raise ValueError(f'Connector zipapp content does not match reviewed bytes: {name}')
+
+    wheel_path = candidate / RELEASE_WHEEL
+    metadata = RELEASE_WHEEL.removesuffix('-py3-none-any.whl') + '.dist-info/METADATA'
+    with ZipFile(io.BytesIO(wheel)) as archive:
+        if sum(entry.file_size for entry in archive.infolist()) > ARCHIVE_LIMIT:
+            raise ValueError('Uncompressed wheel exceeds its limit')
+        headers = BytesParser().parsebytes(archive.read(metadata), headersonly=True)
+        if headers.get_all('Name') != ['hermes-rothcold-agent'] or headers.get_all('Version') != ['0.3.1']:
+            raise ValueError('Wheel metadata does not match this release')
+    for name, body in wheel_files(wheel_path, wheel).items():
+        source = ADAPTER / name if name == 'LICENSE' else ADAPTER / PACKAGE / name
+        if body != source.read_bytes():
+            raise ValueError(f'Adapter wheel content does not match reviewed source: {name}')
+    return dict(zip(CANDIDATE_FILES, (bootstrap, wheel, manifest), strict=True))
+
+
+def handtest_guide(site, integration):
+    canonical = (ADAPTER / 'connect.md').read_text(encoding='utf-8')
+    introduction, rest = canonical.split('## Obtain and verify the release independently\n', 1)
+    introduction = introduction.replace('OpenClaw is not available.', 'OpenClaw is not supported.')
+    introduction = introduction.replace('](/connect)', f']({site}/connect)')
+    _, installation = rest.split('## Operator installation for the current profile\n', 1)
+    distribution = Template((ADAPTER / 'connect-handtest.md').read_text(encoding='utf-8')).substitute(
+        site_origin=site, integration_origin=integration, download_path=f'{site}/downloads/{RELEASE_TAG}',
+    )
+    return (introduction + distribution + '\n## Operator installation for the current profile\n' + installation).encode()
+
+
+def stage_web(stage, files, guide):
+    if not stage.is_dir() or stage.is_symlink() or stage.resolve() == ROOT / 'web' or not all(
+        (stage / name).is_file() for name in ('server.mjs', 'deployment.mjs')
+    ):
+        raise ValueError('Expected a separate, prepared standalone Web stage')
+    guide_path = stage / 'connect.md'
+    downloads = stage / 'downloads'
+    if guide_path.exists() or guide_path.is_symlink():
+        raise ValueError('The Web stage already has connect.md; use a fresh stage')
+    downloads.mkdir()  # Exclusive reservation: never overwrite previous staging.
+    guide_created = False
+    try:
+        release = downloads / RELEASE_TAG
+        release.mkdir()
+        for name, body in files.items():
+            (release / name).write_bytes(body)
+        with guide_path.open('xb') as file:
+            guide_created = True
+            file.write(guide)
+    except BaseException:
+        if guide_created:
+            guide_path.unlink()
+        shutil.rmtree(downloads)
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--candidate', type=Path, required=True)
+    parser.add_argument('--web-stage', type=Path, required=True)
+    parser.add_argument('--site-origin', required=True)
+    parser.add_argument('--integration-origin', required=True)
+    args = parser.parse_args()
+    try:
+        site = https_origin(args.site_origin)
+        integration = https_origin(args.integration_origin)
+        if site == integration:
+            raise ValueError('The connector must use a separate HTTPS origin')
+        files = candidate_files(args.candidate, site, integration)
+        guide = handtest_guide(site, integration)
+        sums = ''.join(f'{sha256(body)}  {name}\n' for name, body in files.items()).encode()
+        stage_web(args.web_stage, {**files, 'SHA256SUMS': sums}, guide)
+    except (ValueError, OSError, BadZipFile, KeyError, RuntimeError) as error:
+        parser.error(str(error))
+    print(json.dumps({
+        'version': 1, 'origin': site, 'guideSha256': sha256(guide),
+        'handtestDownloads': {'version': 1, 'sumsSha256': sha256(sums)},
+    }, sort_keys=True))
+
+
+if __name__ == '__main__':
+    main()

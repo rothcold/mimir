@@ -73,7 +73,13 @@ impl Workspace {
         Ok(())
     }
     fn serve(&self) -> io::Result<(Server, SocketAddr, SocketAddr, SocketAddr)> {
-        let mut child = Server(self.command().stdout(Stdio::piped()).spawn()?);
+        self.serve_with(self.command())
+    }
+    fn serve_with(
+        &self,
+        mut command: Command,
+    ) -> io::Result<(Server, SocketAddr, SocketAddr, SocketAddr)> {
+        let mut child = Server(command.stdout(Stdio::piped()).spawn()?);
         let mut stdout = BufReader::new(child.0.stdout.take().expect("piped stdout"));
         let mut native = String::new();
         let mut integration = String::new();
@@ -451,13 +457,32 @@ fn integration(
     connection: Option<&str>,
     body: Value,
 ) -> io::Result<(u16, Value)> {
+    connector(
+        addr,
+        &format!("/integration/v1/{path}"),
+        Some(token),
+        connection,
+        body,
+    )
+}
+
+fn connector(
+    addr: SocketAddr,
+    path: &str,
+    token: Option<&str>,
+    connection: Option<&str>,
+    body: Value,
+) -> io::Result<(u16, Value)> {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let body = body.to_string();
     write!(
         stream,
-        "POST /integration/v1/{path} HTTP/1.1\r\nHost: {INTEGRATION_HOST}\r\nAuthorization: Bearer {token}\r\n"
+        "POST {path} HTTP/1.1\r\nHost: {INTEGRATION_HOST}\r\n"
     )?;
+    if let Some(token) = token {
+        write!(stream, "Authorization: Bearer {token}\r\n")?;
+    }
     if let Some(connection) = connection {
         write!(stream, "X-Rothcold-Connection: {connection}\r\n")?;
     }
@@ -712,8 +737,8 @@ fn invalid_onboarding_config_leaves_v6_usable() -> io::Result<()> {
     };
     let entries_before = workspace_entries()?;
     let old_binary = std::mem::replace(&mut workspace.binary, BINARY.into());
-    let output = workspace
-        .command()
+    let mut command = workspace.command();
+    command
         .env("ROTHCOLD_HOST_REGISTRATION", "1")
         .env(
             "ROTHCOLD_HOST_ONBOARDING_KEY",
@@ -726,17 +751,22 @@ fn invalid_onboarding_config_leaves_v6_usable() -> io::Result<()> {
             ("ROTHCOLD_HOST_SMTP_USERNAME", "fixture-user"),
             ("ROTHCOLD_HOST_SMTP_PASSWORD", "fixture-password"),
             ("ROTHCOLD_HOST_SMTP_FROM", "signup@example.test"),
-            ("ROTHCOLD_HOST_GITHUB_CLIENT_ID", "fixture-client"),
-            ("ROTHCOLD_HOST_GITHUB_CLIENT_SECRET", "fixture-secret"),
-            (
-                "ROTHCOLD_HOST_GITHUB_CALLBACK",
-                "https://unmatched.fixture.invalid/",
-            ),
-        ])
-        .output()?;
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("ROTHCOLD_HOST_GITHUB_CALLBACK"));
+        ]);
+    let reject = |output: std::process::Output, setting: &str| {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(setting));
+    };
+    reject(command.output()?, "ROTHCOLD_HOST_GITHUB_CLIENT_ID");
+    command.envs([
+        ("ROTHCOLD_HOST_GITHUB_CLIENT_ID", "fixture-client"),
+        ("ROTHCOLD_HOST_GITHUB_CLIENT_SECRET", "fixture-secret"),
+        (
+            "ROTHCOLD_HOST_GITHUB_CALLBACK",
+            "https://unmatched.fixture.invalid/",
+        ),
+    ]);
+    reject(command.output()?, "ROTHCOLD_HOST_GITHUB_CALLBACK");
     let row = db.query_one("SELECT to_regnamespace('rothcold_host') IS NULL AND to_regnamespace('rothcold_onboarding') IS NULL", &[]).map_err(io::Error::other)?;
     assert!(
         row.get::<_, bool>(0),
@@ -1185,5 +1215,208 @@ fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result
         assert!(matches!(web_request(&mut ws, &mut channel, &register).await, Ok(Outcome::Device { .. })));
         assert!(matches!(web_request(&mut ws, &mut channel, &Request::Inbox { after: None }).await, Ok(Outcome::Inbox { page }) if page.items.is_empty()));
     });
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires script/test-host-runtime disposable PG 17 and network namespace"]
+fn normal_binary_negotiates_pairing_and_only_reports_connected_after_claim() -> io::Result<()> {
+    use rothcold_host_store::postgres::{Client as PgClient, NoTls};
+    use v1::{AgentPairDecision, AgentPairPlatform, AgentPairProgress};
+
+    let socket = disposable_pg_socket()?;
+    let name = format!("runtime_pair_{}", Uuid::new_v4().simple());
+    let root_dsn = format!("host={socket} user=postgres dbname=postgres sslmode=disable");
+    let mut root = PgClient::connect(&root_dsn, NoTls).map_err(io::Error::other)?;
+    root.batch_execute(&format!("CREATE DATABASE {name}"))
+        .map_err(io::Error::other)?;
+    let temp = tempfile::tempdir()?;
+    let workspace = Workspace {
+        binary: BINARY.into(),
+        dir: temp.path().join("workspace"),
+        dsn: format!("host={socket} user=postgres dbname={name} sslmode=disable"),
+    };
+    let mode = "ROTHCOLD_HOST_AGENT_PAIRING";
+    let invalid = workspace
+        .command()
+        .env(mode, "1")
+        .env_remove("ROTHCOLD_NOISE_WS_ORIGIN")
+        .env_remove("ROTHCOLD_NOISE_WS_BIND")
+        .env_remove("ROTHCOLD_NOISE_WS_HOST")
+        .output()?;
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("configured HTTPS browser Origin"));
+    let mut db = PgClient::connect(&workspace.dsn, NoTls).map_err(io::Error::other)?;
+    let schema: bool = db
+        .query_one("SELECT to_regnamespace('rothcold_host') IS NOT NULL", &[])
+        .map_err(io::Error::other)?
+        .get(0);
+    assert!(!schema, "invalid opt-in must not migrate");
+    let pin = workspace.pin()?;
+    workspace.administer(&["create-account", USERNAME], PASSWORD)?;
+    let (server, addr, ingress, _) = workspace.serve()?;
+    let (mut owner, _, _) = login(addr, pin, PASSWORD)?;
+    let Outcome::Status { capabilities, .. } = request(&mut owner, Request::Status)? else {
+        panic!("expected status")
+    };
+    assert!(!capabilities.contains(&Capability::AgentPairingV1));
+    denied(
+        &mut owner,
+        Request::AgentConnection {},
+        ErrorCode::Unauthorized,
+    )?;
+    let start = || json!({"platform":"hermes","instance_name":"Runtime pairing Gateway"});
+    assert_eq!(
+        connector(ingress, "/pair/v1/start", None, None, start())?.0,
+        404
+    );
+    drop(server);
+
+    let mut command = workspace.command();
+    command.env(mode, "1");
+    let (_server, addr, ingress, _) = workspace.serve_with(command)?;
+    let mut guest = Client::connect(addr, pin)?;
+    let Outcome::Status { capabilities, .. } = request(&mut guest, Request::Status)? else {
+        panic!("expected status")
+    };
+    assert!(capabilities.contains(&Capability::AgentPairingV1));
+    denied(
+        &mut guest,
+        Request::AgentConnection {},
+        ErrorCode::Unauthorized,
+    )?;
+    let (mut owner, _, _) = login(addr, pin, PASSWORD)?;
+    let (code, pair) = connector(ingress, "/pair/v1/start", None, None, start())?;
+    assert_eq!(code, 200);
+    let user_code = pair["user_code"]
+        .as_str()
+        .expect("public pairing code")
+        .to_string();
+    let device_code = pair["device_code"]
+        .as_str()
+        .expect("private polling credential");
+    assert_eq!(
+        pair["verification_uri_complete"],
+        format!("{ORIGIN}/connect#pair={user_code}")
+    );
+    let preview = || Request::AgentPairPreview {
+        user_code: user_code.clone(),
+    };
+    denied(&mut guest, preview(), ErrorCode::Unauthorized)?;
+    let Outcome::AgentPairPreview {
+        instance_name,
+        platform: AgentPairPlatform::Hermes,
+        workspace,
+        generation,
+        replacing,
+        ..
+    } = request(&mut owner, preview())?
+    else {
+        panic!("expected pairing preview")
+    };
+    assert_eq!(workspace, USERNAME);
+    assert_eq!(instance_name, "Runtime pairing Gateway");
+    assert!(!replacing);
+    assert!(matches!(
+        request(
+            &mut owner,
+            Request::AgentPairDecide {
+                user_code: user_code.clone(),
+                generation,
+                decision: AgentPairDecision::Allow
+            }
+        )?,
+        Outcome::Ok
+    ));
+    let progress = || Request::AgentPairProgress {
+        user_code: user_code.clone(),
+    };
+    assert!(matches!(
+        request(&mut owner, progress())?,
+        Outcome::AgentPairProgress {
+            status: AgentPairProgress::Waiting
+        }
+    ));
+    // The isolated test advances the persisted poll deadline, not the production clock.
+    db.execute("UPDATE rothcold_host.agent_pairs SET next_poll=0", &[])
+        .map_err(io::Error::other)?;
+    let (code, poll) = connector(ingress, "/pair/v1/poll", Some(device_code), None, json!({}))?;
+    assert_eq!(code, 200);
+    assert_eq!(poll["status"], "approved");
+    let token = poll["integration_token"].as_str().expect("candidate grant");
+    assert_eq!(
+        integration(ingress, "connect", token, None, json!({"push_only":true}))?.0,
+        401
+    );
+    assert_eq!(
+        integration(ingress, "connect", token, None, json!({}))?.0,
+        200
+    );
+    assert!(matches!(
+        request(&mut owner, progress())?,
+        Outcome::AgentPairProgress {
+            status: AgentPairProgress::Connecting
+        }
+    ));
+    let (code, reconnect) = integration(ingress, "connect", token, None, json!({}))?;
+    assert_eq!(code, 200);
+    let handle = reconnect["connection"]
+        .as_str()
+        .expect("connector handle after reconnect");
+    let Outcome::AgentConnection {
+        generation,
+        bound,
+        instance_name,
+        last_seen,
+    } = request(&mut owner, Request::AgentConnection {})?
+    else {
+        panic!("expected paired grant status")
+    };
+    assert!(bound);
+    assert!(last_seen.is_some());
+    assert_eq!(instance_name.as_deref(), Some("Runtime pairing Gateway"));
+    assert!(matches!(
+        request(&mut owner, progress())?,
+        Outcome::AgentPairProgress {
+            status: AgentPairProgress::Connecting
+        }
+    ));
+    assert_eq!(
+        integration(
+            ingress,
+            "claim",
+            token,
+            Some(handle),
+            json!({"backend":"hermes"})
+        )?,
+        (200, Value::Null)
+    );
+    assert!(matches!(
+        request(&mut owner, progress())?,
+        Outcome::AgentPairProgress {
+            status: AgentPairProgress::Connected
+        }
+    ));
+    assert!(matches!(
+        request(&mut owner, Request::AgentDisconnect { generation })?,
+        Outcome::Ok
+    ));
+    assert_eq!(
+        integration(
+            ingress,
+            "claim",
+            token,
+            Some(handle),
+            json!({"backend":"hermes"})
+        )?
+        .0,
+        401
+    );
+    assert!(matches!(
+        request(&mut owner, progress())?,
+        Outcome::AgentPairProgress {
+            status: AgentPairProgress::Superseded
+        }
+    ));
     Ok(())
 }

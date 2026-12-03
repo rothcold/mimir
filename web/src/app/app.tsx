@@ -1,17 +1,34 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { MeridianMark, OrbitalPlate } from "../components/orbital.tsx";
+import {
+	type PairingAction,
+	PairingApproval,
+	PairingManagement,
+} from "../features/agent-pairing/index.ts";
 import {
 	type GitHubCallback,
 	HostedSignIn,
 	useWorkspaceSession,
 } from "../features/auth/index.ts";
+import type { AgentPairingRoute } from "../lib/workspace/agent-pairing-route.ts";
 import { ConnectPage } from "../pages/connect-page.tsx";
 import { LoginPage } from "../pages/login-page.tsx";
 import { ReconnectPage } from "../pages/reconnect-page.tsx";
 import { WorkspacePage } from "../pages/workspace-page.tsx";
-export function App({ callback }: { callback?: GitHubCallback }) {
+import { isPlainLinkClick } from "../utils/link-click.ts";
+export function App({
+	callback,
+	initialPairing,
+}: {
+	callback?: GitHubCallback;
+	initialPairing?: AgentPairingRoute;
+}) {
 	const {
 		gate,
+		pairing,
+		beginPairing,
+		managePairing,
+		returnToWorkspace,
 		backends,
 		serverId,
 		pin,
@@ -36,14 +53,26 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 		finishEnrollment,
 		consumeCallback,
 		report,
-	} = useWorkspaceSession(callback);
-	const loginClient = gate.page === "login" ? gate.client : undefined;
+	} = useWorkspaceSession(callback, initialPairing);
+	const pairedClient = gate.page === "workspace" ? gate.client : undefined;
+	const workspace = pairedClient && !pairing;
+	const request = pairing?.kind === "request" ? pairing : undefined;
+	const requestKey =
+		request &&
+		pairedClient?.deviceId &&
+		`${pairedClient.key}:${pairedClient.deviceId}:${request.code}`;
+	const attempt = useRef<{ key: string; action: PairingAction }>(undefined);
+	const canPair = Boolean(pairedClient?.pairingOrigin);
+	const pairingUnavailable =
+		pairing && gate.page === "login" && !gate.client.pairingOrigin;
+	const loginClient =
+		gate.page === "login" && !pairingUnavailable ? gate.client : undefined;
 	const enrolled = useCallback(() => {
 		if (loginClient) finishEnrollment(loginClient);
 	}, [finishEnrollment, loginClient]);
 	return (
 		<>
-			{gate.page !== "workspace" && (
+			{!workspace && (
 				<header>
 					<div className="masthead-brand gate-brand">
 						<MeridianMark />
@@ -54,15 +83,13 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 					<span className="sub">Private workspace</span>
 				</header>
 			)}
-			<main
-				className={gate.page === "workspace" ? "workspace-main" : "gate-main"}
-			>
-				{gate.page !== "workspace" && <OrbitalPlate />}
-				{gate.page === "workspace" && (
+			<main className={workspace ? "workspace-main" : "gate-main"}>
+				{!workspace && <OrbitalPlate />}
+				{workspace && pairedClient && (
 					<WorkspacePage
-						key={`${gate.client.key}:${gate.client.deviceId}`}
-						server={gate.client}
-						mediaClient={gate.client}
+						key={`${pairedClient.key}:${pairedClient.deviceId}`}
+						server={pairedClient}
+						mediaClient={pairedClient}
 						attachmentDrafts={attachmentDrafts}
 						setAttachmentDrafts={setAttachmentDrafts}
 						report={reportWorkspace}
@@ -70,6 +97,82 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 						drafts={drafts.current}
 						changeServer={changeServer}
 					/>
+				)}
+				{pairing && pairedClient && (
+					<section id="gate" className="pairing-gate">
+						<p className="eyebrow">Workspace / Connect agent</p>
+						{canPair ? (
+							request && requestKey ? (
+								<PairingApproval
+									key={requestKey}
+									server={pairedClient}
+									code={request.code}
+									expires={request.expires}
+									attempt={
+										attempt.current?.key === requestKey
+											? attempt.current.action
+											: undefined
+									}
+									recordAttempt={(action) => {
+										attempt.current = action
+											? { key: requestKey, action }
+											: undefined;
+									}}
+									manage={managePairing}
+									switchAccount={submit(async () => {
+										await pairedClient.call("logout", {});
+										await pairedClient.forget().catch(() => {});
+										attempt.current = undefined;
+										expire("Sign in to the account you want to connect.");
+									})}
+									switching={busy}
+									firstTask={() => returnToWorkspace(true)}
+								/>
+							) : pairing?.kind === "management" ? (
+								<PairingManagement
+									server={pairedClient}
+									beginPairing={beginPairing}
+								/>
+							) : (
+								<>
+									<h1>Invalid or expired connection code</h1>
+									<p>
+										The code was invalid, expired, or unavailable. Enter a newly
+										displayed code.
+									</p>
+									<button
+										type="button"
+										className="quiet"
+										onClick={managePairing}
+									>
+										Enter another code
+									</button>
+								</>
+							)
+						) : (
+							<>
+								<h1>Agent pairing unavailable</h1>
+								<p>This verified workspace does not offer agent pairing.</p>
+							</>
+						)}
+						<a
+							href="/"
+							onClick={(event) => {
+								if (!isPlainLinkClick(event)) return;
+								event.preventDefault();
+								returnToWorkspace(false);
+							}}
+						>
+							Back to workspace
+						</a>
+					</section>
+				)}
+				{pairingUnavailable && (
+					<section id="gate" className="pairing-gate">
+						<h1>Agent pairing unavailable</h1>
+						<p>This verified workspace does not offer agent pairing.</p>
+						<a href="/">Back to workspace</a>
+					</section>
 				)}
 				{gate.page === "loading" && (
 					<section id="gate">
@@ -93,7 +196,7 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 					<ReconnectPage
 						backend={gate.client.selection.backend}
 						busy={busy}
-						changeServer={changeServer}
+						changeServer={pairing ? undefined : changeServer}
 						submit={submit(async () => {
 							await openSelection(gate.client.selection);
 						})}
@@ -104,6 +207,7 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 						<HostedSignIn
 							client={loginClient}
 							callback={gate.page === "login" ? gate.callback : undefined}
+							pairing={loginClient.pairingOrigin ? pairing : undefined}
 							consumeCallback={consumeCallback}
 							onEnrolled={enrolled}
 							report={report}
@@ -115,7 +219,8 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 									official
 									busy={busy || onboardingBusy}
 									submit={submit(signIn)}
-									changeServer={changeServer}
+									changeServer={pairing ? undefined : changeServer}
+									agentConnection={Boolean(pairing)}
 								>
 									{actions}
 								</LoginPage>
@@ -127,7 +232,8 @@ export function App({ callback }: { callback?: GitHubCallback }) {
 							official={!!loginClient.selection.official}
 							busy={busy}
 							submit={submit(signIn)}
-							changeServer={changeServer}
+							changeServer={pairing ? undefined : changeServer}
+							agentConnection={Boolean(pairing)}
 						/>
 					))}
 				<p id="notice" role="status">

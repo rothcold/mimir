@@ -174,16 +174,14 @@ def run(directory, node, shots):
                             directory / 'ingress.key', ready]))
         wait_for(ready.exists, label, 5)
 
-    callback = origin + '/'
+    legacy_callback, callback = origin + '/', origin + '/auth/callback'
     client_id, client_secret, smtp_user, smtp_password = [secrets.token_urlsafe(24) for _ in range(4)]
     with ExitStack() as fixed:
         web_child = fixed.enter_context(process(directory, 'web', [node, web / 'server.mjs'], env=web_env))
         wait_port(web_child, web_port, 'built Web')
         ingress('web-ingress', web_tls, web_port, fixed)
         ingress('noise-ingress', noise_tls, ws_port, fixed)
-        with ExitStack() as enabled:
-            smtp_port = enabled.enter_context(providers(directory, callback, client_id, client_secret,
-                                                        smtp_user, smtp_password))
+        with providers(directory, (legacy_callback, callback), client_id, client_secret, smtp_user, smtp_password) as smtp_port:
             registration_env = host_env | {
                 'ROTHCOLD_HOST_REGISTRATION': '1',
                 'ROTHCOLD_HOST_ONBOARDING_KEY': secrets.token_urlsafe(32),
@@ -193,20 +191,35 @@ def run(directory, node, shots):
                 'ROTHCOLD_HOST_GITHUB_CLIENT_ID': client_id, 'ROTHCOLD_HOST_GITHUB_CLIENT_SECRET': client_secret,
                 'ROTHCOLD_HOST_GITHUB_CALLBACK': callback,
             }
-            host = enabled.enter_context(process(directory, 'host-on', [test_host], env=registration_env))
-            wait_port(host, ws_port, 'registration-enabled Host')
             browser_env = dict(os.environ) | {'FIXTURE_ORIGIN': origin, 'FIXTURE_DIR': str(directory),
                                               'FIXTURE_SCREENSHOTS': shots, 'SHOTS': shots}
-            browser = fixed.enter_context(process(directory, 'chromium', [node, test_dir / 'browser-host-onboarding.cjs'],
-                                                  env=browser_env))
 
-            def ready_for_restart():
-                return browser.poll() is not None or (directory / 'disable-registration').is_file()
+            def wait_for_restart(marker, seconds):
+                wait_for(lambda: browser.poll() is not None or (directory / marker).is_file(),
+                         f'Chromium checkpoint: {marker}', seconds)
+                if browser.poll() is not None:
+                    print((directory / 'chromium.log').read_text(), end='')
+                    raise SystemExit(f'Chromium exited before reaching {marker}')
 
-            wait_for(ready_for_restart, 'Chromium before the provider-disabled restart', 150)
-            if browser.poll() is not None:
-                print((directory / 'chromium.log').read_text(), end='')
-                raise SystemExit('Chromium exited before reaching the provider-disabled checkpoint')
+            legacy_env = registration_env | {'ROTHCOLD_HOST_GITHUB_CALLBACK': legacy_callback}
+            with process(directory, 'host-legacy-callback', [test_host], env=legacy_env) as host:
+                wait_port(host, ws_port, 'legacy-callback Host')
+                browser = fixed.enter_context(process(directory, 'chromium', [node, test_dir / 'browser-host-onboarding.cjs'],
+                                                      env=browser_env))
+                wait_for_restart('callback-path-cutover', 30)
+
+            with process(directory, 'host-on', [test_host], env=registration_env) as host:
+                wait_port(host, ws_port, 'registration-enabled Host')
+                (directory / 'callback-path-ready').touch()
+                wait_for_restart('email-only-restart', 150)
+
+            email_env = {key: value for key, value in registration_env.items()
+                         if not key.startswith('ROTHCOLD_HOST_GITHUB_')}
+            email_env['ROTHCOLD_HOST_REGISTRATION'] = 'email'
+            with process(directory, 'host-email', [test_host], env=email_env) as host:
+                wait_port(host, ws_port, 'email-only Host')
+                (directory / 'email-only-ready').touch()
+                wait_for_restart('disable-registration', 30)
         disabled = fixed.enter_context(process(directory, 'host-off', [normal_host], env=host_env | {
             'ROTHCOLD_HOST_REGISTRATION': '0',
         }))

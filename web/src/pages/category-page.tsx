@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { OrbitalPlate } from "../components/orbital.tsx";
 import { WorkspaceIcon } from "../components/workspace-icon.tsx";
+import { PairingInstruction } from "../features/agent-pairing/index.ts";
 import {
 	type CategoryHistory,
 	type Directory,
@@ -17,6 +18,8 @@ export function CategoryPage({
 	focus,
 	menu,
 	compose,
+	pairingOrigin,
+	server,
 }: {
 	channel: Channel;
 	directory: Directory;
@@ -25,6 +28,8 @@ export function CategoryPage({
 	focus: ReturnType<typeof useThreadFocus>;
 	menu: ReactNode;
 	compose: ReactNode;
+	pairingOrigin?: string;
+	server: import("../lib/workspace/client.ts").WorkspaceClient;
 }) {
 	const threads = directoryThreads(channel, directory.chats);
 	const { categoryFeed } = history;
@@ -71,6 +76,9 @@ export function CategoryPage({
 							? "No threads in this category."
 							: "No threads yet. Start one below."}
 					</p>
+				)}
+				{pairingOrigin && (
+					<PairingInstruction origin={pairingOrigin} server={server} />
 				)}
 				<ul className="category-threads">
 					{threads.map((c, index) => {

@@ -63,6 +63,25 @@ fn status_negotiation_preserves_v1() -> TestResult {
     assert!(matches!(serde_json::from_value::<Outcome>(future)?,
         Outcome::Status { capabilities, .. }
         if capabilities == [Capability::Unknown, Capability::HostedAccountV1]));
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum BeforeEmailOnly {
+        HostedRegistrationV1,
+        #[serde(other)]
+        Unknown,
+    }
+    let email_only = serde_json::to_value(outcome(vec![
+        Capability::HostedRegistrationV1,
+        Capability::HostedEmailOnlyV1,
+    ]))?;
+    assert_eq!(
+        serde_json::from_value::<Vec<BeforeEmailOnly>>(email_only["capabilities"].clone())?,
+        [
+            BeforeEmailOnly::HostedRegistrationV1,
+            BeforeEmailOnly::Unknown
+        ]
+    );
     Ok(())
 }
 
@@ -289,5 +308,23 @@ fn hosted_onboarding_vectors_round_trip_and_prevent_pin_drift() -> TestResult {
         .clone();
     invalid["device"]["owner_token"] = json!("not-a-device-proof");
     assert!(serde_json::from_value::<Request>(invalid).is_err());
+    Ok(())
+}
+
+#[test]
+fn host_agent_pairing_v1_vectors_round_trip_without_ambient_authority() -> TestResult {
+    let vectors: Value =
+        serde_json::from_str(include_str!("../vectors/host-agent-pairing-v1.json"))?;
+    for sample in array(&vectors["requests"])? {
+        let decoded: Request = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(decoded)?, *sample);
+    }
+    for sample in array(&vectors["outcomes"])? {
+        let decoded: Outcome = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(decoded)?, *sample);
+    }
+    for sample in array(&vectors["rejected_requests"])? {
+        assert!(serde_json::from_value::<Request>(sample.clone()).is_err());
+    }
     Ok(())
 }

@@ -1,6 +1,7 @@
 // Browser leg of script/test-host-e2e --web. Do not emit Playwright traces or screenshots with secrets.
 const assert = require("node:assert/strict");
-const { rename, writeFile } = require("node:fs/promises");
+const { access, rename, writeFile } = require("node:fs/promises");
+const { setTimeout: sleep } = require("node:timers/promises");
 const { join } = require("node:path");
 const { chromium } = require(process.env.PLAYWRIGHT_DIR);
 
@@ -28,22 +29,14 @@ async function main() {
 		await page.getByLabel("Password", { exact: true }).fill(password);
 		await page.getByRole("button", { name: "Open workspace" }).click();
 
-		stage = "issue one-time grant in Settings";
-		await page.getByRole("link", { name: "Settings", exact: true }).click();
-		await page.getByText("Not authorized.", { exact: true }).waitFor();
-		await page.getByRole("button", { name: "Connect Hermes", exact: true }).click();
-		const grant = page.locator("#hermes-integration-token");
-		await grant.waitFor();
-		const token = await grant.textContent();
-		assert.ok(/^[A-Za-z0-9_-]{43}$/.test(token));
-		await page.getByText("Authorized. Hermes has not contacted Host yet.").waitFor();
-		await page.getByRole("button", { name: "Hide token", exact: true }).click();
-		await grant.waitFor({ state: "detached" });
-		await publish(directory, "grant.json", token);
-
-		stage = "observe real Gateway binding the Web-issued grant";
-		await page.getByText(/^Authorized\. Last contact /).waitFor();
-		assert.equal(await grant.count(), 0);
+		await page.getByRole("link", { name: "Settings", exact: true }).waitFor();
+		await publish(directory, "signed-in.json", true);
+		stage = "wait for native observer to verify real Gateway contact";
+		const deadline = Date.now() + 40_000;
+		while (await access(join(directory, "gateway-ready")).then(() => false, () => true)) {
+			assert.ok(Date.now() < deadline, "Gateway readiness deadline exceeded");
+			await sleep(100);
+		}
 
 		stage = "submit first prompt from browser and observe final in original thread";
 		await page.evaluate(() => { location.hash = "channel/general"; });
