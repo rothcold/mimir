@@ -1,10 +1,13 @@
 """Promote fixture bytes independently; install/recover through the pinned real Hermes Gateway."""
 
 import asyncio
+import errno
 import hashlib
 import json
 import os
+import pty
 import secrets
+import select
 import shlex
 import shutil
 import socket
@@ -367,7 +370,67 @@ async def storage_failures():
         assert await store.begin('Local fixture') == (SITE + '/connect', None)
 
 
+def run_installer(command, env, answer):
+    if answer is None:
+        run = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20, check=False)
+        return run.returncode, run.stdout, run.stderr
+    master, terminal = pty.openpty()
+    prompt = b"Enable 'rothcold_agent' now? [y/N]: "
+    output = bytearray()
+    try:
+        with subprocess.Popen(command, env=env | {'TERM': 'dumb', 'NO_COLOR': '1'},
+                              stdin=terminal, stdout=terminal, stderr=terminal) as proc:
+            os.close(terminal)
+            terminal = None
+            deadline = time.monotonic() + 60
+            try:
+                while time.monotonic() < deadline:
+                    if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+                        break
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        chunk = b''
+                    if not chunk:
+                        return proc.wait(timeout=2), output.decode().replace('\r\n', '\n'), ''
+                    output.extend(chunk)
+                    if prompt in output and answer:
+                        os.write(master, answer)
+                        answer = b''
+                raise AssertionError('Interactive Hermes installer did not finish')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    finally:
+        if terminal is not None:
+            os.close(terminal)
+        os.close(master)
+
+
+def seed_pinned_pm_cache():
+    from pm.packages import uv_cache_path
+    from pm.paths import store_root
+    from pm.store import current_target, fetch_entry_name
+
+    seed = TMP / 'pm-seed'
+    locks = json.loads((CORE / 'pm' / 'lock.json').read_text())['packages']
+    store = store_root()
+    assert store.is_relative_to(TMP) and uv_cache_path().is_relative_to(TMP)
+    for package in ('python', 'uv'):
+        artifact = locks[package]['artifacts'][current_target()]
+        archive = seed / f'{package}.tar.gz'
+        with archive.open('rb') as handle:
+            assert hashlib.file_digest(handle, 'sha256').hexdigest() == artifact['sha256']
+        entry = store / fetch_entry_name(artifact['sha256'])
+        entry.mkdir(parents=True)
+        shutil.copyfile(archive, entry / artifact['url'].rsplit('/', 1)[-1])
+    shutil.copytree(seed / 'uv-cache', uv_cache_path())
+
+
 def main():
+    seed_pinned_pm_cache()
     https = ThreadingHTTPServer(('127.0.0.1', 0), Authority)
     https.socket = tls_context().wrap_socket(https.socket, server_side=True)
     model = ThreadingHTTPServer(('127.0.0.1', 8767), Model)
@@ -391,14 +454,15 @@ tools:
     original = (PROFILE / 'config.yaml').read_text()
 
     def install(env=options | {'HTTPS_PROXY': 'http://127.0.0.1:2'}, artifact=wheel, *,
-                bootstrap=bootstrap, expected=None):
-        run = subprocess.run([sys.executable, '-I', str(bootstrap), str(artifact)], env=env, capture_output=True,
-                             text=True, timeout=20, check=False)
-        assert not any(value in run.stdout + run.stderr for value in (SECRET, TOKEN))
+                bootstrap=bootstrap, expected=None, answer: bytes | None = b'', native=False):
+        code, output, error = run_installer([sys.executable, '-I', str(bootstrap), str(artifact)], env, answer)
+        assert not any(value in output + error for value in (SECRET, TOKEN))
         if expected is None:
-            assert run.returncode != 0 and not run.stdout, (run.returncode, run.stdout, run.stderr)
+            assert code != 0 and LINK not in output, (code, output, error)
         else:
-            assert run.returncode == 0 and run.stdout == expected and not run.stderr, (run.returncode, run.stderr)
+            assert code == 0 and output == expected and not error, (code, output, error)
+        assert ("Enable 'rothcold_agent' now?" in output) == native, (code, output, error)
+        return output + error
 
     with running(https), running(model):
         with gateway(options, supervised=True) as initial:
@@ -407,16 +471,40 @@ tools:
             install(options | {'HERMES_SESSION_PLATFORM': 'cli', '_HERMES_GATEWAY': '1'})
             install(options | {'HERMES_SESSION_PLATFORM': 'telegram', 'HERMES_SESSION_CHAT_TYPE': 'dm',
                                'HERMES_SESSION_ACTOR_ID': 'other', 'HERMES_SESSION_USER_ID': 'owner'})
+            assert 'profile do not match' in install(options | {'HERMES_SESSION_PROFILE': 'other'})
+            assert 'already uses manual Rothcold configuration' in install(options | {'ROTHCOLD_AGENT_MODE': 'hosted'})
             corrupt = TMP / 'tampered'
             corrupt.mkdir()
             (corrupt / wheel.name).write_bytes(wheel.read_bytes() + b'bad')
             install(artifact=corrupt / wheel.name)
             manifest_failures(bootstrap, wheel, install)
             deny_install_from_gateway_backed_local_chat(options, bootstrap, wheel)
-            assert (PROFILE / 'config.yaml').read_text() == original and not STATE.exists()
-            assert not (PROFILE / 'plugins' / 'rothcold_agent').exists() and Authority.start == 0
-            install({key: value for key, value in options.items() if key != 'SSL_CERT_FILE'})
+            pairing = STATE.parent
+            plugin = PROFILE / 'plugins' / 'rothcold_agent'
+            metadata = plugin.parent / '.install-metadata.json'
+            assert (PROFILE / 'config.yaml').read_text() == original and not pairing.exists()
+            assert not plugin.exists() and Authority.start == 0
+            assert 'interactive local terminal' in install(answer=None)
+            secrets_file = PROFILE / '.env'
+            raw_secrets = secrets_file.read_bytes() if secrets_file.exists() else None
+            assert 'pairing was not started' in install(answer=b'n\n', native=True)
+            assert (PROFILE / 'config.yaml').read_text() == original and not pairing.exists()
+            assert (secrets_file.read_bytes() if secrets_file.exists() else None) == raw_secrets
+            assert not plugin.exists() and 'rothcold_agent' not in json.loads(metadata.read_text())
             assert Authority.start == 0
+            outcome = install({key: value for key, value in options.items() if key != 'SSL_CERT_FILE'},
+                              answer=b'y\n', native=True)
+            assert plugin.is_dir() and Authority.start == 0, outcome
+            installed = json.loads(metadata.read_text())['rothcold_agent']
+            assert installed['pinned'] and installed['source'].startswith('file://')
+            assert installed['revision'] == subprocess.check_output(['git', '-C', str(plugin), 'rev-parse', 'HEAD'],
+                                                                     text=True).strip()
+            manifest = plugin / 'plugin.yaml'
+            original_manifest = manifest.read_bytes()
+            manifest.write_bytes(original_manifest + b'# changed\n')
+            assert 'different Rothcold adapter' in install()
+            assert manifest.read_bytes() == original_manifest + b'# changed\n' and Authority.start == 0
+            manifest.write_bytes(original_manifest)
             install()  # a redirect must not reach the redirected URL
             Authority.mode = 'mismatch'
             install()  # wrong short-code link is not recorded or shown

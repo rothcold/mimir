@@ -120,7 +120,9 @@ class HermesConnectWebStageTest(unittest.TestCase):
                 'handtestDownloads': {'version': 1, 'sumsSha256': digest(sums)},
             })
             for text in (SITE, INTEGRATION, 'separate trusted channel', 'sha256sum --check --strict',
-                         'outside the Gateway', 'not one-prompt setup', 'Hermes venv Python'):
+                         'outside the Gateway', 'not one-prompt setup', 'Hermes venv Python',
+                         'native plugin installer at an exact commit', 'No separate Rothcold installation confirmation',
+                         'Only Allow on Rothcold grants access to your workspace'):
                 self.assertIn(text.encode(), guide)
             self.assertNotIn(b'gh release', guide)
             self.assertNotIn(b'not available', guide.lower())

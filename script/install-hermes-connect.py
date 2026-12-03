@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import socket
 import stat
 import subprocess
@@ -28,28 +27,104 @@ class SetupRefused(Exception):
     pass
 
 
-def stage_plugin(files, home):
+def verified_plugin_tree(target, files):
+    check_dir(target)
+    # A byte-matching, manually staged directory is not a native checkout.
+    if not (target / '.git').is_dir():
+        return False
+    for entry in target.iterdir():
+        if entry.name in {'.git', '__pycache__'}:
+            check_dir(entry)
+        elif (entry.name not in files or entry.is_symlink() or not entry.is_file()
+              or entry.read_bytes() != files[entry.name]):
+            return False
+    return all((target / name).is_file() for name in files)
+
+
+def local_git_source(directory, files, git):
+    # Seed git from the wheel bytes alone; only the seed commands ignore local Git config.
+    # The actual Hermes install still uses the operator's normal native Git policy.
+    source = directory / PACKAGE
+    source.mkdir()
+    env = {
+        'PATH': os.defpath, 'HOME': str(directory), 'GIT_CONFIG_NOSYSTEM': '1',
+        'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ATTR_NOSYSTEM': '1',
+        'GIT_AUTHOR_NAME': 'Rothcold verified wheel', 'GIT_AUTHOR_EMAIL': 'wheel@rothcold.invalid',
+        'GIT_COMMITTER_NAME': 'Rothcold verified wheel', 'GIT_COMMITTER_EMAIL': 'wheel@rothcold.invalid',
+        'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z', 'GIT_COMMITTER_DATE': '2000-01-01T00:00:00Z',
+    }
+
+    def run(*args):
+        return subprocess.run([git, *args], cwd=source, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+
+    run('init', '--quiet', '--template=', '--object-format=sha1')
+    for name, body in files.items():
+        (source / name).write_bytes(body)
+    run('add', '--', *sorted(files))
+    run('commit', '--quiet', '-m', 'Verified Rothcold adapter wheel')
+    return source.as_uri(), run('rev-parse', 'HEAD')
+
+
+def plugin_is_enabled(target):
+    from hermes_cli import plugins_cmd
+    from pm.workspace import enabled_plugin_dirs
+
+    return (PACKAGE in plugins_cmd._get_enabled_set() and PACKAGE not in plugins_cmd._get_disabled_set()
+            and target.resolve() in enabled_plugin_dirs())
+
+
+def install_native_plugin(target, files):
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_cmd_remove import _remove_plugin_core
+    from hermes_cli.runtime_state import runtime_lock
+    from pm.paths import repo_root
+
+    git = plugins_cmd._resolve_git_executable()
+    if not git:
+        raise SetupRefused('Hermes needs Git to install the verified adapter.')
+    with tempfile.TemporaryDirectory(prefix='rothcold-verified-wheel-') as directory:
+        source, revision = local_git_source(Path(directory), files, git)
+        record = {'source': source, 'revision': revision, 'pinned': True}
+        try:
+            # Neither enablement nor dependency/capability consent is supplied by this bootstrap.
+            plugins_cmd.cmd_install(source, ref=revision)
+        except SystemExit:
+            raise SetupRefused('Hermes did not install the verified adapter.') from None
+        finally:
+            # Hermes may publish the checkout before asking whether to enable. Undo only
+            # this run's exact disabled checkout (never remove an existing plugin or rewrite config).
+            with runtime_lock(repo_root(), timeout=None) as held:
+                if (held and plugins_cmd._read_install_metadata().get(PACKAGE) == record and target.exists()
+                        and verified_plugin_tree(target, files) and PACKAGE not in plugins_cmd._get_enabled_set()):
+                    _remove_plugin_core(target)
+        if not target.exists() or not verified_plugin_tree(target, files) or not plugin_is_enabled(target):
+            raise SetupRefused('Hermes did not enable the verified adapter; pairing was not started.')
+
+
+def enable_verified_plugin(home, files):
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_auto_update import plugin_update_lock
+
+    if not plugins_cmd._is_tty():
+        raise SetupRefused('Run the verified installer from the operator’s interactive local terminal.')
     plugins = home / 'plugins'
-    plugins.mkdir(mode=0o700, exist_ok=True)
-    check_dir(plugins)
+    if plugins.exists() or plugins.is_symlink():
+        check_dir(plugins)
     target = plugins / PACKAGE
-    if target.exists() or target.is_symlink():
-        check_dir(target)
-        installed = {p.name for p in target.iterdir()} - {'__pycache__'}
-        if installed == files.keys() and all(
-            not (target / name).is_symlink() and (target / name).is_file()
-            and (target / name).read_bytes() == body for name, body in files.items()
-        ):
+    with plugin_update_lock(target):
+        entry = plugins_cmd._find_plugin_entry(PACKAGE)
+        if target.exists() or target.is_symlink():
+            if entry is None or entry[4] != target or entry[5] != PACKAGE or not verified_plugin_tree(target, files):
+                raise SetupRefused('A different Rothcold adapter is already installed; nothing was replaced.')
+            if not plugin_is_enabled(target):
+                raise SetupRefused('Hermes has not enabled the verified adapter in this profile.')
+            plugins_cmd._refuse_recalled_entry(entry)
             return
-        raise SetupRefused('A different Rothcold adapter is already installed; nothing was replaced.')
-    temp = Path(tempfile.mkdtemp(prefix='.rothcold-install-', dir=plugins))
-    try:
-        for name, body in files.items():
-            (temp / name).write_bytes(body)
-        temp.rename(target)
-    finally:
-        if temp.exists():
-            shutil.rmtree(temp)
+        selection = plugins_cmd._get_enabled_set() | plugins_cmd._get_disabled_set()
+        if entry is not None or PACKAGE in selection or PACKAGE in plugins_cmd._read_install_metadata():
+            raise SetupRefused('An existing Hermes plugin or selection conflicts with the verified adapter.')
+        install_native_plugin(target, files)
 
 
 def check_dir(path):
@@ -208,7 +283,6 @@ def install(wheel):
         reset_secret_scope,
         set_secret_scope,
     )
-    from hermes_cli.config import read_raw_config, save_config
 
     scope = set_secret_scope(build_profile_secret_scope(home), profile_home=str(home))
     try:
@@ -216,20 +290,11 @@ def install(wheel):
             raise SetupRefused('This Hermes profile already uses manual Rothcold configuration; it was not changed.')
     finally:
         reset_secret_scope(scope)
-    stage_plugin(files, home)
+    with suppress(FileNotFoundError):
+        if store.origins() != (site, integration):
+            raise SetupRefused('This Hermes profile already has a different Rothcold setup; it was not changed.')
+    enable_verified_plugin(home, files)
     store.provision(site, integration)
-    selection = read_raw_config().get('plugins') or {}
-    enabled = list(selection.get('enabled') or [])
-    disabled = list(selection.get('disabled') or [])
-    if PACKAGE not in enabled or PACKAGE in disabled:
-        # The verified wheel has no install-time actions. Use Hermes' atomic profile
-        # config writer instead of its dependency installer; the interpreter already
-        # imported the exact adapter and its local runtime dependencies above.
-        save_config({'plugins': {'enabled': [*dict.fromkeys([*enabled, PACKAGE])],
-                                 'disabled': [name for name in disabled if name != PACKAGE]}},
-                    merge_existing=True)
-        if PACKAGE not in (read_raw_config().get('plugins') or {}).get('enabled', []):
-            raise SetupRefused('Hermes refused to enable the verified adapter in this profile.')
     host = safe_label(socket.gethostname())
     url, code = asyncio.run(store.begin('Hermes · ' + host))
     target = gateway_target(home) if code is not None else None
