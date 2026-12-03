@@ -1,17 +1,6 @@
 import Foundation
 import Observation
 
-struct EmailChallenge: Decodable, Sendable {
-    let challenge: String
-    let expiresAt: Int64
-    let resendAt: Int64
-    let deliveryAccepted: Bool
-}
-
-struct AccountEmail: Decodable, Sendable { let email: String?; let hasPassword: Bool }
-struct GitHubAuthorize: Decodable, Sendable { let url: String; let expiresAt: Int64 }
-struct GitHubVerified: Decodable, Sendable { let proof: String; let needsUsername: Bool; let expiresAt: Int64 }
-
 @MainActor @Observable final class HostedOnboarding {
     var signupChallenge: EmailChallenge?
     var bindingChallenge: EmailChallenge?
@@ -124,47 +113,5 @@ extension Workspace {
             onboarding.accountEmail = try await api.registration(.verifyBinding(challenge, code: code), .accountEmail, signedIn: true)
             onboarding.bindingChallenge = nil
         }
-    }
-}
-
-struct GitHubIntent {
-    let authorizationURL: URL
-    let state: String
-    let host: String
-    let expiresAt: Int64
-
-    init(_ response: GitHubAuthorize, callbackHost: String, now: Date = Date()) throws {
-        guard let url = URL(string: response.url, encodingInvalidCharacters: false),
-              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              Self.matches(parts, host: "github.com", path: "/login/oauth/authorize"),
-              Self.single("redirect_uri", in: parts) == "https://\(callbackHost)/",
-              let state = Self.single("state", in: parts), !state.isEmpty,
-              now.timeIntervalSince1970 < Double(response.expiresAt) else { throw APIError.incompatible }
-        authorizationURL = url
-        self.state = state
-        host = callbackHost
-        expiresAt = response.expiresAt
-    }
-
-    func code(from callback: URL, now: Date = Date()) throws -> String {
-        guard now.timeIntervalSince1970 < Double(expiresAt),
-              let parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
-              Self.matches(parts, host: host, path: "/"),
-              !((parts.queryItems ?? []).contains { $0.name == "error" }),
-              Self.single("state", in: parts) == state,
-              let code = Self.single("code", in: parts), !code.isEmpty, code.utf8.count <= 512 else {
-            throw APIError.rejected(.invalid, "GitHub sign-in could not be verified. Start again.")
-        }
-        return code
-    }
-
-    private static func matches(_ parts: URLComponents, host: String, path: String) -> Bool {
-        parts.scheme == "https" && parts.percentEncodedHost == host && parts.percentEncodedPath == path &&
-            parts.user == nil && parts.password == nil && parts.port == nil && parts.fragment == nil
-    }
-
-    private static func single(_ name: String, in parts: URLComponents) -> String? {
-        let matches = (parts.queryItems ?? []).filter { $0.name == name }
-        return matches.count == 1 ? matches[0].value : nil
     }
 }

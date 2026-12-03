@@ -1,50 +1,5 @@
 import SwiftUI
 
-struct WorkspaceCard<Content: View>: View {
-    let palette: Palette
-    @ViewBuilder let content: Content
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) { content }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-struct EditName: Identifiable {
-    var id: String { title }
-    let title: String
-    var value: String
-    let submit: @MainActor (String) async -> Void
-}
-
-extension View {
-    func editName(_ edit: Binding<EditName?>) -> some View {
-        modifier(WorkspaceNameAlert(edit: edit))
-    }
-}
-
-private struct WorkspaceNameAlert: ViewModifier {
-    @Environment(\.scenePhase) private var scenePhase
-    let edit: Binding<EditName?>
-
-    func body(content: Content) -> some View {
-        content.alert(edit.wrappedValue?.title ?? "Edit name", isPresented: Binding(
-            get: { edit.wrappedValue != nil }, set: { if !$0 { edit.wrappedValue = nil } }
-        )) {
-            TextField("Name", text: Binding(get: { edit.wrappedValue?.value ?? "" }, set: { edit.wrappedValue?.value = $0 }))
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
-                guard let field = edit.wrappedValue else { return }
-                let name = field.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { return }
-                Task { await field.submit(name) }
-            }
-        }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { edit.wrappedValue = nil } }
-    }
-}
-
 struct DirectoryView: View {
     let workspace: Workspace
     let palette: Palette
@@ -333,40 +288,5 @@ struct ThreadRow: View {
             workspace.directory?.isArchived(thread) == true ? "Archived" : nil
         ].compactMap { $0 }.joined(separator: ", "))
         .disabled(workspace.busy)
-    }
-}
-
-struct InboxView: View {
-    let workspace: Workspace
-    let palette: Palette
-
-    var body: some View {
-        WorkspaceHeading("Inbox", palette: palette, section: "Workspace / Deliveries")
-        Button("Refresh inbox", systemImage: "arrow.clockwise") { Task { await workspace.refresh() } }
-            .buttonStyle(ActionStyle(palette: palette)).disabled(workspace.busy)
-        if workspace.inbox.isEmpty { Text("No replies yet.").foregroundStyle(palette.secondary) }
-        InstrumentLabel(text: "Recent deliveries", palette: palette).accessibilityAddTraits(.isHeader)
-        ForEach(workspace.inbox) { entry in
-            Button {
-                Task { await workspace.navigate(.thread(entry.chat), reply: entry.request) }
-            } label: {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        InstrumentLabel(text: entry.unread ? "Unread" : "Read", palette: palette)
-                        Text(entry.title).font(.headline).foregroundStyle(palette.title)
-                        if !entry.preview.isEmpty { Text(entry.preview).font(.callout).foregroundStyle(palette.secondary) }
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").foregroundStyle(palette.secondary).accessibilityHidden(true)
-                }
-                .padding(12)
-                .frame(minHeight: 44)
-                .background(entry.unread ? palette.panel : palette.canvas, in: RoundedRectangle(cornerRadius: 8))
-                .multilineTextAlignment(.leading)
-                .overlay(alignment: .leading) { if entry.unread { palette.accent.frame(width: 3).padding(.vertical, 8) } }
-                .contentShape(Rectangle())
-            }
-            .disabled(workspace.busy)
-        }
     }
 }

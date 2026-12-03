@@ -30,6 +30,8 @@ ROTHCOLD_IOS_OFFICIAL_CONFIG="$HOME/.config/rothcold/ios-official.json" script/i
 
 Missing or malformed config stops the build. For an explicitly self-hosted build, run `script/ios-build --self-hosted`; it ignores the config variable and embeds two empty settings. Both commands build Release apps, check the compiled `Rothcold.app/Info.plist` on both SDKs and print the two exact `.app` paths only on success. Use those paths from the current successful run under `mobile/core/target/ios-build/{official,self-hosted}-…`, not an earlier artifact after a failure. The device app (`iphoneos`) is unsigned. Only the simulator app (`iphonesimulator`) gets a local ad-hoc signature so Keychain works; it uses no Apple account, signing certificate, developer team or provisioning profile. The build command does not install either app, create an IPA or distribute the apps.
 
+For a Debug run from Xcode, set `ROTHCOLD_OFFICIAL_ENDPOINT` and `ROTHCOLD_OFFICIAL_PIN` in `mobile/ios/Local.xcconfig` using one `KEY = value` line per setting. Use the independently verified values. Git ignores this file. If you omit it, both settings default to empty. Release does not read it.
+
 For a separate local signed Xcode build, use the same verified values as Release build settings `ROTHCOLD_OFFICIAL_ENDPOINT` and `ROTHCOLD_OFFICIAL_PIN` under your own signing setup. Check the resulting `RothcoldOfficialEndpoint` and `RothcoldOfficialPin` strings in the final app's `Info.plist` (for example with `plutil -p`). Official Release uses only the bundled settings; no discovery, trust-on-first-use or automatic self-hosted fallback is used.
 
 On a fresh configured install, verify the bundled responder first and sign in with the official username, masked password and device name. The owner token is not used, and password bytes are not trimmed, normalized or stored. Relaunch restores the endpoint-and-pin-scoped device credential from Keychain. Use self-hosted server is an explicit route change. Open official workspace switches back from the Connect screen.
@@ -70,6 +72,10 @@ After an interrupted send, reconnect intentionally. The in-memory draft locks it
 - With `history_window_v1`, iPhone opens the latest page, prepends older pages on request and returns to the prior visible turn. Completed activity is fetched on disclosure; live progress and approval cards remain live. Inbox reply links can load older pages before positioning; receipt eligibility waits for verified history. A server without the capability keeps legacy paging and activity behavior.
 - Native history displays independent server-recorded message, reply and activity times in the viewer’s locale and time zone, for both SQLite v8 and hosted PG 006 projections. Missing times are omitted, not fabricated. Late finals on released turns keep their own reply time. Times do not order history or acknowledge a read. Device expiry is a separate localized date.
 - Not implemented: full Web block Markdown rendering, automatic foreground alert banners, durable drafts across termination, APNs or Android. Native playback depends on system codecs.
+
+## Source layout
+
+Start at `mobile/ios/App/RothcoldApp.swift` for app startup and `App/WorkspaceView.swift` for routing. Account entry and onboarding live in `Features/Auth/`; thread history and the composer live in `Features/Conversation/`. Shared Noise transport and Keychain storage are in `Core/Networking/` and `Core/Storage/`. The Xcode navigator follows the same directories as the filesystem. See the [project conventions](../AGENTS.md) when adding a feature or a test.
 
 ## Run locally on Apple silicon
 
