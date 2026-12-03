@@ -1,6 +1,6 @@
 [project]
 name = "hermes-rothcold-agent"
-version = "0.3.0"
+version = "0.3.1"
 description = "Private loopback messaging adapter for the Hermes gateway"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

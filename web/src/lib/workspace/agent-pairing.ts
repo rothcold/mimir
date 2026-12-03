@@ -1,5 +1,12 @@
 export const agentPairingCapability = "agent_pairing_v1";
 
+export const normalizePairingCode = (value: string) => {
+	const normalized = value.trim().toUpperCase();
+	return /^[A-HJ-NP-Z2-9]{8}$/.test(normalized)
+		? `${normalized.slice(0, 4)}-${normalized.slice(4)}`
+		: normalized;
+};
+
 export const isPairingCode = (value: unknown): value is string =>
 	typeof value === "string" &&
 	/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(value);

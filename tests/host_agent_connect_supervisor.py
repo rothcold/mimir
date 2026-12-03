@@ -1,74 +1,106 @@
-"""Disposable single-profile Hermes external supervisor; never requests a restart."""
+"""Exercise a real interactive CLI and its already-installed plugin in the isolated Gateway namespace."""
 import os
+import pty
+import re
+import select
 import subprocess
 import sys
+import termios
 import time
-from contextlib import ExitStack
 from pathlib import Path
 
-from gateway.control_socket import identify_gateway, launch_supervisor  # pyright: ignore[reportMissingImports]
+from gateway.control_socket import identify_gateway  # pyright: ignore[reportMissingImports]
+
+CODE = re.compile(rb'(?<![A-Z0-9])[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}(?![A-Z0-9])')
 
 
-def launch(stack, command, **kwargs):
-    child = subprocess.Popen(command, **kwargs)
-
-    def stop():
-        if child.poll() is None:
-            child.terminate()
-            try:
-                child.wait(5)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(5)
-
-    stack.callback(stop)
-    return child
-
-
-def ready_gateway(home):
-    identity = identify_gateway(home, timeout=1)
-    return (identity and identity.get('hermes_home') == str(home) and identity.get('state') == 'ready'
-            and launch_supervisor(identity) == 'external')
+def displayed_code(hermes, command, *, env=None):
+    if command != '/rothcold-connect':
+        raise AssertionError('Unexpected clipboard command')
+    master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (32, 130))
+    try:
+        proc = subprocess.Popen([hermes, 'chat', '--cli'], stdin=slave, stdout=slave, stderr=slave,
+                                env=dict(os.environ if env is None else env, TERM='xterm-256color', PROMPT_TOOLKIT_NO_CPR='1'))
+    finally:
+        os.close(slave)
+    captured = bytearray()
+    try:
+        sent = False
+        deadline = time.monotonic() + 40
+        while proc.poll() is None and time.monotonic() < deadline:
+            if not select.select([master], [], [], .2)[0]:
+                continue
+            captured.extend(os.read(master, 65536))
+            if not sent and b'\x1b[?2004h' in captured:
+                os.write(master, command.encode() + b'\r')
+                sent = True
+            if sent and (match := CODE.search(captured)):
+                return match.group().decode('ascii')
+            if b'Only a supported local' in captured:
+                raise AssertionError('Native slash command rejected this session')
+            if b'pairing could not start' in captured:
+                raise AssertionError('Native slash command could not start pairing')
+        raise AssertionError('No display code from interactive chat' if sent else 'CLI input was not ready')
+    finally:
+        proc.terminate()
+        os.close(master)
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
 
 def main():
-    hermes = sys.argv[1]
-    operator_bootstrap = sys.argv[2:] == ['--operator-bootstrap']
     home = Path(os.environ['HERMES_HOME'])
     run = Path(os.environ['XDG_RUNTIME_DIR'])
-    command = [hermes, 'gateway', 'run', '--external-supervisor']
-    deadline = time.monotonic() + 250
-    reloaded = False
-    ready = False
-    dialogue = None
-    with ExitStack() as stack:
-        gateway = launch(stack, command)
-        while time.monotonic() < deadline:
-            result = gateway.poll()
-            if result is not None:
-                if result != 75 or reloaded:
-                    raise RuntimeError(f'Disposable Gateway exited unexpectedly ({result})')
-                # Match Hermes' documented external-supervisor contract; this fixture never sends
-                # a signal or control-socket restart request in response to browser/test state.
-                reloaded = True
-                (run / 'pair-gateway-handoff').touch()
-                gateway = launch(stack, command)
-            if not ready and ready_gateway(home):
-                ready = True
-                (run / 'pair-gateway-ready').touch()
-            prompt = run / 'pair-dialogue-input'
-            if ready and dialogue is None and prompt.exists():
-                request = prompt.read_text()
-                setup = (['/bin/sh', '-c', request] if operator_bootstrap else
-                         [hermes, 'chat', '-t', 'terminal', '-q', request])
-                with (run / 'pair-dialogue.log').open('w') as log:
-                    dialogue = launch(stack, setup, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
-            if dialogue is not None and dialogue.poll() is not None and not (run / 'pair-dialogue-done').exists():
-                status = run / 'pair-dialogue-status'
-                status.write_text(str(dialogue.returncode))
-                status.rename(run / 'pair-dialogue-done')
-            time.sleep(.12)
-        raise TimeoutError('Disposable external supervisor exceeded its test budget')
+    hermes = sys.argv[1]
+    with subprocess.Popen([hermes, 'gateway', 'run', '--external-supervisor']) as gateway:
+        try:
+            deadline = time.monotonic() + 90
+            while gateway.poll() is None and time.monotonic() < deadline:
+                identity = identify_gateway(home, timeout=1)
+                if identity and identity.get('state') == 'ready' and (run / 'command').exists():
+                    break
+                time.sleep(.2)
+            command = (run / 'command').read_text()
+            if command != '/rothcold-connect':
+                raise AssertionError('Unexpected clipboard value')
+            # Exercise the stock CLI client and the same authenticated command dispatch the TUI uses.
+            from uuid import uuid4
+
+            from hermes_cli.gateway_connection import GatewayConnection
+            from hermes_cli.gateway_session_store import session_store
+
+            client = GatewayConnection.shared()
+            try:
+                session = client.call('session.create', source='cli', cwd=str(home), request_id=uuid4().hex,
+                                      **session_store().client_env())['stored_session_id']
+                reply = client.call('slash.exec', session_id=session, command=command + ' other-profile')
+                refused = 'Only a supported local Hermes owner session can start Rothcold pairing.'
+                if reply.get('output', '').strip() != refused or (home / 'rothcold-connect/state.json').exists():
+                    raise AssertionError('Argument-bearing command did not fail closed')
+                # A request omitting the client-env locality evidence must not inherit the caller's authority.
+                unscoped = client.call('session.create', source='cli', cwd=str(home),
+                                       request_id=uuid4().hex)['stored_session_id']
+                reply = client.call('slash.exec', session_id=unscoped, command=command)
+                if reply.get('output', '').strip() != refused or (home / 'rothcold-connect/state.json').exists():
+                    raise AssertionError('Unscoped session could start pairing')
+            finally:
+                client.close()
+            code = displayed_code(hermes, command)
+            if displayed_code(hermes, command) != code:
+                raise AssertionError('Repeating the command did not return the pending code')
+            tmp = run / 'command-result.tmp'
+            tmp.write_text(code)
+            tmp.rename(run / 'command-result')
+            gateway.wait(140)
+        except AssertionError as exc:
+            (run / 'command-failure').write_text(str(exc))
+            raise
+        finally:
+            gateway.terminate()
 
 
 if __name__ == '__main__':

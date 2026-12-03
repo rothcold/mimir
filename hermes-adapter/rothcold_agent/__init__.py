@@ -1,6 +1,12 @@
 def register(ctx):
     from .adapter import RothcoldAgent, env_enablement, ready, standalone_send
+    from .connect_command import connect_command
     from .workspace_management import SCHEMA, TOOL, invoke
+
+    ctx.register_command(
+        "rothcold-connect", handler=connect_command,
+        description="Start pairing this local Hermes profile with Rothcold",
+    )
 
     ctx.register_tool(name=TOOL, toolset=TOOL, schema=SCHEMA, handler=invoke,
                       description="Manage the live Rothcold workspace")

@@ -1,13 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentConnection } from "../../../lib/workspace/agent-pairing.ts";
+import {
+	isPairingCode,
+	normalizePairingCode,
+	type AgentConnection,
+} from "../../../lib/workspace/agent-pairing.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
 
-export function PairingManagement({ server }: { server: WorkspaceClient }) {
+export function PairingManagement({
+	server,
+	beginPairing,
+}: {
+	server: WorkspaceClient;
+	beginPairing: (code: string) => void;
+}) {
 	const [connection, setConnection] = useState<AgentConnection>();
 	const [confirmGeneration, setConfirmGeneration] = useState<string>();
 	const [checking, setChecking] = useState(true);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState("");
+	const [code, setCode] = useState("");
 	useEffect(() => {
 		if (!checking) return;
 		const request = new AbortController();
@@ -66,7 +77,40 @@ export function PairingManagement({ server }: { server: WorkspaceClient }) {
 	}
 	return (
 		<>
-			<h1>Agent connection</h1>
+			<h1 id="hermes-connect-heading">Agent connection</h1>
+			<form
+				onSubmit={(event) => {
+					event.preventDefault();
+					const compact = normalizePairingCode(code);
+					if (!isPairingCode(compact)) {
+						setNotice("Enter the 8-character code shown by Hermes.");
+						return;
+					}
+					setCode("");
+					setNotice("");
+					beginPairing(compact);
+				}}
+			>
+				<div className="gate-field">
+					<label htmlFor="hermes-pairing-code">Hermes connection code</label>
+					<input
+						id="hermes-pairing-code"
+						value={code}
+						onChange={(event) => setCode(event.target.value)}
+						autoComplete="off"
+						autoCapitalize="characters"
+						spellCheck={false}
+						aria-describedby="pairing-code-help"
+					/>
+				</div>
+				<p id="pairing-code-help">
+					Enter the one-time code displayed by the verified Hermes plugin. Check
+					the workspace and agent before approving.
+				</p>
+				<button type="submit" disabled={checking || busy}>
+					Continue
+				</button>
+			</form>
 			{checking && <p role="status">Checking this workspace…</p>}
 			{connection &&
 				(connection.bound ? (

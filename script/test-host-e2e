@@ -128,5 +128,6 @@ env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$scratch/home" HERMES_HOME="$scr
   HOST_E2E_NODE="$node" PLAYWRIGHT_DIR="${PLAYWRIGHT_DIR:-}" CHROMIUM="${CHROMIUM:-}" \
   HOST_PAIR_FIXTURE_SHOTS="${HOST_PAIR_FIXTURE_SHOTS:-}" \
   HOST_PAIR_FIXTURE_OPERATOR_BOOTSTRAP="${HOST_PAIR_FIXTURE_OPERATOR_BOOTSTRAP:-0}" \
+  HOST_PAIR_TYPED_CODE_ONLY="${HOST_PAIR_TYPED_CODE_ONLY:-0}" \
   PYTHONDONTWRITEBYTECODE=1 timeout --kill-after=15s "$budget" unshare -Urn \
   "$core/venv/bin/python" -B "$root/$entrypoint"

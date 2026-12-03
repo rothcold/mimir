@@ -6,6 +6,7 @@ import {
 	takeAgentPairingRoute,
 } from "../../../lib/workspace/agent-pairing-route.ts";
 import { isApprovalDraft } from "../../../lib/workspace/approval.ts";
+import { isPairingCode } from "../../../lib/workspace/agent-pairing.ts";
 import {
 	type Backend,
 	configuredBackends,
@@ -174,6 +175,25 @@ export function useWorkspaceSession(
 			});
 		},
 		[clearIncompleteUploads, expire],
+	);
+	const beginPairing = useCallback(
+		(code: string) => {
+			const client = clientRef.current;
+			if (
+				!isPairingCode(code) ||
+				gate.page !== "workspace" ||
+				!client?.authorized ||
+				!client.pairingOrigin ||
+				location.pathname !== agentPairingPath
+			)
+				return;
+			setPairing({
+				kind: "request",
+				code,
+				expires: Math.floor(Date.now() / 1000) + 600,
+			});
+		},
+		[gate.page],
 	);
 	const consumeCallback = useCallback(() => {
 		setGate((current) =>
@@ -420,6 +440,7 @@ export function useWorkspaceSession(
 	return {
 		gate,
 		pairing,
+		beginPairing,
 		managePairing: () => setPairing({ kind: "management" }),
 		returnToWorkspace: (firstTask: boolean) => {
 			history.pushState(null, "", firstTask ? "/#channel/general" : "/");

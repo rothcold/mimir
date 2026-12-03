@@ -49,6 +49,70 @@ async function browserPage(t, options) {
 
 const calls = (page) => page.evaluate(() => window.pairingFixture.calls);
 
+test('Settings launcher opens an in-place Hermes dialog and reviews a typed code', async (t) => {
+  const { page, context } = await browserPage(t, { viewport: { width: 390, height: 844 } });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await page.goto(origin);
+  const launcher = page.getByRole('button', { name: 'Connect Hermes', exact: true });
+  await launcher.waitFor();
+  assert.equal(await page.getByRole('link').count(), 0);
+  await launcher.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.waitFor();
+  await page.getByRole('heading', { name: 'Send this to your Hermes' }).waitFor();
+  assert.equal(await dialog.evaluate((el) => el.open), true);
+  if (process.env.SHOTS) {
+    await mkdir(process.env.SHOTS, { recursive: true });
+    for (const [size, width] of [['desktop', 1280], ['mobile', 375]]) {
+      await page.setViewportSize({ width, height: 820 });
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+        await page.screenshot({ path: path.join(process.env.SHOTS, `launcher-${size}-${colorScheme}.png`) });
+        await launcher.click();
+        const field = dialog.getByLabel('Hermes connection code');
+        await field.waitFor();
+        assert.equal(await field.inputValue(), '');
+        const box = await dialog.boundingBox();
+        assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 820);
+        await page.screenshot({ path: path.join(process.env.SHOTS, `modal-${size}-${colorScheme}.png`) });
+      }
+    }
+  }
+  const sections = await dialog.locator('h2').allInnerTexts();
+  assert.deepEqual(sections.slice(0, 3), [
+    '1. Install Hermes Plugin',
+    '2. Send this to your Hermes',
+    '3. Hermes connection code',
+  ]);
+  const guide = dialog.getByRole('link', { name: 'Open the Hermes installation guide' });
+  assert.equal(await guide.getAttribute('href'), 'https://pairing.example.test/connect.md');
+  const message = await page.locator('#hermes-connect-message').innerText();
+  assert.equal(message, '/rothcold-connect');
+  await page.getByRole('button', { name: 'Copy command' }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '/rothcold-connect');
+  const entry = page.getByLabel('Hermes connection code');
+  await entry.fill('BAD!');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Enter the 8-character code' }).waitFor();
+  assert.equal((await calls(page)).length, 0);
+  await entry.fill('ABCD2345');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Replace and connect' }).waitFor();
+  assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_pair_preview']);
+  assert.match(await dialog.innerText(), /Fixture owner/);
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= document.documentElement.clientWidth));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('dialog').open);
+  await launcher.click();
+  await page.getByRole('dialog').waitFor();
+  await page.getByRole('button', { name: 'Replace and connect' }).waitFor();
+  assert.equal((await calls(page)).filter((call) => call.name === 'agent_pair_preview').length, 1);
+  await page.getByRole('button', { name: 'Close' }).click();
+  await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Connect Hermes');
+});
+
 test('mobile consent reviews the exact account and code and does not advance without receipts', async (t) => {
   const { page } = await browserPage(t, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await page.clock.install();
@@ -113,7 +177,7 @@ test('the visible consent expires and removes the approval actions', async (t) =
   const confirm = page.getByRole('button', { name: 'Replace and connect' });
   await confirm.waitFor();
   await page.clock.runFor(3000);
-  await page.getByRole('heading', { name: 'Pairing link expired' }).waitFor();
+  await page.getByRole('heading', { name: 'Connection code expired' }).waitFor();
   assert.equal(await confirm.count(), 0);
   assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_pair_preview']);
 });
@@ -172,22 +236,35 @@ test('plain connect confirms disconnection of only the displayed connection gene
   ]);
 });
 
-test('one selectable sentence supports keyboard copy and manual fallback', async (t) => {
-  const { page, context } = await browserPage(t);
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-  await page.goto(origin);
-  const copy = page.getByRole('button', { name: /^Copy connection instructions:/ });
-  const sentence = await copy.innerText();
-  assert.equal(await page.getByRole('button').count(), 1);
-  assert.match(sentence, /https:\/\/pairing\.example\.test\/connect\.md/);
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Enter');
-  await page.getByText('Connection instructions copied.', { exact: true }).waitFor({ state: 'attached' });
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), sentence);
-
-  await page.goto(`${origin}/?clipboard=denied`);
-  await copy.focus();
-  await page.keyboard.press('Space');
-  await page.getByText('Clipboard unavailable. Copy the selected instructions manually.', { exact: true }).waitFor({ state: 'attached' });
-  assert.equal(await page.evaluate(() => getSelection().toString()), sentence);
+test('typed code entry rejects malformed input and reviews pasted code before approval', async (t) => {
+  const { page } = await browserPage(t);
+  await page.goto(`${origin}/connect`);
+  await page.getByRole('heading', { name: 'Agent connection' }).waitFor();
+  const entry = page.getByLabel('Hermes connection code');
+  const continueButton = page.getByRole('button', { name: 'Continue', exact: true });
+  await entry.fill('ABCD-2345!!!!!!!!');
+  await continueButton.click();
+  await page.getByRole('status').filter({ hasText: 'Enter the 8-character code shown by Hermes.' }).waitFor();
+  assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_connection']);
+  await entry.fill('ABCD2345');
+  assert.equal(await entry.inputValue(), 'ABCD2345');
+  if (process.env.SHOTS) {
+    await mkdir(process.env.SHOTS, { recursive: true });
+    for (const [size, width] of [['desktop', 1100], ['mobile', 375]]) {
+      await page.setViewportSize({ width, height: 820 });
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        assert.ok(await entry.isVisible());
+        await page.screenshot({ path: path.join(process.env.SHOTS, `typed-entry-${size}-${colorScheme}.png`) });
+      }
+    }
+  }
+  await continueButton.click();
+  await page.getByRole('button', { name: 'Replace and connect' }).waitFor();
+  assert.equal(new URL(page.url()).hash, '');
+  assert.equal(new URL(page.url()).search, '');
+  assert.equal(await page.evaluate(() => JSON.stringify(localStorage)), '{}');
+  assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_connection', 'agent_pair_preview']);
+  assert.match(await page.locator('main').innerText(), /Hermes · Test laptop.*Fixture owner/);
+  assert.match(await page.locator('main').innerText(), /ABCD-2345/);
 });

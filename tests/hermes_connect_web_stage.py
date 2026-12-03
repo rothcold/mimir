@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / 'hermes-adapter'
 SITE = 'https://handtest.example.test'
 INTEGRATION = 'https://connector.example.test:9443'
-TAG = 'hermes-connect-v0.3.0'
+TAG = 'hermes-connect-v0.3.1'
 ZIPAPP = 'rothcold-hermes-connect.pyz'
-WHEEL = 'hermes_rothcold_agent-0.3.0-py3-none-any.whl'
-METADATA = 'hermes_rothcold_agent-0.3.0.dist-info'
+WHEEL = 'hermes_rothcold_agent-0.3.1-py3-none-any.whl'
+METADATA = 'hermes_rothcold_agent-0.3.1.dist-info'
 NAMES = (ZIPAPP, WHEEL, 'manifest.json', 'SHA256SUMS')
 
 
@@ -42,7 +42,7 @@ def make_wheel(path, changes=None):
                if file.suffix in {'.py', '.yaml'}}
     entries[f'{METADATA}/licenses/LICENSE'] = (ADAPTER / 'LICENSE').read_bytes()
     entries[f'{METADATA}/WHEEL'] = b'Wheel-Version: 1.0\nTag: py3-none-any\n'
-    entries[f'{METADATA}/METADATA'] = b'Name: hermes-rothcold-agent\nVersion: 0.3.0\n'
+    entries[f'{METADATA}/METADATA'] = b'Name: hermes-rothcold-agent\nVersion: 0.3.1\n'
     entries.update(changes or {})
     record = ''.join(f'{name},sha256={base64.urlsafe_b64encode(hashlib.sha256(body).digest()).decode().rstrip("=")},'
                      f'{len(body)}\n' for name, body in entries.items())
@@ -120,11 +120,11 @@ class HermesConnectWebStageTest(unittest.TestCase):
                 'handtestDownloads': {'version': 1, 'sumsSha256': digest(sums)},
             })
             for text in (SITE, INTEGRATION, 'separate trusted channel', 'sha256sum --check --strict',
-                         'outside the Gateway', 'not one-prompt setup', 'Hermes venv Python',
-                         'native plugin installer at an exact commit', 'No separate Rothcold installation confirmation',
-                         'Only Allow on Rothcold grants access to your workspace'):
+                         'separate local terminal outside Hermes', 'Hermes venv Python',
+                         "provisions only the approved origins", 'Only explicit Allow/Replace in Rothcold grants workspace access'):
                 self.assertIn(text.encode(), guide)
             self.assertNotIn(b'gh release', guide)
+            self.assertIn(b'trusted site\'s `/connect` page', guide)
             self.assertNotIn(b'not available', guide.lower())
         self.assertEqual((ADAPTER / 'connect.md').read_bytes(), canonical)
         self.assertIn(b'gh release verify-asset', canonical)

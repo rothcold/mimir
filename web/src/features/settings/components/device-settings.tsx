@@ -110,9 +110,12 @@ export function DeviceSettings({
 				<AppearanceSettings />
 				{children}
 				{pairingOrigin && (
-					<section className="settings-pairing" aria-labelledby="connect-agent">
-						<h2 id="connect-agent">Connect agent</h2>
-						<PairingInstruction origin={pairingOrigin} />
+					<section
+						className="settings-pairing"
+						id="connect-agent"
+						aria-label="Connect agent"
+					>
+						<PairingInstruction origin={pairingOrigin} server={server} />
 					</section>
 				)}
 				{account && (

@@ -96,7 +96,7 @@ def candidate_files(candidate, site, integration):
         if sum(entry.file_size for entry in archive.infolist()) > ARCHIVE_LIMIT:
             raise ValueError('Uncompressed wheel exceeds its limit')
         headers = BytesParser().parsebytes(archive.read(metadata), headersonly=True)
-        if headers.get_all('Name') != ['hermes-rothcold-agent'] or headers.get_all('Version') != ['0.3.0']:
+        if headers.get_all('Name') != ['hermes-rothcold-agent'] or headers.get_all('Version') != ['0.3.1']:
             raise ValueError('Wheel metadata does not match this release')
     for name, body in wheel_files(wheel_path, wheel).items():
         source = ADAPTER / name if name == 'LICENSE' else ADAPTER / PACKAGE / name
@@ -109,6 +109,7 @@ def handtest_guide(site, integration):
     canonical = (ADAPTER / 'connect.md').read_text(encoding='utf-8')
     introduction, rest = canonical.split('## Obtain and verify the release independently\n', 1)
     introduction = introduction.replace('OpenClaw is not available.', 'OpenClaw is not supported.')
+    introduction = introduction.replace('](/connect)', f']({site}/connect)')
     _, installation = rest.split('## Operator installation for the current profile\n', 1)
     distribution = Template((ADAPTER / 'connect-handtest.md').read_text(encoding='utf-8')).substitute(
         site_origin=site, integration_origin=integration, download_path=f'{site}/downloads/{RELEASE_TAG}',

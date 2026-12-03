@@ -1,11 +1,8 @@
 """Joined opt-in Agent Connect gate. Run only via script/test-host-agent-connect."""
-import hashlib
 import json
 import os
 import re
 import secrets
-import shlex
-import stat
 import sys
 import time
 from contextlib import closing
@@ -37,11 +34,10 @@ JSON = {'Content-Type': 'application/json'}
 class PairingSuite(Suite):
     def __init__(self):
         super().__init__(pairing=True)
-        self.operator_bootstrap = os.environ.get('HOST_PAIR_FIXTURE_OPERATOR_BOOTSTRAP') == '1'
+        self.typed_code_only_mode = os.environ.get('HOST_PAIR_TYPED_CODE_ONLY') == '1'
         self.prompt = 'First joined Agent Connect task ' + secrets.token_hex(8)
-        self.answer = 'Original joined Gateway result ' + secrets.token_hex(8)
-        self.hermes = str(CORE / 'venv' / 'bin' / 'hermes')
-        self.gateway = [self.hermes, 'gateway', 'run', '--no-supervise']
+        from fixture_model import ANSWER
+        self.answer = ANSWER
         self.candidate = SCRATCH / 'trusted-release'
         self.browser_dir = SCRATCH / 'browser'
         self.gateway_dir = SCRATCH / 'run'
@@ -60,9 +56,6 @@ class PairingSuite(Suite):
         manifest = self.candidate / 'manifest.json'
         for path in (archive, staged_wheel, manifest):
             path.chmod(0o400)
-        checks = '\\n'.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p}' for p in (archive, staged_wheel))
-        self.begin = (f'printf \'%b\\n\' {shlex.quote(checks)} | sha256sum -c --status && '
-                      f'{shlex.join([sys.executable, "-I", "-B", str(archive), str(staged_wheel)])}')
         guide = (ROOT / 'hermes-adapter' / 'connect.md').read_text()
         (SCRATCH / 'web' / 'connect.md').write_text(guide)
         return guide
@@ -73,14 +66,6 @@ class PairingSuite(Suite):
             response = client.getresponse()
             body = response.read(4096)
             return response.status, json.loads(body) if response.status == 200 else None
-
-    def assert_unapproved_poll(self, device_code):
-        with closing(FixtureHTTPS(self.tls_port)) as client:
-            client.request('POST', '/pair/v1/poll', '{}', JSON | {'Authorization': 'Bearer ' + device_code})
-            response = client.getresponse()
-            body = response.read(4096)
-            fail_unless(response.status == 200 and json.loads(body) == {'status': 'pending'},
-                        'Unapproved replacement poll did not remain pending without credentials')
 
     def publish(self, name, data):
         dest = self.browser_dir / name
@@ -108,9 +93,8 @@ class PairingSuite(Suite):
             fail_unless(self.start_request('hermes', 'Disabled check')[0] == 404, 'Default Host exposed pair/start')
             with self.open_browser(browser_env, pairing=False) as browser:
                 code = browser.wait(75)
-                self.browser_ready(browser, self.browser_dir / 'prompt.json')
                 fail_unless(code == 0, 'Default-off Settings fixture failed')
-        print('Agent Connect default off: no connector route, Noise capability, or Settings prompt.', flush=True)
+        print('Agent Connect default off: no connector route, Noise capability, or Settings entry.', flush=True)
 
     def guide_is_public(self, guide):
         with closing(FixtureHTTPS(self.web_tls_port, WEB_HOSTNAME)) as web:
@@ -123,120 +107,105 @@ class PairingSuite(Suite):
             fail_unless(re.search(r'OpenClaw.{0,100}(?:unsupported|not\s+(?:yet\s+)?(?:supported|available))', guide, re.I),
                         'Guide does not clearly say OpenClaw is unsupported')
 
-    def gateway_marker(self, supervisor, name):
-        if supervisor.poll() is not None:
-            raise AssertionError(f'Disposable external Gateway supervisor exited ({supervisor.returncode})')
-        return (self.gateway_dir / name).exists()
+    def connector_post(self, path, body, *, token=None, connection=None):
+        headers = JSON.copy()
+        if token:
+            headers['Authorization'] = 'Bearer ' + token
+        if connection:
+            headers['X-Rothcold-Connection'] = connection
+        with closing(FixtureHTTPS(self.tls_port)) as client:
+            client.request('POST', path, json.dumps(body), headers)
+            response = client.getresponse()
+            payload = response.read(4096)
+            return response.status, json.loads(payload) if payload else None
 
-    def setup(self, sentence, supervisor):
-        fail_unless('rothcold' not in (PROFILE / 'config.yaml').read_text().lower()
-                    and not (PROFILE / 'plugins' / 'rothcold_agent').exists()
-                    and not (PROFILE / 'rothcold-connect').exists() and not (PROFILE / '.env').exists(),
-                    'The clean profile already contained Rothcold configuration')
-        wait_for(lambda: self.gateway_marker(supervisor, 'pair-gateway-ready'), 'single-profile Gateway is already running')
-        prompt = self.gateway_dir / 'pair-dialogue-input.tmp'
-        prompt.write_text(self.begin if self.operator_bootstrap else sentence)
-        prompt.rename(prompt.with_suffix(''))
-        wait_for(lambda: self.gateway_marker(supervisor, 'pair-dialogue-done'), 'local Hermes setup ends', 95)
-        result = int((self.gateway_dir / 'pair-dialogue-done').read_text())
-        model_log = (SCRATCH / 'model.log').read_text()
-        if result != 0:
-            safe = next((line for line in model_log.splitlines() if line.startswith('Agent Connect setup model: ')), None)
-            raise AssertionError(safe or 'Local Hermes setup exited unsuccessfully')
-        log = (self.gateway_dir / 'pair-dialogue.log').read_text()
-        links = set(re.findall(re.escape(self.web_origin) + r'/connect#pair=([A-Z0-9]{4}-[A-Z0-9]{4})', log))
-        fail_unless(len(links) == 1, 'Local Hermes setup did not return exactly one public pair link')
-        code = links.pop()
-        if self.operator_bootstrap:
-            fail_unless(log.splitlines() == [f'{self.web_origin}/connect#pair={code}', code],
-                        'Operator bootstrap did not return only the expected public link and code')
-        else:
-            fail_unless(f'Your pairing code is {code}.' in log,
-                        'The Hermes assistant did not return the pairing code in its final reply')
-            for marker in ('one setup prompt reached the model fixture', 'trusted first-party guide reached the model fixture',
-                           'public link reached the model fixture after trusted install'):
-                fail_unless(model_log.count(marker) == 1, marker + ': missing or repeated')
-        return {'link': f'{self.web_origin}/connect#pair={code}', 'code': code,
-                'instance': 'Hermes · pair-fixture', 'workspace': self.username}
-
-    @staticmethod
-    def model_credentials():
-        return {'CUSTOM_API_KEY': 'synthetic-loopback-only'}
-
-    def pair_once(self, device, browser, supervisor):
-        fail_unless(not device.threads() and not device.pages('inbox'), 'Initial workspace was not empty')
+    def run_typed_code_only(self, device, browser):
         before = device.call('agent_connection')
-        fail_unless(before.get('bound') is False, 'Unexpected existing integration authorization')
-        sentence = self.receive(browser, 'prompt.json', 'exact Settings sentence')
-        pair = self.setup(sentence, supervisor)
-        self.publish('pair.json', pair)
-        if self.operator_bootstrap:
-            print('Agent Connect diagnostic: native shell operator ran the verified installer; no setup prompt was sent to Hermes.',
-                  flush=True)
-        else:
-            print('Agent Connect fresh Hermes: one natural-language prompt, trusted HTTPS guide, verified local installer and public link.',
-                  flush=True)
-        self.receive(browser, 'preview.json', 'browser previews the intended profile, code and workspace')
-        fail_unless(device.call('agent_connection') == before, 'Opening the link authorized an agent')
-        fail_unless(not self.gateway_marker(supervisor, 'pair-gateway-handoff'), 'Gateway restarted without approval')
-        self.release.touch()
-        self.publish('approve-once.json', True)
-        wait_for(lambda: self.gateway_marker(supervisor, 'pair-gateway-handoff'),
-                 'bootstrap requests the native idle Gateway restart after approval', 60)
-        print('Agent Connect lifecycle: approved bootstrap handed the previously running profile back to its external supervisor.',
-              flush=True)
-        try:
-            first = self.receive(browser, 'first-turn.json', 'one approval, first original final, and one Inbox item', 75)
-        except AssertionError:
-            # Surface only this fixed Gateway discriminant, never dump raw model or connector logs.
-            if 'Unauthorized user: owner on rothcold_agent' in (SCRATCH / 'gateway-pair.log').read_text():
-                print('Agent Connect first task reached Gateway but its owner-only admission denied the paired route.',
-                      flush=True)
-            raise
-        chat, turn = first['chat'], first['id']
-        expected = [(turn, self.answer)]
-        fail_unless(self.answers(device, chat, expected) and self.model_count() == 1,
-                    'First Gateway result was not uniquely committed in the original thread')
-        self.verify_inbox(device, chat, expected)
-        active = device.call('agent_connection')
-        fail_unless(active.get('bound') and active.get('instance_name') == pair['instance'] and active.get('last_seen'),
-                    'First-party approval did not result in the expected real Gateway connection')
-        state = (PROFILE / 'rothcold-connect' / 'state.json').stat()
-        fail_unless(stat.S_IMODE(state.st_mode) == 0o600, 'Gateway pairing state is not profile-private')
-        print('Agent Connect opt-in: one Web approval and the same unique first final and Inbox entry over browser and native Noise.',
-              flush=True)
-        # A second, untrusted applicant uses the REAL connector route; never approve its preview.
-        status, attempt = self.start_request('hermes', 'Unapproved replacement fixture')
-        started_at = time.monotonic()
+        status, attempt = self.start_request('hermes', 'Hermes · synthetic connector')
         if status != 200 or attempt is None:
-            raise AssertionError('Replacement pairing start failed')
-        self.publish('replacement.json', {'link': attempt['verification_uri_complete'], 'code': attempt['user_code'],
-                                         'instance': 'Unapproved replacement fixture', 'workspace': self.username})
-        self.receive(browser, 'replacement-preview.json', 'explicit replacement preview without approval')
-        interval = attempt['interval']
-        fail_unless(isinstance(interval, int) and 1 <= interval <= 10, 'Invalid pairing poll interval')
-        wait_for(lambda: time.monotonic() >= started_at + interval, 'advertised polling interval', interval + 2)
-        self.assert_unapproved_poll(attempt['device_code'])
-        after = device.call('agent_connection')
-        fail_unless(after.get('generation') == active.get('generation') and after.get('instance_name') == pair['instance'],
-                    'Unapproved replacement altered the existing grant')
-        return active, chat, expected
+            raise AssertionError('Synthetic connector could not start pairing')
+        pair = {'link': attempt['verification_uri_complete'], 'code': attempt['user_code'],
+                'instance': 'Hermes · synthetic connector', 'workspace': self.username}
+        self.publish('pair.json', pair)
+        self.receive(browser, 'preview.json', 'Chromium previews the synthetic connector code and workspace')
+        fail_unless(device.call('agent_connection') == before, 'Typing or previewing the code authorized the connector')
+        self.publish('approve-once.json', True)
+        self.receive(browser, 'approved.json', 'one explicit first-party Noise Allow receipt')
+        time.sleep(attempt['interval'])
+        status, receipt = self.connector_post('/pair/v1/poll', {}, token=attempt['device_code'])
+        if status != 200 or not isinstance(receipt, dict) or receipt.get('status') != 'approved':
+            raise AssertionError('Synthetic connector did not receive the explicit approval')
+        token = receipt.get('integration_token')
+        if not isinstance(token, str) or not token:
+            raise AssertionError('Approved synthetic connector did not receive its scoped credential')
+        status, connected = self.connector_post('/integration/v1/connect', {}, token=token)
+        if status != 200 or not isinstance(connected, dict) or not isinstance(connected.get('connection'), str):
+            raise AssertionError('Synthetic connector could not activate the approved grant')
+        status, _ = self.connector_post('/integration/v1/claim', {'backend': 'hermes'}, token=token,
+                                        connection=connected['connection'])
+        if status != 200:
+            raise AssertionError('Synthetic connector could not claim after typed-code approval')
+        current = device.call('agent_connection')
+        fail_unless(current.get('bound') and current.get('instance_name') == pair['instance'],
+                    'Typed-code Noise approval did not bind the synthetic connector')
+        fail_unless(browser.wait(10) == 0, 'Chromium did not finish typed-code approval assertions')
+        print('Agent Connect typed-code gate: synthetic /pair/v1/start code entered in Chromium and explicitly approved over Noise.', flush=True)
 
-    def restart_gateway(self, device, active, chat, expected):
-        follow = self.turn('Task after disposable Gateway restart ' + secrets.token_hex(8))
-        fail_unless(device.send(chat, follow), 'Could not queue a task after Gateway stopped')
-        expected.append((follow['id'], self.answer))
-        with self.gateway_process(self.gateway, 'gateway-pair-restart', extra_env=self.model_credentials()) as restarted:
-            wait_for(lambda: self.answers(device, chat, expected), 'same workspace receives post-restart final', 50)
-            current = device.call('agent_connection')
-            fail_unless(current.get('bound') and current.get('generation') == active.get('generation')
-                        and current.get('instance_name') == active.get('instance_name') and restarted.poll() is None
-                        and self.model_count() == 2, 'Gateway restart changed grants or replayed work')
-            self.verify_inbox(device, chat, expected)
+    def run_with_installed_plugin(self, device, browser_env):
+        # Post-install fixture, not a simulation of the operator's native PM consent.
+        wheel, = self.candidate.glob('*.whl')
+        run(sys.executable, '-I', '-S', ROOT / 'script/stage-wheel.py', wheel, PROFILE / 'plugins')
+        config = PROFILE / 'config.yaml'
+        prior = config.read_text()
+        fail_unless(prior.count('  isolation: in_process') == 1, 'Unexpected fixture plugin selection')
+        config.write_text(prior.replace('  isolation: in_process', '  isolation: in_process\n  enabled: [rothcold_agent]')
+                          + '\ntelemetry:\n  shared_metrics: {enabled: false, send: false, offer_version: 2}\n')
+        release = json.loads((self.candidate / 'manifest.json').read_bytes())
+        setup = PROFILE / 'rothcold-connect'
+        setup.mkdir(mode=0o700)
+        (setup / 'release.json').write_text(json.dumps({k: release[k] for k in ('site_origin', 'integration_origin')}))
+        before = device.call('agent_connection')
+        fail_unless(not before['bound'] and not (setup / 'state.json').exists(), 'Fixture must start unpaired')
+        supervisor = [sys.executable, '-B', ROOT / 'tests/host_agent_connect_supervisor.py', CORE / 'venv/bin/hermes']
+        model = [sys.executable, '-B', ROOT / 'tests/host_agent_connect_model.py']
+        with (self.gateway_process(model, 'model', extra_env={'HOST_PAIR_FIXTURE_ANSWER': self.answer}), self.gateway_process(supervisor, 'gateway-pair',
+              extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'}) as gateway,
+              self.open_browser(browser_env, pairing=True) as browser):
+            command = self.receive(browser, 'command.json', 'Chromium copies the exact slash command')
+            fail_unless(command == '/rothcold-connect', 'Unexpected command copied')
+            (self.gateway_dir / 'command').write_text(command)
+            result = self.gateway_dir / 'command-result'
+
+            def received():
+                failure = self.gateway_dir / 'command-failure'
+                if failure.exists():
+                    raise AssertionError(failure.read_text())
+                fail_unless(gateway.poll() is None, 'Disposable Gateway/interactive CLI exited unexpectedly')
+                return result.exists()
+
+            wait_for(received, 'real interactive Hermes command result', 110)
+            code = result.read_text()
+            fail_unless(re.fullmatch(r'[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}', code) and self.model_count() == 0,
+                        'Expected only a display code and zero model calls')
+            self.publish('pair.json', {'code': code, 'instance': 'pair-fixture', 'workspace': self.username})
+            self.receive(browser, 'preview.json', 'Chromium previews the real code')
+            fail_unless(device.call('agent_connection') == before, 'Issuing or entering a code granted access')
+            self.release.touch()
+            self.publish('approve-once.json', True)
+            turn = self.receive(browser, 'first-turn.json', 'real Gateway delivers first reply and Inbox item', 90)
+            expected = [(turn['id'], self.answer)]
+            fail_unless(self.answers(device, turn['chat'], expected) and self.model_count() == 1, 'Unexpected Gateway final')
+            self.verify_inbox(device, turn['chat'], expected)
+            status, attempt = self.start_request('hermes', 'Unapproved replacement fixture')
+            if status != 200 or attempt is None:
+                raise AssertionError('Replacement fixture did not start')
+            self.publish('replacement.json', {'link': attempt['verification_uri_complete'], 'code': attempt['user_code'],
+                         'instance': 'Unapproved replacement fixture', 'workspace': self.username})
+            self.receive(browser, 'replacement-preview.json', 'replacement was previewed, not approved')
+            fail_unless(browser.wait(10) == 0 and device.call('agent_connection')['bound'], 'Browser did not finish')
+        print('Verified post-install stock CLI chat command, pending-code reuse without model calls, Web approval, first real Gateway final and Inbox.', flush=True)
 
     def exercise(self):
-        if self.operator_bootstrap:
-            print('Agent Connect operator-bootstrap diagnostic only; not one-prompt acceptance.', flush=True)
         tls_certificate()
         guide = self.build_release()
         with process(['unshare', '-n', 'sleep', '510'], 'hermes-netns') as keeper:
@@ -248,27 +217,16 @@ class PairingSuite(Suite):
                 wait_for(self.web_ready, 'standalone Web listener', 8)
                 self.default_off(pin, env, browser_env)
                 env['ROTHCOLD_HOST_AGENT_PAIRING'] = '1'
-                model_env = {'HOST_PAIR_FIXTURE_ORIGIN': self.web_origin, 'HOST_PAIR_FIXTURE_ANSWER': self.answer,
-                             'HOST_PAIR_FIXTURE_BEGIN_COMMAND': self.begin}
-                command = [sys.executable, '-B', ROOT / 'tests' / 'host_agent_connect_model.py']
-                supervisor_command = [sys.executable, '-B', ROOT / 'tests' / 'host_agent_connect_supervisor.py', self.hermes]
-                if self.operator_bootstrap:
-                    supervisor_command.append('--operator-bootstrap')
-                with (process([SERVER], 'host', env=env), self.device(pin) as device,
-                      self.gateway_process(command, 'model', extra_env=model_env),
-                      self.open_browser(browser_env, pairing=True) as browser):
+                with process([SERVER], 'host', env=env), self.device(pin) as device:
                     fail_unless(PAIRING_CAPABILITY in device.call('status')['capabilities'], 'Host did not opt in to pairing')
                     self.guide_is_public(guide)
                     fail_unless(self.start_request('openclaw', 'Incompatible fixture')[0] == 400,
                                 'Unsupported OpenClaw unexpectedly entered Hermes pairing')
-                    with self.gateway_process(supervisor_command, 'gateway-pair', extra_env=self.model_credentials(),
-                                              read_only=(self.candidate,)) as supervisor:
-                        active, chat, expected = self.pair_once(device, browser, supervisor)
-                        fail_unless(browser.wait(10) == 0, 'Chromium did not finish joined assertions')
-                    self.restart_gateway(device, active, chat, expected)
-        result = 'operator-bootstrap diagnostic, no setup prompt' if self.operator_bootstrap else 'one Hermes setup prompt'
-        print(f'Agent Connect isolated join ({result}): one Web approval, original final/Inbox, '
-              'same grant after restart; unapproved replacement and unsupported OpenClaw checked.', flush=True)
+                    if self.typed_code_only_mode:
+                        with self.open_browser(browser_env, pairing='typed-code-only') as browser:
+                            self.run_typed_code_only(device, browser)
+                        return
+                    self.run_with_installed_plugin(device, browser_env)
 
 
 if __name__ == '__main__':

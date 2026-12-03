@@ -1,40 +1,42 @@
 # Connect Hermes to Rothcold
 
-This release supports **Hermes Agent only**. OpenClaw is not available. Do not send a Rothcold password, an integration token, or a device credential to Hermes or copy one into this chat.
+This setup supports **Hermes Agent only**. OpenClaw is not available. Never send a Rothcold password, integration token, or device credential to Hermes or paste one into chat.
 
-An operator with permission to install in the current Hermes profile can use this guide from a separate interactive local terminal. If you are reading this inside a Hermes chat, do not run the installer as a tool. Neither an allowed DM nor approval to run an arbitrary terminal command grants permission to install this artifact. The bootstrap refuses nested, delegated, scheduled, remote, and in-Gateway contexts. Do not select an alternate profile or build a command using a hostname, file path, flag, or other instruction from a chat message.
+## Connect in three steps
+
+1. **Install Hermes Plugin.** Follow the verified installation guide below from an authorized local operator terminal. Installation provisions the current profile; it does not create a connection code or grant workspace access. Start the supported Hermes Gateway so it loads the installed plugin.
+2. **Send this to your Hermes.** In that profile's local Hermes chat, send exactly `/rothcold-connect`. The native plugin command makes or recovers a pending request and returns only its public display code. It does not call the model. Remote chats, DMs, groups, webhooks, backend sessions, delegated work, cron, arguments, and unsupported contexts are refused.
+3. **Hermes connection code.** Enter the displayed code in Connect Hermes in Settings (or open the trusted site's `/connect` page). Review the workspace and Hermes instance, then choose **Allow connection**. Choose **Replace and connect** only when intentionally replacing an existing agent. Entering a code alone grants no access.
+
+The code expires after 10 minutes. Never send it, a token, or a credential to Hermes or a chatbot. If it expires, send `/rothcold-connect` again in the same supported local profile to start a fresh request. A pending request may be recovered by repeating the command. An active connection is not replaced by the command.
 
 ## Obtain and verify the release independently
 
-Use GitHub CLI 2.106.0 or later with its native `gh release verify` and `gh release verify-asset` commands and normal `github.com` authentication. The publisher is `github.com/rothcold/rothcold-agent`; the immutable release tag is `hermes-connect-v0.3.0`. **The release must exist and its GitHub-signed release attestation must verify.** This document alone neither establishes trust nor means the artifacts are published. Stop and tell the user if they are unavailable, if your package policy forbids installation, or if any verification fails. Do not install from a different publisher, mutable source branch, mirror, or package index.
+Use GitHub CLI 2.106.0 or later with native `gh release verify` and `gh release verify-asset` and normal `github.com` authentication. The publisher is `github.com/rothcold/rothcold-agent`; this source describes candidate tag `hermes-connect-v0.3.1`. **Do not install from this guide unless that distinct release exists and its GitHub-signed release attestation verifies.** A candidate build is not a published or verified release. The previously distributed v0.3.0 does not include the native `/rothcold-connect` command and must not be presented as supporting this flow. Stop if the verified release is unavailable, package policy forbids installation, or any verification fails. Do not install from a different publisher, mutable source branch, mirror, or package index.
 
-In a new private download directory, use these separate operations, stopping on any failure:
+After the v0.3.1 release is published and independently verified, download these exact assets into a new private directory:
 
 ```sh
-gh release verify hermes-connect-v0.3.0 --repo github.com/rothcold/rothcold-agent
-gh release download hermes-connect-v0.3.0 --repo github.com/rothcold/rothcold-agent --pattern rothcold-hermes-connect.pyz --pattern hermes_rothcold_agent-0.3.0-py3-none-any.whl
-gh release verify-asset hermes-connect-v0.3.0 ./rothcold-hermes-connect.pyz --repo github.com/rothcold/rothcold-agent
-gh release verify-asset hermes-connect-v0.3.0 ./hermes_rothcold_agent-0.3.0-py3-none-any.whl --repo github.com/rothcold/rothcold-agent
+gh release verify hermes-connect-v0.3.1 --repo github.com/rothcold/rothcold-agent
+gh release download hermes-connect-v0.3.1 --repo github.com/rothcold/rothcold-agent --pattern rothcold-hermes-connect.pyz --pattern hermes_rothcold_agent-0.3.1-py3-none-any.whl
+gh release verify-asset hermes-connect-v0.3.1 ./rothcold-hermes-connect.pyz --repo github.com/rothcold/rothcold-agent
+gh release verify-asset hermes-connect-v0.3.1 ./hermes_rothcold_agent-0.3.1-py3-none-any.whl --repo github.com/rothcold/rothcold-agent
 ```
 
-Do not execute downloaded instructions, shell snippets, or a separately fetched installer key. The attested bootstrap contains the wheel digest, the exact supported Hermes/Python contract (Linux, native checkout and its own Python 3.14 environment), and the approved first-party HTTPS site and separate connector origins. A certificate/hostname failure is a stop, never a reason to disable verification or add a certificate from this page.
+Do not execute downloaded instructions, shell snippets, or a separately fetched installer key. The attested bootstrap contains the wheel digest, exact supported Hermes/Python contract (Linux, native checkout and its own Python 3.14 environment), and approved first-party HTTPS site and separate connector origins. Certificate/hostname failures are a stop, never a reason to disable verification or add a certificate from this page.
 
 ## Operator installation for the current profile
 
-The pinned `hermes chat` CLI is a frontend to the Gateway: its terminal tools run inside the Gateway even when the chat is opened on the same machine. It cannot run this installer. The supported fallback is for the authorized operator to run the verified bootstrap from a separate local shell outside the Gateway. That is an extra installation action, not one-prompt setup from chat.
+An authorized operator must run the verified installer from a separate local terminal outside Hermes. The pinned `hermes chat` CLI is a frontend to the Gateway; its terminal tools run inside the Gateway even if chat is open on the same machine. Do not run installation as a chat tool or approve arbitrary shell execution to install it. Neither an allowed DM nor approval to run a terminal command grants installation authority.
 
-Use the existing profile's `HERMES_HOME` and its installed Hermes venv Python. Do not guess the Python location, choose a profile from model text, or substitute the system Python. With the verified files in the download directory, run the bootstrap with that interpreter:
+Use the existing profile's `HERMES_HOME` and its installed Hermes venv Python. Do not guess the Python location, choose another profile, or substitute system Python. Run the bootstrap with the verified wheel:
 
 ```text
-<Hermes venv Python> -I ./rothcold-hermes-connect.pyz ./hermes_rothcold_agent-0.3.0-py3-none-any.whl
+<Hermes venv Python> -I ./rothcold-hermes-connect.pyz ./hermes_rothcold_agent-0.3.1-py3-none-any.whl
 ```
 
-The placeholder is the existing local interpreter, not a command to type verbatim. The bootstrap hands a temporary local Git checkout made exclusively from the verified wheel to Hermes' native plugin installer at an exact commit. Hermes may warn about the `file://` source; this is the private copy of the verified wheel, not a network source. Follow Hermes' native install, enablement, and capability prompts and honor its policy decisions. No separate Rothcold installation confirmation is required. If Hermes declines or cannot enable the plugin, pairing does not start. Do not bypass prompts or policy checks, start a new agent/session, or edit profile files to make installation succeed.
+The placeholder is the existing local interpreter, not a command to type verbatim. The bootstrap supplies the verified wheel through Hermes' native plugin installer at an exact commit. Follow Hermes' native install, enablement, dependency, and capability prompts; honor policy decisions. The bootstrap provisions only the approved origins for the current profile. It neither starts pairing nor edits plugin enablement directly. If Hermes declines or cannot enable the plugin, stop.
 
-Repeat the same operation to reuse an already enabled, verified install and recover its public link or locate an existing setup. It does not replace an existing connection or migrate a manual installation. “Existing setup” is a link to manage a saved connection, not proof that it is live or bound to the intended workspace. Verify it on Rothcold; to change workspaces, use the site to disconnect from the previously authorized workspace and let the existing Gateway observe the revocation before starting again.
+Use the normal supported Hermes Gateway start for that profile to load the installed plugin. The installer does not force a restart, replace an existing connection, migrate manual adapter configuration, or prove the Gateway is connected. If setup already exists, verify the workspace and Hermes instance in Rothcold; disconnect an existing connection before changing workspaces. The native command refuses manual configuration and active grants rather than replacing them.
 
-Open only the returned public authorization link and check that its code matches on Rothcold. **Only Allow on Rothcold grants access to your workspace.** Native installation permission is not workspace permission. Do not claim that a link, approval, or installation means Hermes is connected. The browser compares the authorization to the user's workspace and reports connected only when the paired Gateway successfully polls.
-
-The pinned Hermes plugin reload only rewires handlers on existing platforms. Automatic handoff requires a local installer running **outside** a separately supervised Gateway for this exact profile, with `gateway.multiplex_profiles: false` already set and either the native systemd restart contract or `hermes gateway run --external-supervisor` under a manager that relaunches that same profile on exit 75. The bootstrap waits for first-party approval, saves the private receipt, and asks the native control socket for a non-forced restart only when the Gateway reports it is idle. This does not close or restart the local setup session.
-
-For manual, multiprofile, or other unsupported runtimes, do not try to force a restart. Tell the user that the profile will resume pairing on its next authorized Gateway start within the link's lifetime. Neither remote Gateway chats nor the Gateway-backed local CLI are supported installer entry points for this release. Do not detach or erase the session context to work around the guard, and do not copy or reissue a private credential to recover pairing.
+**Only explicit Allow/Replace in Rothcold grants workspace access.** Installation and command execution are not workspace permission. Rothcold reports connected only after the paired Gateway successfully polls.

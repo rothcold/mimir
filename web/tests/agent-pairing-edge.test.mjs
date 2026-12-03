@@ -20,11 +20,11 @@ const origin = `https://${host}`;
 const guide = "# Synthetic staged Hermes guide\n";
 const digest = createHash("sha256").update(guide).digest("hex");
 const staging = { version: 1, origin, guideSha256: digest };
-const downloadPath = "/downloads/hermes-connect-v0.3.0/";
+const downloadPath = "/downloads/hermes-connect-v0.3.1/";
 const fixtures = new Map([
 	["rothcold-hermes-connect.pyz", Buffer.from([0x50, 0x4b, 0x00, 0xfe])],
 	[
-		"hermes_rothcold_agent-0.3.0-py3-none-any.whl",
+		"hermes_rothcold_agent-0.3.1-py3-none-any.whl",
 		Buffer.from([0x50, 0x4b, 0x00, 0xff]),
 	],
 	["manifest.json", Buffer.from(JSON.stringify({ site_origin: origin }))],

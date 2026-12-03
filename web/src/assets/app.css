@@ -1219,17 +1219,6 @@ summary {
 	background: var(--warning-surface);
 	padding: var(--s-2);
 }
-button.pairing-instruction {
-	justify-self: start;
-	text-align: start;
-	white-space: normal;
-	overflow-wrap: anywhere;
-	user-select: text;
-	-webkit-user-select: text;
-}
-.category-pane .pairing-instruction {
-	margin-block: 0 var(--s-2);
-}
 .pairing-gate {
 	overflow-wrap: anywhere;
 }
@@ -2661,4 +2650,50 @@ header {
 		grid-column: 1 / -1;
 		margin-top: 0;
 	}
+}
+
+.hermes-connect-dialog {
+	width: min(34rem, calc(100vw - 2rem));
+	max-height: min(90dvh, 48rem);
+	overflow: auto;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	color: var(--text);
+	background: var(--surface);
+	box-shadow: 0 18px 60px var(--scrim);
+}
+.hermes-connect-dialog::backdrop {
+	background: var(--scrim);
+}
+.hermes-connect-dialog-content {
+	position: relative;
+	display: grid;
+	gap: 1rem;
+	padding: 1.5rem;
+}
+.hermes-connect-dialog-content > .hermes-connect-close + h2 {
+	margin: 0;
+	padding-right: 4rem;
+}
+.hermes-connect-close {
+	position: absolute;
+	top: 1rem;
+	right: 1rem;
+}
+.hermes-connect-message {
+	padding: 0.8rem;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--panel);
+	overflow-wrap: anywhere;
+}
+.hermes-connect-copy-help {
+	margin: -0.5rem 0 0;
+	color: var(--muted);
+	font-size: 0.9em;
+}
+.hermes-connect-dialog form {
+	display: grid;
+	gap: 1rem;
 }

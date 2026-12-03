@@ -33,7 +33,7 @@ const results: Record<AgentPairStatus, string> = {
 	connecting: "Hermes is connecting…",
 	connected: "Hermes connected",
 	denied: "Pairing cancelled",
-	expired: "Pairing link expired",
+	expired: "Connection code expired",
 	superseded: "Pairing request no longer applies",
 };
 
@@ -51,19 +51,21 @@ export function PairingApproval({
 	attempt,
 	recordAttempt,
 	manage,
+	newCode,
 	switchAccount,
-	switching,
+	switching = false,
 	firstTask,
 }: {
 	server: WorkspaceClient;
 	code: string;
 	expires: number;
 	attempt?: PairingAction;
-	recordAttempt: (action?: PairingAction) => void;
+	recordAttempt?: (action?: PairingAction) => void;
 	manage: () => void;
+	newCode?: () => void;
 	firstTask: () => void;
-	switchAccount: SubmitEventHandler<HTMLFormElement>;
-	switching: boolean;
+	switchAccount?: SubmitEventHandler<HTMLFormElement>;
+	switching?: boolean;
 }) {
 	const [submitted, setSubmitted] = useState(Boolean(attempt));
 	const [approvalAcknowledged, setApprovalAcknowledged] = useState(false);
@@ -157,7 +159,7 @@ export function PairingApproval({
 		setNotice("");
 		setBusy(true);
 		setSubmitted(true);
-		recordAttempt(action);
+		recordAttempt?.(action);
 		try {
 			if (action === "cancel")
 				await server.call("agent_pair_cancel", { user_code: code });
@@ -185,7 +187,7 @@ export function PairingApproval({
 				} else if (error instanceof NoiseError && error.code !== "storage") {
 					if (action !== "cancel") {
 						setSubmitted(false);
-						recordAttempt();
+						recordAttempt?.();
 					}
 					setNotice(
 						"The workspace did not accept this change. Review the current request before trying again.",
@@ -200,7 +202,7 @@ export function PairingApproval({
 
 	return (
 		<>
-			<h1 ref={heading} tabIndex={-1}>
+			<h1 id="hermes-connect-heading" ref={heading} tabIndex={-1}>
 				{headingText}
 			</h1>
 			{(phase.kind === "loading" || phase.kind === "checking") && (
@@ -210,7 +212,7 @@ export function PairingApproval({
 				<>
 					<p>
 						{notice ||
-							"This workspace cannot open the request. The link may have expired or been used. Check your account or ask Hermes for a new link."}
+							"This workspace cannot open the request. The code may have expired or already been used. Enter a newly displayed code to try again."}
 					</p>
 					<button
 						type="button"
@@ -273,7 +275,7 @@ export function PairingApproval({
 					</div>
 				</>
 			)}
-			{(preview || phase.kind === "unavailable") && (
+			{switchAccount && (preview || phase.kind === "unavailable") && (
 				<form method="post" onSubmit={switchAccount}>
 					<button type="submit" className="quiet" disabled={busy || switching}>
 						Sign in with a different account
@@ -319,13 +321,20 @@ export function PairingApproval({
 			)}
 			{status && status !== "connected" && !polling && (
 				<p>
-					If you still want to connect, ask Hermes to start a new pairing
-					request.
+					If you still want to connect, enter a newly displayed one-time code.
 				</p>
 			)}
 			{!waiting && !busy && (
-				<button type="button" className="quiet" onClick={manage}>
-					Manage agent connection
+				<button
+					type="button"
+					className="quiet"
+					onClick={
+						connecting || status === "connected" ? manage : (newCode ?? manage)
+					}
+				>
+					{connecting || status === "connected"
+						? "Manage agent connection"
+						: "Enter another code"}
 				</button>
 			)}
 		</>

@@ -18,7 +18,6 @@ const fixture = {
 	bound: true,
 };
 Object.assign(window, { pairingFixture: fixture });
-const fields = new URLSearchParams(location.search);
 const route = takeAgentPairingRoute();
 const expires =
 	Math.floor(Date.now() / 1000) +
@@ -53,16 +52,8 @@ const server = {
 		return { type: "ok" };
 	},
 } as unknown as WorkspaceClient;
-if (fields.has("clipboard"))
-	Object.defineProperty(navigator, "clipboard", {
-		value: {
-			writeText: async () => {
-				throw new Error("Clipboard denied by fixture");
-			},
-		},
-	});
-
 function PairingFixture() {
+	const [activeRoute, setActiveRoute] = useState(route);
 	const [showManagement, setShowManagement] = useState(
 		route?.kind === "management",
 	);
@@ -70,12 +61,22 @@ function PairingFixture() {
 		<main className="gate-main">
 			<section id="gate" className="pairing-gate">
 				{showManagement ? (
-					<PairingManagement server={server} />
-				) : route?.kind === "request" ? (
+					<PairingManagement
+						server={server}
+						beginPairing={(code) => {
+							setActiveRoute({
+								kind: "request",
+								code,
+								expires: Math.floor(Date.now() / 1000) + 60,
+							});
+							setShowManagement(false);
+						}}
+					/>
+				) : activeRoute?.kind === "request" ? (
 					<PairingApproval
 						server={server}
-						code={route.code}
-						expires={expires}
+						code={activeRoute.code}
+						expires={activeRoute.expires}
 						recordAttempt={() => {}}
 						manage={() => setShowManagement(true)}
 						firstTask={() => location.assign("/#channel/general")}
@@ -83,7 +84,7 @@ function PairingFixture() {
 						switching={false}
 					/>
 				) : (
-					<PairingInstruction origin={location.origin} />
+					<PairingInstruction origin={location.origin} server={server} />
 				)}
 			</section>
 		</main>

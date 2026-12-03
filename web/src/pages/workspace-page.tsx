@@ -154,6 +154,7 @@ export function WorkspacePage(config: WorkspaceProps) {
 					? server.pairingOrigin
 					: undefined
 			}
+			server={server}
 			unread={unread}
 			history={history}
 			focus={focus}

@@ -26,6 +26,7 @@ export function App({
 	const {
 		gate,
 		pairing,
+		beginPairing,
 		managePairing,
 		returnToWorkspace,
 		backends,
@@ -128,11 +129,24 @@ export function App({
 									firstTask={() => returnToWorkspace(true)}
 								/>
 							) : pairing?.kind === "management" ? (
-								<PairingManagement server={pairedClient} />
+								<PairingManagement
+									server={pairedClient}
+									beginPairing={beginPairing}
+								/>
 							) : (
 								<>
-									<h1>Invalid or expired pairing link</h1>
-									<p>Ask Hermes for a new pairing link.</p>
+									<h1>Invalid or expired connection code</h1>
+									<p>
+										The code was invalid, expired, or unavailable. Enter a newly
+										displayed code.
+									</p>
+									<button
+										type="button"
+										className="quiet"
+										onClick={managePairing}
+									>
+										Enter another code
+									</button>
 								</>
 							)
 						) : (

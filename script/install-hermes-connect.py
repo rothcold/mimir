@@ -1,11 +1,9 @@
 """Entrypoint embedded in a separately attested Rothcold Hermes release zipapp."""
 
-import asyncio
 import hashlib
 import json
 import os
 import re
-import socket
 import stat
 import subprocess
 import sys
@@ -99,7 +97,7 @@ def install_native_plugin(target, files):
                         and verified_plugin_tree(target, files) and PACKAGE not in plugins_cmd._get_enabled_set()):
                     _remove_plugin_core(target)
         if not target.exists() or not verified_plugin_tree(target, files) or not plugin_is_enabled(target):
-            raise SetupRefused('Hermes did not enable the verified adapter; pairing was not started.')
+            raise SetupRefused('Hermes did not enable the verified adapter.')
 
 
 def enable_verified_plugin(home, files):
@@ -237,45 +235,6 @@ def gateway_is_ancestor(pid):
     return False
 
 
-def gateway_target(home):
-    from gateway.control_socket import identify_gateway, launch_supervisor
-    from hermes_cli.config import read_raw_config
-
-    gateway = read_raw_config().get('gateway') or {}
-    if gateway.get('multiplex_profiles') is not False:
-        return None
-    identity = identify_gateway(home, timeout=2)
-    if (not identity or identity.get('hermes_home') != str(home) or identity.get('state') != 'ready'
-            or not identity.get('instance_id') or len(identity.get('served_profiles') or []) > 1
-            or launch_supervisor(identity) not in ('systemd', 'external')
-            or type(identity.get('pid')) is not int or gateway_is_ancestor(identity['pid'])):
-        return None
-    return identity['instance_id']
-
-
-async def handoff(wheel, expected_instance):
-    home, _, store, _, _, _ = load_release(wheel)
-    from gateway.control_socket import pause_gateway_for_update, query_gateway_control
-
-    if gateway_target(home) != expected_instance:
-        return
-    with store.locked('handoff'):
-        # Approval requires the human to have received and opened the public link. No pause is
-        # requested before it, and Hermes waits for all foreground/background work to go idle.
-        if await store.next_connection(handoff=True) is None:
-            return
-        # Honor the same no-live-work guard as the native CLI. The native non-forced
-        # transition also protects against new work arriving after this observation.
-        for _ in range(600):
-            if gateway_target(home) != expected_instance:
-                return
-            work = query_gateway_control(home, 'active-work', timeout=2)
-            if work and work.get('active_agents') == 0 and work.get('active_work') == []:
-                pause_gateway_for_update(home, force=False, timeout=5)
-                return
-            await asyncio.sleep(1)
-
-
 def install(wheel):
     home, files, store, site, integration, has_manual_config = load_release(wheel)
     from agent.secret_scope import (
@@ -295,28 +254,14 @@ def install(wheel):
             raise SetupRefused('This Hermes profile already has a different Rothcold setup; it was not changed.')
     enable_verified_plugin(home, files)
     store.provision(site, integration)
-    host = safe_label(socket.gethostname())
-    url, code = asyncio.run(store.begin('Hermes · ' + host))
-    target = gateway_target(home) if code is not None else None
-    return url, code, target
-
-
-def safe_label(name):
-    return ''.join(ch for ch in name if ch.isascii() and (ch.isalnum() or ch in '-.'))[:45] or 'Local profile'
 
 
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == '--handoff':
-        try:
-            asyncio.run(handoff(Path(sys.argv[2]), sys.argv[3]))
-        except (OSError, SetupRefused, TypeError, ValueError):
-            return 1
-        return 0
     if len(sys.argv) != 2:
         print('Usage: <Hermes Python> rothcold-hermes-connect.pyz <verified adapter wheel>', file=sys.stderr)
         return 2
     try:
-        url, code, target = install(Path(sys.argv[1]))
+        install(Path(sys.argv[1]))
     except SetupRefused as error:
         print(error, file=sys.stderr)
         return 1
@@ -325,18 +270,7 @@ def main():
         print('Rothcold setup could not complete; check local permissions and verified HTTPS availability.',
               file=sys.stderr)
         return 1
-    if code is None:
-        print(f'Existing setup: {url}')
-    else:
-        print(url)
-        print(code, flush=True)
-    if target:
-        # This outlives the terminal action without holding its stdout/stderr (or the original turn).
-        # Arguments are local artifact paths and the Gateway instance ID, never a pairing secret.
-        with suppress(OSError):  # Otherwise pending resumes on the next same-profile Gateway start.
-            subprocess.Popen([sys.executable, '-I', str(Path(sys.argv[0]).absolute()), '--handoff',
-                              str(Path(sys.argv[1]).absolute()), target], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print('Verified Hermes plugin installed and the current profile provisioned. Start the supported Hermes Gateway, then send /rothcold-connect in its local chat.')
     return 0
 
 

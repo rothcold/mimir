@@ -19,6 +19,7 @@ export function CategoryPage({
 	menu,
 	compose,
 	pairingOrigin,
+	server,
 }: {
 	channel: Channel;
 	directory: Directory;
@@ -28,6 +29,7 @@ export function CategoryPage({
 	menu: ReactNode;
 	compose: ReactNode;
 	pairingOrigin?: string;
+	server: import("../lib/workspace/client.ts").WorkspaceClient;
 }) {
 	const threads = directoryThreads(channel, directory.chats);
 	const { categoryFeed } = history;
@@ -75,7 +77,9 @@ export function CategoryPage({
 							: "No threads yet. Start one below."}
 					</p>
 				)}
-				{pairingOrigin && <PairingInstruction origin={pairingOrigin} />}
+				{pairingOrigin && (
+					<PairingInstruction origin={pairingOrigin} server={server} />
+				)}
 				<ul className="category-threads">
 					{threads.map((c, index) => {
 						const count = unread.get(c.id) ?? 0;
