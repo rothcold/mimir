@@ -16,7 +16,12 @@ from string import Template
 from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 
-from hermes_connect_contract import HERMES_CONTRACT, PUBLISHER, RELEASE_TAG, RELEASE_WHEEL
+from hermes_connect_contract import (
+    HERMES_CONTRACT,
+    PUBLISHER,
+    RELEASE_TAG,
+    RELEASE_WHEEL,
+)
 from stage_wheel import PACKAGE, wheel_files
 
 ROOT = Path(__file__).resolve().parents[1]
