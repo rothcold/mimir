@@ -2,11 +2,16 @@ import CryptoKit
 import Foundation
 import Network
 
-private struct CheckFailed: Error, CustomStringConvertible { let description: String }
+struct CheckFailed: Error, CustomStringConvertible { let description: String }
 
 @main struct IOSNoiseHarness {
     static func main() async throws {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--onboarding" {
+            try await runOnboarding(root: URL(filePath: CommandLine.arguments[2]))
+            return
+        }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--hosted" {
+            try onboardingVectors()
             try await runHosted(executable: CommandLine.arguments[2])
             return
         }
@@ -235,7 +240,7 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
         return api
     }
 
-    private static func verify(_ truth: Bool, _ detail: String) throws {
+    static func verify(_ truth: Bool, _ detail: String) throws {
         if !truth { throw CheckFailed(description: detail) }
     }
 
@@ -243,7 +248,7 @@ private struct CheckFailed: Error, CustomStringConvertible { let description: St
     private static func uuid() -> String { UUID().uuidString.lowercased() }
 }
 
-private final class FixtureCredentialStore: SessionStore {
+final class FixtureCredentialStore: SessionStore {
     private var entries: [String: Data] = [:]
     func read(for selection: ServerSelection) throws -> Data? { entries[selection.keychainAccount] }
     func save(_ session: Data, for selection: ServerSelection) throws {

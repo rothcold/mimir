@@ -36,6 +36,28 @@ On a fresh configured install, verify the bundled responder first and sign in wi
 
 Official Settings shows Hermes integration and Change password only when the verified peer advertises the corresponding capability. Hermes status reports authorization and the last contact, not presence. Copy the one-time grant before leaving the screen; rotation or revocation invalidates the old grant without signing out devices or replaying uncertain turns. Password changes revoke all devices but leave workspace data and Hermes grants alone. An invalid current password leaves the device signed in; a lost change receipt returns to Sign in without retrying. Try the new password first. See the [password contract](host-password-change.md).
 
+## M3 account access on iPhone
+
+On a verified official connection that advertises `hosted_registration_v1`, choose Create an account. Enter a username, password and email. Verify the eight-digit code, then sign in. In Settings, Account email shows the verified binding when `hosted_account_metadata_v1` is available. A change to that address takes effect only after verification. See the [M3 wire contract](host-onboarding.md) for resend, expiry and attempt limits.
+
+To enable Continue with GitHub, add `github_callback_host` to the trusted JSON. Use the lowercase DNS name of the first-party callback, not a URL, IP, port, wildcard or Noise endpoint. Leave the key absent for a build without GitHub. The HTTPS callback must be `https://<github_callback_host>/` both in the dedicated OAuth App and on Host. Do not enable registration on a live service to run a fixture.
+
+For a signed device build, enable Associated Domains for the app ID and provisioning profile. Set `ROTHCOLD_GITHUB_CALLBACK_HOST` and select `GitHub.entitlements` as `CODE_SIGN_ENTITLEMENTS` for the app target. Serve `/.well-known/apple-app-site-association` over trusted HTTPS without redirects on that domain, with `webcredentials.apps` containing the signed app’s exact application identifier. Check the signed app and profile entitlements, not just the source plist. Do not log callback query strings or Referer at ingress. The iPhone starts an ephemeral system authentication session. It checks the HTTPS callback and its live state and submits the code with the original nonce on native pinned Noise. No Web session is imported. A first login requires an available site username, not an email. If enrollment is unconfirmed, start a new login rather than replaying it.
+
+Run `script/test-ios --onboarding` on Apple silicon with PostgreSQL 17 `initdb` and `pg_ctl` on PATH. It starts a private Unix-socket cluster and the test-only loopback Host with synthetic TLS mail and OAuth providers. Set `SCREENSHOTS=1` to also check the Release account screens on a disposable simulator (prepare both SDK libraries with `script/ios-core`). This does not verify the OS domain association, real providers, Keychain on physical hardware, or cellular reachability.
+
+## M3 physical-device acceptance
+
+Use the [release checklist](rothcold-agent-v1.0.0-host-checklist.md), an approved M3 staging Host with a separately verified public pin, two disposable mailboxes and dedicated test GitHub identities. Do not use owner credentials. Record build SHA, signed app identifier, iOS version, network and pass/fail per step. Do not record passwords, codes, URLs with queries, tokens or mailbox contents.
+
+1. On Wi-Fi and cellular, open the signed official app without entering an endpoint or pin. Check the expected verified service. With a separate wrong-pin test build, verify that account operations remain unavailable.
+2. Register with a required email. Before verification, try to sign in and confirm there is no workspace. Check early resend, old code after resend, expiry and reuse. Verify the current code, sign in and reopen the app.
+3. Start GitHub on the phone with a test identity that has no public email. Cancel once. A foreign or expired callback must not sign in. Complete a fresh attempt, try an occupied username, then choose a unique one. Confirm that no email is requested. Sign out; after a GitHub rename, sign in again and verify the same workspace without a new username prompt. An unrelated Web session or a matching name/email must not link accounts.
+4. In Settings, bind the first mailbox. Start a change to the second mailbox. Check the first binding on another authenticated device before and after a wrong or expired code. Verify the current code and confirm that both devices now show the second address.
+5. Switch accounts and confirm that workspace data and pending challenges do not follow. Force-quit, restore the scoped native device, revoke it from a second device, and verify that it cannot restore. Keep APNs and the wider release checks separate from M3.
+
+## Interrupted sends
+
 After an interrupted send, reconnect intentionally. The in-memory draft locks its original UUID/text/attachment IDs until the same send is deliberately retried or the owner explicitly unlocks it after checking history. Unlocking does not undo a committed turn. Approval decisions are sent only to a displayed live prompt, never saved or retried. For `unknown`, confirm **Stop waiting** on that exact turn; it does not cancel backend work or move a late final.
 
 ## Workspace scope

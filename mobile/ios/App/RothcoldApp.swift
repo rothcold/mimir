@@ -194,6 +194,7 @@ private struct WorkspaceView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var deviceName = "iPhone"
+    @State private var creatingAccount = false
     @State private var categoryReturns: [String: CategoryViewPosition] = [:]
     @State private var backDrag: (panel: Workspace.Panel, distance: CGFloat)?
     @State private var settlingBack = false
@@ -234,6 +235,7 @@ private struct WorkspaceView: View {
         }
         .onChange(of: workspace.screen) { _, screen in
             resetBackMotion()
+            creatingAccount = false
             if screen == .connect || screen == .signIn { categoryReturns = [:] }
         }
         .onChange(of: workspace.panel) { resetBackMotion() }
@@ -366,10 +368,21 @@ private struct WorkspaceView: View {
 
     private var signInForm: some View {
         Group {
-            WorkspaceHeading("Sign in", palette: palette,
+            WorkspaceHeading(creatingAccount ? "Create an account" : "Sign in", palette: palette,
                              section: workspace.isOfficialSession ? "02 / Official account" : "02 / Verified server")
             selectionLabel(verified: true)
-            if workspace.isOfficialSession { officialSignIn } else { selfHostedSignIn }
+            if !workspace.isOfficialSession { selfHostedSignIn }
+            else if let expiry = workspace.onboarding.usernameDeadline { GitHubUsernameForm(workspace: workspace, palette: palette, expiresAt: expiry) }
+            else if creatingAccount { HostedSignup(workspace: workspace, palette: palette) { creatingAccount = false } }
+            else {
+                officialSignIn
+                if workspace.supports(.hostedRegistrationV1) {
+                    Button("Create an account") { clearSignIn(); creatingAccount = true }.buttonStyle(ActionStyle(palette: palette))
+                    if let host = Bundle.main.object(forInfoDictionaryKey: "RothcoldGitHubCallbackHost") as? String, !host.isEmpty {
+                        GitHubSignIn(workspace: workspace, host: host, deviceName: deviceName, palette: palette)
+                    }
+                }
+            }
             changeServer
         }
         .disabled(workspace.busy)

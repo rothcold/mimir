@@ -31,7 +31,7 @@ final class Workspace {
     private(set) var panel = Panel.directory
     private(set) var busy = false
     private(set) var transferring = false
-    private(set) var message: String?
+    var message: String?
     private(set) var directory: WorkspaceDirectory?
     private(set) var device: Device?
     private(set) var devices: [Device] = []
@@ -52,6 +52,7 @@ final class Workspace {
     private(set) var revealedIntegrationToken: String?
     private(set) var passwordChangeError: String?
     private(set) var capabilities: Set<Capability> = []
+    let onboarding = HostedOnboarding()
     let officialSelection: ServerSelection?
     let officialConfigError: String?
     private(set) var updates: [String: [TurnUpdate]] = [:]
@@ -155,20 +156,15 @@ final class Workspace {
         capabilities = await api.advertisedCapabilities
     }
 
+}
+
+extension Workspace {
     func signIn(owner: String, name: String) async {
         guard !isOfficialSession else { return }
         await signIn { try await $0.login(owner: owner, name: name) }
     }
 
-    func signInPassword(username: String, password: String, name: String) async {
-        guard isOfficialSession else { return }
-        await signIn { api in
-            try await api.loginPassword(username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-                                        password: password, name: name.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-    }
-
-    private func signIn(_ login: (NativeAPI) async throws -> LoginReceipt) async {
+    func signIn(passwordLogin: Bool = true, _ login: (NativeAPI) async throws -> LoginReceipt) async {
         guard screen == .signIn, !busy, let api else { return }
         busy = true
         message = nil
@@ -183,11 +179,12 @@ final class Workspace {
                 screen = .reconnect
                 throw APIError.keychainWrite
             }
+            onboarding.reset()
             device = receipt.device
             screen = .workspace
             try await refreshWorkspace(api)
         } catch APIError.rejected(.unauthorized, _) where isOfficialSession && screen == .signIn {
-            message = "Sign-in denied. Check your username and password."
+            message = passwordLogin ? "Sign-in denied. Check your username and password." : "GitHub verification is no longer valid. Start again."
         } catch APIError.rejected(.rateLimited, let detail) where isOfficialSession && screen == .signIn {
             message = detail
         } catch { await handle(error, api: api) }
@@ -250,7 +247,7 @@ final class Workspace {
         if case .thread = next {
             if case .thread = panel {} else { threadBack = panel }
         }
-        if panel == .settings && next != .settings { hideIntegrationToken(); passwordChangeError = nil }
+        if panel == .settings && next != .settings { hideIntegrationToken(); passwordChangeError = nil; onboarding.bindingChallenge = nil }
         panel = next
         seen.removeAll()
         clearThreadHistory()
@@ -358,6 +355,7 @@ final class Workspace {
             try await refreshProfile(api)
             backends = try await api.backends()
             devices = try await api.devices()
+            if isOfficialSession && supports(.hostedAccountMetadataV1) { onboarding.accountEmail = try await api.accountEmail() }
             if supports(.hermesIntegrationV1) { try await loadIntegrationStatus(api) }
             try await loadProfileAvatars(api)
         case .directory, .category: break
@@ -428,8 +426,8 @@ final class Workspace {
         }
     }
 
-    private func use(quiet: Bool = false, transfer: Bool = false, _ run: (NativeAPI) async throws -> Void) async {
-        guard screen == .workspace, !busy else { return }
+    func use(on expected: Screen = .workspace, quiet: Bool = false, transfer: Bool = false, _ run: (NativeAPI) async throws -> Void) async {
+        guard screen == expected, !busy else { return }
         if quiet {
             guard !polling, let api else { return }
             polling = true
@@ -442,7 +440,7 @@ final class Workspace {
         defer { busy = false; transferring = false }
         do {
             while polling { try await Task.sleep(for: .milliseconds(30)) }
-            guard screen == .workspace, let api else { return }
+            guard screen == expected, let api else { return }
             transferring = transfer
             message = nil
             try await run(api)
@@ -477,6 +475,7 @@ final class Workspace {
     }
 
     private func clearWorkspace(keepDrafts: Bool) {
+        onboarding.reset()
         device = nil
         directory = nil
         historyCache.clear()
