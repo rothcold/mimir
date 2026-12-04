@@ -1,5 +1,7 @@
 import { Button } from "../../../components/ui/button.tsx";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Badge } from "../../../components/ui/badge.tsx";
+import { Dialog } from "../../../components/ui/dialog.tsx";
+import { type ReactNode, useEffect, useState } from "react";
 import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import type { Channel, Chat } from "../../../lib/workspace/models.ts";
 import { isPlainLinkClick } from "../../../utils/link-click.ts";
@@ -39,9 +41,9 @@ export function WorkspaceRail({
 				<WorkspaceIcon name="inbox" />
 				<span>Inbox</span>
 				{total > 0 && (
-					<span className="rail-count" aria-hidden="true">
+					<Badge className="rail-count" aria-hidden="true">
 						{total > 99 ? "99+" : String(total).padStart(2, "0")}
-					</span>
+					</Badge>
 				)}
 			</a>
 			{["settings", "inbox", "archive"].includes(selected) && !close && (
@@ -104,10 +106,10 @@ function ThreadLink({
 				<WorkspaceIcon name="thread" />
 				<span className="thread-title">{thread.title}</span>
 				{unread !== undefined && (
-					<small className="badge">
+					<Badge className="badge">
 						{unread}
 						<span className="sr-only"> unread</span>
-					</small>
+					</Badge>
 				)}
 			</a>
 		</li>
@@ -169,9 +171,9 @@ function CategoryGroup({
 					</span>
 					<span className="thread-title">{channel.name}</span>
 					{count > 0 && (
-						<small aria-hidden="true" className="badge">
+						<Badge aria-hidden="true" className="badge">
 							{count}
-						</small>
+						</Badge>
 					)}
 				</a>
 			</div>
@@ -263,23 +265,30 @@ export function WorkspaceNav({
 	const [mobile, setMobile] = useState(
 		() => matchMedia("(max-width: 760px)").matches,
 	);
-	const dialog = useRef<HTMLDialogElement>(null);
+	const [open, setOpen] = useState(false);
 	useEffect(() => {
 		const media = matchMedia("(max-width: 760px)");
 		const change = () => {
-			if (!media.matches) setDrawerOpen(false);
+			if (!media.matches) {
+				setOpen(false);
+				setDrawerOpen(false);
+			}
 			setMobile(media.matches);
 		};
 		media.addEventListener("change", change);
 		return () => media.removeEventListener("change", change);
 	}, [setDrawerOpen]);
 	useEffect(() => {
-		const close = () => dialog.current?.close();
+		const close = () => {
+			setOpen(false);
+			setDrawerOpen(false);
+		};
 		window.addEventListener("hashchange", close);
 		return () => window.removeEventListener("hashchange", close);
-	}, []);
+	}, [setDrawerOpen]);
 	function close() {
-		dialog.current?.close();
+		setOpen(false);
+		setDrawerOpen(false);
 	}
 	function toggle(id: string) {
 		setCollapsed((old) => {
@@ -317,28 +326,29 @@ export function WorkspaceNav({
 				type="button"
 				aria-haspopup="dialog"
 				onClick={() => {
-					dialog.current?.showModal();
+					setOpen(true);
 					setDrawerOpen(true);
 				}}
 			>
 				<WorkspaceIcon name="menu" />
 				{total > 0 && (
-					<span className="badge" aria-hidden="true">
+					<Badge className="badge" aria-hidden="true">
 						{total}
-					</span>
+					</Badge>
 				)}
 			</Button>
-			<dialog
-				className="nav-drawer"
-				ref={dialog}
-				onClose={() => setDrawerOpen(false)}
-				aria-label="Workspace navigation"
-				onPointerDown={(e) => {
-					if (e.target === e.currentTarget) close();
+			<Dialog
+				sheet
+				open={open}
+				onOpenChange={(next) => {
+					setOpen(next);
+					setDrawerOpen(next);
 				}}
+				className="nav-drawer"
+				aria-label="Workspace navigation"
 			>
 				{sidebar}
-			</dialog>
+			</Dialog>
 		</>
 	);
 }

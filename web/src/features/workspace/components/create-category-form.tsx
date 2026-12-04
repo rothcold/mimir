@@ -1,3 +1,10 @@
+import { Label } from "../../../components/ui/label.tsx";
+import { useState } from "react";
+import {
+	Collapsible,
+	CollapsibleContent,
+	CollapsibleTrigger,
+} from "../../../components/ui/collapsible.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
@@ -15,32 +22,35 @@ export function CreateCategoryForm({
 	recordCategory: Directory["recordCategory"];
 	submission: WorkspaceSubmit;
 }) {
+	const [open, setOpen] = useState(false);
 	const { busy, submit } = submission;
 	return (
-		<details className="create-category">
-			<summary>
+		<Collapsible className="create-category" open={open} onOpenChange={setOpen}>
+			<CollapsibleTrigger render={<Button variant="ghost" />}>
 				<WorkspaceIcon name="plus" /> New category
-			</summary>
-			<form
-				method="post"
-				onSubmit={submit(async (form) => {
-					const name = String(new FormData(form).get("name") ?? "").trim();
-					const { id } = await server.call("create_category", {
-						name,
-					});
-					if (!form.isConnected) return;
-					recordCategory({ id, name });
-					form.reset();
-					form.closest("details")?.removeAttribute("open");
-					location.hash = `channel/${id}`;
-				})}
-			>
-				<label htmlFor="channel-name">Category name</label>
-				<Input id="channel-name" name="name" maxLength={80} required />
-				<Button variant="outline" type="submit" disabled={busy}>
-					Create category
-				</Button>
-			</form>
-		</details>
+			</CollapsibleTrigger>
+			<CollapsibleContent>
+				<form
+					method="post"
+					onSubmit={submit(async (form) => {
+						const name = String(new FormData(form).get("name") ?? "").trim();
+						const { id } = await server.call("create_category", {
+							name,
+						});
+						if (!form.isConnected) return;
+						recordCategory({ id, name });
+						form.reset();
+						setOpen(false);
+						location.hash = `channel/${id}`;
+					})}
+				>
+					<Label htmlFor="channel-name">Category name</Label>
+					<Input id="channel-name" name="name" maxLength={80} required />
+					<Button variant="outline" type="submit" disabled={busy}>
+						Create category
+					</Button>
+				</form>
+			</CollapsibleContent>
+		</Collapsible>
 	);
 }

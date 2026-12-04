@@ -1,3 +1,4 @@
+import { Label } from "../components/ui/label.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { Input } from "../components/ui/input.tsx";
 import type { ReactNode, SubmitEventHandler } from "react";
@@ -21,7 +22,7 @@ export function LoginPage({
 }) {
 	return (
 		<section id="gate">
-			<p className="eyebrow">02 / Sign in</p>
+			<p className="eyebrow">Workspace access</p>
 			<h1>Sign in</h1>
 			<p>
 				Connected to <strong>{backend.label}</strong> with a verified Noise pin.
@@ -36,7 +37,7 @@ export function LoginPage({
 				{official ? (
 					<>
 						<div className="gate-field">
-							<label htmlFor="username">Username</label>
+							<Label htmlFor="username">Username</Label>
 							<Input
 								id="username"
 								name="username"
@@ -46,7 +47,7 @@ export function LoginPage({
 							/>
 						</div>
 						<div className="gate-field">
-							<label htmlFor="password">Password</label>
+							<Label htmlFor="password">Password</Label>
 							<Input
 								id="password"
 								name="password"
@@ -59,7 +60,7 @@ export function LoginPage({
 					</>
 				) : (
 					<div className="gate-field">
-						<label htmlFor="token">Owner token</label>
+						<Label htmlFor="token">Owner token</Label>
 						<Input
 							id="token"
 							name="token"
@@ -71,7 +72,7 @@ export function LoginPage({
 					</div>
 				)}
 				<div className="gate-field">
-					<label htmlFor="device-name">Device name (optional)</label>
+					<Label htmlFor="device-name">Device name (optional)</Label>
 					<Input
 						id="device-name"
 						name="name"

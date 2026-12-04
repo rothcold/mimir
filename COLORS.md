@@ -33,16 +33,18 @@ Pencil 用 `Chart: Day/Night` 两种模式；Web 由 `color-scheme` 和 `light-d
 | :--------------------------------- | :---------------------------------------------- | :-------------------------------------- |
 | `Button/Primary, Outline, Destructive` | `components/ui/Button`，含 ghost 变体         | SwiftUI `Button` + `ActionStyle`        |
 | `Input/Default`、焦点和错误实例    | `components/ui/Input`，保留 HTML label、ref、约束 | `TextField` / `SecureField` + `InputStyle` |
-| `Card / Group`                     | `components/ui/Card`、语义 section 分组         | `WorkspaceCard`                         |
+| `Card / Group`                     | `SettingsSection` 通过 `Card asChild` 输出 `section > h2`         | `WorkspaceCard`                         |
 | 目录行、未读数、当前项             | `CategoryPage`、`WorkspaceRail`、`InboxPage`   | `DirectoryView`、`CategoryView`、`InboxView` |
 | 线程、命令、附件与审批             | `TurnArticle`、TipTap composer、附件预览        | `ConversationView`、`MessageComposer`、`FilePreview` |
-| 搜索、导航、管理与确认面板         | 保留原生 HTML `dialog`、结果列表与焦点还原       | `WorkspaceSheet`、`Menu`、`confirmationDialog` |
-| 外观选择、身份与设备               | 原生 radio 组，Settings 分组和设备列表           | `Picker`、资料卡与设备操作              |
+| 搜索、导航、管理与确认面板         | shadcn `Dialog` / `Sheet`、结果链接与焦点还原       | `WorkspaceSheet`、`Menu`、`confirmationDialog` |
+| 外观选择、身份与设备               | shadcn `RadioGroup`、`Select`；Settings 固定编号 01–07           | `Picker`、资料卡与设备操作              |
+
+Settings 的目录和内容读取同一份分区定义，隐藏功能不重排编号。仅 Settings 分区使用 `编号 / 标题`；桌面和窄屏共用 `webTypography.section-heading`。Web 稿通过 `Settings / Section` 的标题和内容插槽、`Select / Trigger`、RadioGroup 选中/未选中和弹层实例复用控件。
 
 接入和目录保留 [Meridian 品牌图形](assets/brand/)。用户头像使用圆角矩形，agent 使用六角裁切。Web 桌面侧栏在窄屏变成抽屉；iPhone 沿用逐层返回手势、安全区和系统键盘。系统 Files、GitHub 系统认证界面和 VoiceOver 保留平台语义，不制作 Web 仿件。
 
 ## 上游来源
 
 - Pen 1.2.27 内置 `shadcn.lib.pen`，87 个 reusable 定义。按钮从 `VSnC2`、`C10zH`、`YKnjc` 的布局和文本结构定制；输入与分组按本项目角色、尺寸重建。Pen 库使用 2.8 schema，交付文件为 2.25，没有可据以声明相同 Web 版本的元数据。
-- Web 通过官方 [Manual installation](https://ui.shadcn.com/docs/installation/manual) 方式复制 [button](https://ui.shadcn.com/r/styles/new-york-v4/button.json)、[input](https://ui.shadcn.com/r/styles/new-york-v4/input.json)、[card](https://ui.shadcn.com/r/styles/new-york-v4/card.json)。保留 `data-slot`、变体、Radix Slot 与原生 props，以项目 CSS 替换 utility 类。不额外安装 Tailwind 或覆盖已有业务控件。MIT 通知在 `web/src/components/ui/LICENSE`，随 Web build 写入 notices。
+- Web 通过官方 [Manual installation](https://ui.shadcn.com/docs/installation/manual) 方式复制 [button](https://ui.shadcn.com/r/styles/new-york-v4/button.json)、[input](https://ui.shadcn.com/r/styles/new-york-v4/input.json)、[card](https://ui.shadcn.com/r/styles/new-york-v4/card.json)。保留 `data-slot`、变体、Radix Slot 与原生 props，以项目 CSS 替换 utility 类。新增的 [Select](https://ui.shadcn.com/r/styles/base-nova/select.json)、[Dialog](https://ui.shadcn.com/r/styles/base-nova/dialog.json)、Sheet、RadioGroup、Checkbox、Collapsible 和 Tooltip 按官方 Base UI 版本定制，命令列表使用 shadcn Command 的 cmdk 原语。样式来自静态 CSS，不注入样式表。TipTap 保留输入焦点和 IME 处理，Command 只选择草稿文本。MIT 通知在 `web/src/components/ui/LICENSE`，随 Web build 写入 notices。
 - 检查过[文档索引](https://ui.shadcn.com/llms.txt)、[主题](https://ui.shadcn.com/docs/theming)、[官方 skill](https://ui.shadcn.com/docs/skills) 和 [MCP](https://ui.shadcn.com/docs/mcp)。当前会话未注册 shadcn MCP；官方 CLI 的 `mcp --help` 可通过项目 pnpm 执行。未修改全局 agent 配置。

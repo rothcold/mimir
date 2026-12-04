@@ -1,5 +1,11 @@
+import { Badge } from "../../../components/ui/badge.tsx";
 import { Button } from "../../../components/ui/button.tsx";
-import { useRef } from "react";
+import {
+	Collapsible,
+	CollapsibleContent,
+	CollapsibleTrigger,
+} from "../../../components/ui/collapsible.tsx";
+import { useState, useRef } from "react";
 import { Markdown } from "../../../components/markdown.tsx";
 import { MessageTime } from "../../../components/message-time.tsx";
 import { useSubmit } from "../../../hooks/use-submit.ts";
@@ -36,49 +42,53 @@ function Recovery({
 	confirm: () => Promise<void>;
 	report: Report;
 }) {
-	const details = useRef<HTMLDetailsElement>(null);
-	const summary = useRef<HTMLElement>(null);
+	const [open, setOpen] = useState(false);
+	const trigger = useRef<HTMLButtonElement>(null);
 	const preview = Array.from(next ?? "");
 	const suffix = preview.length > 80 ? "…" : "";
 	const { busy, submit } = useSubmit(report);
 	return (
-		<details className="recovery" ref={details}>
-			<summary ref={summary}>Stop waiting and continue in this thread</summary>
-			<form method="post" onSubmit={submit(confirm)}>
-				<p>
-					This stops waiting for this reply. It does not cancel or retry the old
-					task, or approve any command.
-				</p>
-				{next ? (
+		<Collapsible className="recovery" open={open} onOpenChange={setOpen}>
+			<CollapsibleTrigger ref={trigger} render={<Button variant="ghost" />}>
+				Stop waiting and continue in this thread
+			</CollapsibleTrigger>
+			<CollapsibleContent>
+				<form method="post" onSubmit={submit(confirm)}>
 					<p>
-						When Hermes is available, queued messages will continue in order.
-						Next:{" "}
-						<q>
-							{preview.slice(0, 80).join("")}
-							{suffix}
-						</q>
+						This stops waiting for this reply. It does not cancel or retry the
+						old task, or approve any command.
 					</p>
-				) : (
-					<p>No messages are queued. You can send your next message here.</p>
-				)}
-				<div className="rename-actions">
-					<Button type="submit" disabled={busy}>
-						Confirm and continue
-					</Button>
-					<Button
-						variant="ghost"
-						type="button"
-						disabled={busy}
-						onClick={() => {
-							if (details.current) details.current.open = false;
-							summary.current?.focus();
-						}}
-					>
-						Cancel
-					</Button>
-				</div>
-			</form>
-		</details>
+					{next ? (
+						<p>
+							When Hermes is available, queued messages will continue in order.
+							Next:{" "}
+							<q>
+								{preview.slice(0, 80).join("")}
+								{suffix}
+							</q>
+						</p>
+					) : (
+						<p>No messages are queued. You can send your next message here.</p>
+					)}
+					<div className="rename-actions">
+						<Button type="submit" disabled={busy}>
+							Confirm and continue
+						</Button>
+						<Button
+							variant="ghost"
+							type="button"
+							disabled={busy}
+							onClick={() => {
+								setOpen(false);
+								trigger.current?.focus();
+							}}
+						>
+							Cancel
+						</Button>
+					</div>
+				</form>
+			</CollapsibleContent>
+		</Collapsible>
 	);
 }
 function ActivityList({
@@ -168,17 +178,14 @@ function PendingTurn({
 	report: Report;
 	next?: string;
 }) {
-	const working = turn.state === "accepted" && turn.updates.length > 0;
+	let status = statuses[turn.state];
+	if (turn.state === "accepted" && turn.updates.length > 0)
+		status = "Accepted by Hermes. Working…";
+	if (turn.receipt === false) status = "Saved. Checking current status…";
 	return (
 		<>
 			<p className="status-line" data-state={turn.state}>
-				<small className="turn-status">
-					{turn.receipt === false
-						? "Saved. Checking current status…"
-						: working
-							? "Accepted by Hermes. Working…"
-							: statuses[turn.state]}
-				</small>
+				<small className="turn-status">{status}</small>
 			</p>
 			{turn.state === "unknown" && verified && (
 				<Recovery
@@ -237,12 +244,12 @@ function TurnActivity({
 	if (turn.answer === null) return activity;
 	const label = turn.updates.length === 1 ? "update" : "updates";
 	return (
-		<details className="activity-details">
-			<summary>
+		<Collapsible className="activity-details">
+			<CollapsibleTrigger render={<Button variant="ghost" />}>
 				Activity ({turn.updates.length} {label})
-			</summary>
-			{activity}
-		</details>
+			</CollapsibleTrigger>
+			<CollapsibleContent>{activity}</CollapsibleContent>
+		</Collapsible>
 	);
 }
 
@@ -353,11 +360,11 @@ export function TurnArticle({
 					</span>
 					{answered && <MessageTime seconds={turn.answered_at} />}
 					{answered && turn.state === "released" && (
-						<span className="push-tag">
+						<Badge className="push-tag">
 							Late reply after you stopped waiting
-						</span>
+						</Badge>
 					)}
-					{delivered && <span className="push-tag">Delivered</span>}
+					{delivered && <Badge className="push-tag">Delivered</Badge>}
 				</p>
 				<TurnActivity
 					turn={turn}

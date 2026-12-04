@@ -31,6 +31,9 @@ def check_instances(doc, path):
         nodes[name] = node
         for child in node.get('children', []):
             visit(child)
+        for override in node.get('descendants', {}).values():
+            if 'type' in override:
+                visit(override)
 
     for board in doc['children']:
         visit(board)
@@ -68,15 +71,24 @@ for key, value in sizes.items():
     css.append(f'\t--{key}: {value}px;')
     swift.append(f'    static let {camel(key)}: CGFloat = {value}')
     variables[key] = {'type': 'number', 'value': value}
+web_variables = {}
+for key, value in theme['webLayout'].items():
+    css.append(f'\t--{key}: {value}px;')
+    web_variables[key] = {'type': 'number', 'value': value}
+for key, value in theme['webTypography'].items():
+    if key.startswith('text-'):
+        web_variables[key] = {'type': 'number', 'value': 16 * float(value.removesuffix('rem'))}
+    css.append(f'\t--{key}: {value};')
 output('web/src/assets/theme.css', '\n'.join(css + ['}', '']))
 output('mobile/ios/UI/Theme/Palette.swift', '\n'.join(swift + ['}', '']))
 for name in ['designs/web.pen', 'designs/mobile.pen']:
     path = ROOT / name
     doc = json.loads(path.read_text())
     check_instances(doc, name)
+    projected = {**variables, **web_variables} if name == 'designs/web.pen' else variables
     if args.check:
-        if any(doc['variables'].get(k) != v for k, v in variables.items()):
+        if any(doc['variables'].get(k) != v for k, v in projected.items()):
             raise SystemExit(f'Stale Pencil variables: {name}')
     else:
-        doc['variables'].update(variables)
+        doc['variables'].update(projected)
         output(name, json.dumps(doc, ensure_ascii=False, indent=2) + '\n')

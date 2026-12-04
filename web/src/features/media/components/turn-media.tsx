@@ -1,3 +1,6 @@
+import { Badge } from "../../../components/ui/badge.tsx";
+import { Dialog } from "../../../components/ui/dialog.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import {
 	type Dispatch,
@@ -94,7 +97,7 @@ function sizeLabel(size: number) {
 function MediaMeta({ item }: { item: Attachment }) {
 	return (
 		<div className="attachment-meta">
-			<span className="attachment-badge">{names[item.kind]}</span>
+			<Badge className="attachment-badge">{names[item.kind]}</Badge>
 			<span className="attachment-name">{item.filename}</span>
 			<small className="attachment-size">{sizeLabel(item.size)}</small>
 		</div>
@@ -148,7 +151,7 @@ export function AttachFiles({
 	const picker = useRef<HTMLInputElement>(null);
 	return (
 		<>
-			<input
+			<Input
 				ref={picker}
 				type="file"
 				aria-label="Choose attachments"
@@ -163,10 +166,10 @@ export function AttachFiles({
 			/>
 			<Button
 				variant="ghost"
-				className="composer-icon-button has-tip tip-start"
+				className="composer-icon-button"
 				type="button"
 				aria-label="Attach files"
-				data-tip="Attach files"
+				tooltip="Attach files"
 				disabled={disabled || draft.busy || draft.entries.length >= 8}
 				onClick={() => picker.current?.click()}
 			>
@@ -294,11 +297,7 @@ export function SentAttachments({
 	report: (message: string) => void;
 }) {
 	const [preview, setPreview] = useState<Attachment>();
-	const dialog = useRef<HTMLDialogElement>(null);
 	const source = useMedia(base, preview?.id, "image");
-	useEffect(() => {
-		if (preview && !dialog.current?.open) dialog.current?.showModal();
-	}, [preview]);
 	return (
 		<>
 			<ul
@@ -315,11 +314,13 @@ export function SentAttachments({
 					/>
 				))}
 			</ul>
-			<dialog
+			<Dialog
+				open={Boolean(preview)}
+				onOpenChange={(next) => {
+					if (!next) setPreview(undefined);
+				}}
 				className="image-dialog"
-				ref={dialog}
 				aria-label={preview?.filename ?? "Image preview"}
-				onClose={() => setPreview(undefined)}
 			>
 				{preview && (
 					<>
@@ -328,7 +329,7 @@ export function SentAttachments({
 							<Button
 								variant="ghost"
 								type="button"
-								onClick={() => dialog.current?.close()}
+								onClick={() => setPreview(undefined)}
 							>
 								Close preview
 							</Button>
@@ -340,7 +341,7 @@ export function SentAttachments({
 						)}
 					</>
 				)}
-			</dialog>
+			</Dialog>
 		</>
 	);
 }

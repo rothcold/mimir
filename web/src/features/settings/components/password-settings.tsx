@@ -1,3 +1,5 @@
+import { Alert } from "../../../components/ui/alert.tsx";
+import { Label } from "../../../components/ui/label.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import { useState } from "react";
@@ -14,8 +16,7 @@ export function PasswordSettings({
 	const [error, setError] = useState("");
 	const { busy, submit } = useSubmit(setError);
 	return (
-		<section className="settings-password" aria-labelledby="password-heading">
-			<h2 id="password-heading">Change password</h2>
+		<>
 			<p>
 				Changing your password signs out every device. Workspace data and Hermes
 				authorization are unchanged.
@@ -44,7 +45,7 @@ export function PasswordSettings({
 					signedOut("Password changed. Sign in with your new password.");
 				})}
 			>
-				<label className="gate-field" htmlFor="current-password">
+				<Label className="gate-field" htmlFor="current-password">
 					Current password
 					<Input
 						id="current-password"
@@ -54,8 +55,8 @@ export function PasswordSettings({
 						required
 						disabled={busy}
 					/>
-				</label>
-				<label className="gate-field" htmlFor="new-password">
+				</Label>
+				<Label className="gate-field" htmlFor="new-password">
 					New password
 					<Input
 						id="new-password"
@@ -66,11 +67,11 @@ export function PasswordSettings({
 						required
 						disabled={busy}
 					/>
-				</label>
+				</Label>
 				<p id="password-policy">
 					At least 12 characters and at most 512 bytes.
 				</p>
-				<label className="gate-field" htmlFor="confirm-password">
+				<Label className="gate-field" htmlFor="confirm-password">
 					Confirm new password
 					<Input
 						id="confirm-password"
@@ -80,18 +81,14 @@ export function PasswordSettings({
 						required
 						disabled={busy}
 					/>
-				</label>
-				{error && (
-					<p className="password-error" role="alert">
-						{error}
-					</p>
-				)}
+				</Label>
+				{error && <Alert className="password-error">{error}</Alert>}
 				<div className="settings-actions">
 					<Button type="submit" disabled={busy}>
 						Change password
 					</Button>
 				</div>
 			</form>
-		</section>
+		</>
 	);
 }

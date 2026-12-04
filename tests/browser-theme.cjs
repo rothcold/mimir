@@ -34,8 +34,8 @@ async function assertThemeFirstPaint(page, navigate, choice, effective) {
 async function assertContrast(page, checks) {
   const failures = await page.evaluate(checks => {
     function background(el) {
-      for (; el; el = el.parentElement) {
-        const color = getComputedStyle(el).backgroundColor;
+      for (let node = el; node; node = node.parentElement) {
+        const color = getComputedStyle(node).backgroundColor;
         if (color !== 'rgba(0, 0, 0, 0)') return color;
       }
       throw new Error('Missing opaque background');
@@ -90,12 +90,17 @@ async function checkAppearanceSettings(page, origin, connect = gate => gate.getB
   const option = name => page.getByRole('radio', {name, exact:true});
   await option('System').waitFor();
   assert(await option('System').isChecked());
+  const headings = page.locator('.settings-pane section[data-slot=card] > h2:first-child');
+  const titles = await headings.allTextContents();
+  assert.deepEqual(titles, ['01 / Connection', '02 / Appearance', '03 / Profile', '07 / Device sessions']);
+  assert.equal(await headings.evaluateAll(nodes => new Set(nodes.map(el => getComputedStyle(el).font)).size), 1);
+  assert.deepEqual(await page.locator('.settings-index button').allTextContents(), titles.map(s => s.replace(' / ', '')));
   await assertTheme(page, 'system', 'dark');
   await page.emulateMedia({colorScheme:'light'});
   await assertTheme(page, 'system', 'light');
   await option('System').focus();
   await page.keyboard.press('ArrowLeft');
-  assert(await option('Dark').isChecked(), 'Native radio keyboard selection wraps from System to Dark');
+  assert(await option('Dark').isChecked(), 'Radio keyboard selection wraps from System to Dark');
   await assertTheme(page, 'dark', 'dark');
   await page.emulateMedia({colorScheme:'dark'});
   await page.emulateMedia({colorScheme:'light'});
@@ -168,12 +173,12 @@ async function checkAppearanceSettings(page, origin, connect = gate => gate.getB
     await page.keyboard.press('Tab');
     await option('System').focus();
     await themeScreens(page, 'settings', [
-      ['.command-settings'], ['.theme-picker legend'], ['.theme-picker input:checked + span'],
-      ['.theme-picker input:checked + span','border-top-color','parent'], ['.theme-picker input:focus-visible + span','outline-color','parent'],
+      ['.command-settings'], ['.theme-picker legend'], ['[data-slot=radio-group-item][aria-checked=true]'],
+      ['[data-slot=radio-group-item][aria-checked=true]','border-top-color','parent'], ['[data-slot=radio-group-item]:focus-visible','outline-color','parent'],
     ], [
       ['.settings-appearance','background-color','ffffff','1c2228'],
-      ['.theme-picker input:checked + span','background-color','e0eefa','193c4c'],
-      ['.theme-picker input:focus-visible + span','outline-color','005497','82deff'],
+      ['[data-slot=radio-group-item][aria-checked=true]','background-color','e0eefa','193c4c'],
+      ['[data-slot=radio-group-item]:focus-visible','outline-color','005497','82deff'],
     ]);
   }
   await page.setViewportSize({width:1100,height:800});

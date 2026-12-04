@@ -69,10 +69,10 @@ async function screenshots(page, name, locator) {
 async function settingsPrompt(page, pairing) {
 	stage = "open Settings and find account configuration";
 	await page.getByRole("link", { name: "Settings", exact: true }).click();
-	await page.getByRole("region", { name: "Change password" }).waitFor();
+	await page.getByRole("region", { name: "06 / Password", exact: true }).waitFor();
 	stage = "verify the Connect agent Settings launcher";
 	const section = page.getByRole("region", {
-		name: "Connect agent",
+		name: "04 / Connect agent",
 		exact: true,
 	});
 	if (pairing) {
@@ -191,7 +191,7 @@ async function main() {
 		stage =
 			"copy the exact Settings sentence through the synthetic browser clipboard and submit it to the isolated Hermes chat";
 		const settingsSection = page.getByRole("region", {
-			name: "Connect agent",
+			name: "04 / Connect agent",
 			exact: true,
 		});
 		await settingsSection

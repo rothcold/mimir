@@ -396,7 +396,7 @@ async function checkLateFinal(primary, reader, fixture, cert, observer) {
 }
 
 function passwordForm(page) {
-	const section = page.getByRole("region", { name: "Change password" });
+	const section = page.getByRole("region", { name: "06 / Password", exact: true });
 	const fields = ["Current password", "New password", "Confirm new password"].map((label) => section.getByLabel(label, { exact: true }));
 	return {
 		section, fields,

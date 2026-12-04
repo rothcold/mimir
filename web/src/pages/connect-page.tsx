@@ -1,3 +1,5 @@
+import { Label } from "../components/ui/label.tsx";
+import { Select } from "../components/ui/select.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { Input } from "../components/ui/input.tsx";
 import type { SubmitEventHandler } from "react";
@@ -25,7 +27,7 @@ export function ConnectPage({
 }) {
 	return (
 		<section id="gate">
-			<p className="eyebrow">01 / Verify server</p>
+			<p className="eyebrow">Server verification</p>
 			<h1>Connect to a server</h1>
 			<p>
 				Choose a trusted backend and enter the Noise pin verified independently
@@ -33,23 +35,18 @@ export function ConnectPage({
 			</p>
 			<form method="post" onSubmit={submit}>
 				<div className="gate-field">
-					<label htmlFor="server-address">Trusted backend</label>
-					<select
+					<Label htmlFor="server-address">Trusted backend</Label>
+					<Select
 						id="server-address"
 						value={selected}
 						required
 						disabled={busy || !backends.length}
-						onChange={(event) => choose(event.target.value)}
-					>
-						{backends.map(({ id, label }) => (
-							<option key={id} value={id}>
-								{label}
-							</option>
-						))}
-					</select>
+						onValueChange={choose}
+						options={backends.map(({ id, label }) => ({ value: id, label }))}
+					/>
 				</div>
 				<div className="gate-field">
-					<label htmlFor="responder-pin">Trusted Noise pin</label>
+					<Label htmlFor="responder-pin">Trusted Noise pin</Label>
 					<Input
 						id="responder-pin"
 						value={pin}

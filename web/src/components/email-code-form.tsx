@@ -1,3 +1,4 @@
+import { Label } from "./ui/label.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { type SubmitEventHandler, useEffect, useRef, useState } from "react";
@@ -65,7 +66,7 @@ export function EmailCodeForm({
 					</p>
 				)}
 				<div className="gate-field">
-					<label htmlFor="email-code">Verification code</label>
+					<Label htmlFor="email-code">Verification code</Label>
 					<Input
 						ref={code}
 						id="email-code"

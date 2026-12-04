@@ -1,3 +1,10 @@
+import { Label } from "../../../components/ui/label.tsx";
+import {
+	Avatar,
+	AvatarImage,
+	AvatarFallback,
+} from "../../../components/ui/avatar.tsx";
+import { Select } from "../../../components/ui/select.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Card } from "../../../components/ui/card.tsx";
 import { Input } from "../../../components/ui/input.tsx";
@@ -21,17 +28,15 @@ export function IdentityAvatar({
 	base: WorkspaceClient;
 }) {
 	const src = useMedia(base, id, "image");
-	const [failed, setFailed] = useState("");
 	const owner = identity === "owner";
 	const icon = owner ? "owner" : "hermes";
 	return (
-		<span className={`avatar ${owner ? "owner-avatar" : "hermes-avatar"}`}>
-			{src && src !== failed ? (
-				<img src={src} alt="" onError={() => setFailed(src)} />
-			) : (
+		<Avatar className={`avatar ${owner ? "owner-avatar" : "hermes-avatar"}`}>
+			<AvatarImage src={src || undefined} alt="" />
+			<AvatarFallback>
 				<WorkspaceIcon name={icon} />
-			)}
-		</span>
+			</AvatarFallback>
+		</Avatar>
 	);
 }
 
@@ -54,7 +59,7 @@ function ProfileIdentity({
 		<Card className="profile-identity">
 			<div className="profile-avatar">
 				<IdentityAvatar identity={role} id={identity.avatar} base={base} />
-				<input
+				<Input
 					ref={picker}
 					type="file"
 					aria-label={`${label[role]} avatar image`}
@@ -95,7 +100,7 @@ function ProfileIdentity({
 					save({ name });
 				}}
 			>
-				<label htmlFor={`${role}-profile-name`}>{label[role]} name</label>
+				<Label htmlFor={`${role}-profile-name`}>{label[role]} name</Label>
 				<div className="profile-input-row">
 					<Input
 						id={`${role}-profile-name`}
@@ -141,21 +146,19 @@ function BackendProfileForm({
 				sync();
 			}}
 		>
-			<label htmlFor="profile-backend">Backend profile</label>
+			<Label htmlFor="profile-backend">Backend profile</Label>
 			<div className="profile-input-row">
-				<select
+				<Select
 					id="profile-backend"
 					value={selected}
-					onChange={(event) => select(event.currentTarget.value)}
+					onValueChange={select}
 					disabled={busy || !backends.length}
-				>
-					{!backends.length && <option value="">No backend profile yet</option>}
-					{backends.map((item) => (
-						<option key={item.id} value={item.id}>
-							{item.name || item.kind} ({item.id})
-						</option>
-					))}
-				</select>
+					placeholder="No backend profile yet"
+					options={backends.map((item) => ({
+						value: item.id,
+						label: `${item.name || item.kind} (${item.id})`,
+					}))}
+				/>
 				<Button variant="outline" type="submit" disabled={busy}>
 					Sync from backend
 				</Button>
@@ -219,8 +222,7 @@ export function ProfileSettings({
 		});
 	}
 	return (
-		<section className="settings-profile" aria-labelledby="profile-heading">
-			<h2 id="profile-heading">Profile</h2>
+		<>
 			{profile ? (
 				<>
 					{(["owner", "agent"] as const).map((role) => (
@@ -247,6 +249,6 @@ export function ProfileSettings({
 			) : (
 				<p className="hint">Loading profile…</p>
 			)}
-		</section>
+		</>
 	);
 }

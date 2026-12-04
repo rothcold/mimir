@@ -1,3 +1,4 @@
+import { Label } from "../../../components/ui/label.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import { useEffect, useRef, useState } from "react";
@@ -94,7 +95,7 @@ export function PairingManagement({
 				}}
 			>
 				<div className="gate-field">
-					<label htmlFor="hermes-pairing-code">Hermes connection code</label>
+					<Label htmlFor="hermes-pairing-code">Hermes connection code</Label>
 					<Input
 						id="hermes-pairing-code"
 						value={code}

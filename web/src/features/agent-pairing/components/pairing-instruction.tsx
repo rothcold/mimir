@@ -1,6 +1,8 @@
+import { Label } from "../../../components/ui/label.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
-import { useEffect, useRef, useState } from "react";
+import { Dialog } from "../../../components/ui/dialog.tsx";
+import { useRef, useState } from "react";
 import { PairingApproval } from "./pairing-approval.tsx";
 import { PairingManagement } from "./pairing-management.tsx";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
@@ -24,13 +26,8 @@ export function PairingInstruction({
 	const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "manual">(
 		"idle",
 	);
-	const dialog = useRef<HTMLDialogElement>(null);
+	const dialog = useRef<HTMLDivElement>(null);
 	const message = "/rothcold-connect";
-	useEffect(() => {
-		const element = dialog.current;
-		if (open && element && !element.open) element.showModal();
-		if (!open && element?.open) element.close();
-	}, [open]);
 
 	async function copyMessage() {
 		try {
@@ -78,12 +75,13 @@ export function PairingInstruction({
 			>
 				Connect Hermes
 			</Button>
-			<dialog
+			<Dialog
+				keepMounted
+				open={open}
+				onOpenChange={setOpen}
 				className="hermes-connect-dialog"
 				ref={dialog}
 				aria-label="Connect Hermes"
-				onCancel={() => setOpen(false)}
-				onClose={() => setOpen(false)}
 			>
 				<div className="hermes-connect-dialog-content">
 					<Button
@@ -95,7 +93,7 @@ export function PairingInstruction({
 					>
 						Close
 					</Button>
-					{route ? (
+					{route && (
 						<PairingApproval
 							server={server}
 							code={route.code}
@@ -113,7 +111,8 @@ export function PairingInstruction({
 								location.assign("/#channel/general");
 							}}
 						/>
-					) : management ? (
+					)}
+					{!route && management && (
 						<PairingManagement
 							server={server}
 							beginPairing={(next) => {
@@ -124,7 +123,8 @@ export function PairingInstruction({
 								setManagement(false);
 							}}
 						/>
-					) : (
+					)}
+					{!route && !management && (
 						<>
 							<h2>1. Install Hermes Plugin</h2>
 							<a href={`${origin}/connect.md`} target="_blank" rel="noreferrer">
@@ -148,9 +148,9 @@ export function PairingInstruction({
 							)}
 							<h2>
 								<span aria-hidden="true">3. </span>
-								<label htmlFor="hermes-connect-code">
+								<Label htmlFor="hermes-connect-code">
 									Hermes connection code
-								</label>
+								</Label>
 							</h2>
 							<form onSubmit={submit}>
 								<div className="gate-field">
@@ -179,7 +179,7 @@ export function PairingInstruction({
 						</>
 					)}
 				</div>
-			</dialog>
+			</Dialog>
 		</>
 	);
 }

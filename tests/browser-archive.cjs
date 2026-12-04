@@ -21,7 +21,7 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   }
   async function categoryAction(name) {
     const menu = categoryPane.locator('.category-menu');
-    await menu.locator('summary').click();
+    await menu.getByRole('button', {name:'Category actions'}).click();
     await menu.getByRole('button', {name, exact:true}).click();
   }
   async function start(name) {
@@ -61,7 +61,7 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   await page.getByRole('link', {name:'Back to Archive fixtures'}).click();
   await page.locator('#first-message').fill('Draft survives category rename and archive');
   const menu = categoryPane.locator('.category-menu');
-  await menu.locator('summary').click();
+  await menu.getByRole('button', {name:'Category actions'}).click();
   await menu.getByLabel('Rename category to').fill('Renamed fixtures');
   await menu.getByRole('button', {name:'Rename category', exact:true}).click();
   await breadcrumb.getByText('Renamed fixtures', {exact:true}).waitFor();
@@ -74,10 +74,10 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   assert.equal(await page.locator('#first-message').count(), 0);
   await shot('archived-category', 1100, 800, '.category-pane, .pane-scroll');
   await page.setViewportSize({width:390, height:844});
-  await menu.locator('summary').click();
-  await assertLayout(page, 390, 844, '.category-pane, .pane-scroll', '.category-menu summary, .category-menu button');
+  await menu.getByRole('button', {name:'Category actions'}).click();
+  await assertLayout(page, 390, 844, '.category-pane, .pane-scroll', '.category-menu [aria-expanded], .category-menu button');
   await shot('archived-category-actions', 390, 844, '.category-pane, .pane-scroll');
-  await menu.locator('summary').click();
+  await menu.getByRole('button', {name:'Category actions'}).click();
   await page.setViewportSize({width:1100, height:800});
 
   await page.getByRole('button', {name:'Find threads or categories'}).click();
@@ -128,7 +128,7 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   await sameThread.first().click();
   await page.getByText('Restore the category and this thread to reply.', {exact:true}).waitFor();
   await page.getByRole('link', {name:'Back to Renamed fixtures'}).click();
-  await assertLayout(page, 320, 420, '.category-pane, .pane-scroll', '.category-menu summary');
+  await assertLayout(page, 320, 420, '.category-pane, .pane-scroll', '.category-menu [aria-expanded]');
   await categoryAction('Restore category');
   await page.locator('#first-message').waitFor();
   assert.equal(await page.locator('#first-message').innerText(), 'Draft survives category rename and archive');

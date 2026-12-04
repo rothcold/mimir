@@ -10,14 +10,18 @@
 | 分类目录   | S.01 / [I.02](../previews/meridian/ios-category.webp) | [目录](web/directory-light.webp)、[导航抽屉](web/drawer-light.webp) | [工作区](ios/directory.webp)、[分类](ios/category.webp)、[键盘](ios/category-keyboard.webp) |
 | 会话与恢复 | S.02、S.10–12 / I.03–05、I.13–16 | [桌面](web/thread-dark.webp)、[窄屏](web/thread-narrow.webp)、[命令](web/commands-light.webp) | [会话](ios/thread.webp)、[键盘](ios/thread-keyboard.webp)、[重连](ios/reconnect.webp)、[命令](ios/commands.webp) |
 | 通知与归档 | S.05、S.07 / I.06     | [收件箱](web/inbox-light.webp)、[归档](web/archive-light.webp) | [收件箱](ios/inbox.webp) |
-| 设置与身份 | [Web 设计](../previews/meridian/web-settings.webp)、[iOS 设计](../previews/meridian/ios-settings.webp) | [桌面设置](web/settings-light.webp) | [Light](ios/settings-light.webp)、[Dark](ios/settings-dark.webp)、[Hosted 设置](ios/hosted-settings.webp) |
+| 设置与身份 | [Web 稿 S.06](../web.pen)、[iOS 设计](../previews/meridian/ios-settings.webp) | [桌面设置](web/settings-light.webp)、[窄屏设置](web/settings-narrow-dark.webp) | [Light](ios/settings-light.webp)、[Dark](ios/settings-dark.webp)、[Hosted 设置](ios/hosted-settings.webp) |
 | 弹层与文件 | S.08、S.11 / I.11、I.15 | [搜索](web/search-dark.webp)、[管理](web/controls-dark.webp)、[附件](web/attachment-dark.webp) | [管理](ios/thread-controls.webp)、[文件](ios/file-preview.webp) |
 
 Web Hermes 的[三步配对弹层](../previews/meridian/web-pairing.webp)是 Pencil 导出，不是连接了真实 Hermes 的运行证据。原生 Hosted 的授权管理沿用服务器支持的原生路径，不新增 Web 专用的配对码流程。
 
 桌面可同时展示索引与内容；窄屏将索引收进抽屉。原生保持系统键盘、原生文件选择器和返回手势。设计示例与截图的用户名、消息数和设备名可以不同。比较的是相同状态的布局、边界、层级和交互，不是固定测试文案或像素快照。
 
-## 执行结果
+## Web 控件迁移复查
+
+本次 Linux 复查刷新了设置、命令列表、管理弹层和默认连接页的运行图。[窄屏下拉框](web/backend-select-narrow.webp) 来自 `script/pnpm start` 的默认 `Local server` 配置和全新浏览器上下文。Settings 的真实自托管工作区显示 `01`、`02`、`03`、`07`，目录与正文一致。`SCREENSHOTS=1 script/test`、`script/test-gateway` 和 `SCREENSHOTS=1 script/test-host-onboarding-web` 已在隔离环境通过。Pencil 的检查验证了文件结构、组件引用和主题变量，未在本机编辑器中重新导出画板。
+
+## 先前基线执行结果
 
 使用 Node `24.13.0`、项目 pnpm `10.33.0`，Rust 工具链目录通过 `dirname "$(rustup which cargo)"` 加入 `PATH`。所有网络测试都使用隔离的本地测试数据，未启动个人 Hermes 或连接生产服务。
 

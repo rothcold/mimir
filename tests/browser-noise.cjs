@@ -123,7 +123,8 @@ function checkUpgrade(origin, cert, url, headers) {
 	});
 }
 async function choose(page, backend, pin) {
-	await page.getByLabel("Trusted backend").selectOption(backend);
+	await page.getByRole("combobox", { name: "Trusted backend" }).click();
+	await page.locator(`[role="option"][data-value="${backend}"]`).click();
 	await page.getByLabel("Trusted Noise pin").fill(pin);
 	await page.getByRole("button", { name: "Connect", exact: true }).click();
 }

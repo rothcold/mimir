@@ -13,6 +13,8 @@ script/pnpm build
 
 `web/noise-codec` is a thin browser ABI over the same locked Rust/Snow v1 codec as the server. The pinned Binaryen `wasm2js` build translates it to ordinary static JavaScript: there is no browser WASM compilation, code generation, remote loader, or CSP exception. Web Crypto supplies secure Noise randomness (no fallback) and signs fresh P-256 device proofs. Stage `web/server.mjs`, `web/deployment.mjs`, `web/default-web-config.json` and `web/dist/` including the combined notices; no Cargo/pnpm/Node modules are used at runtime.
 
+Use the [Meridian component and theme mapping](../COLORS.md) when changing controls. Settings numbers are stable across server capabilities. Check both widths and schemes with `SCREENSHOTS=1 script/test`; the Chromium checks exercise the real selectors, dialog focus, keyboard navigation and IME behavior under the production CSP.
+
 Browser source lives in `web/src/`; in particular, `web/src/app/main.tsx` is the Vite entry and `web/src/assets/app.css` is the stylesheet source. The built URL paths `/app.js`, `/app.css`, `/theme.js` and `/brand/icon-{light,dark}.svg` do not change. Stage only the built assets, not `web/src/` or generated codec sources.
 
 The Rust browser listener enables `TCP_NODELAY` on its accepted loopback sockets. Each Noise result can contain several small records; do not let TCP hold later records while the browser waits for the reply. This changes neither the wire format nor the responder pin. [Newest-first history and caching](thread-history-plan.md) are a separate proposal, not part of this socket change.

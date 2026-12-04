@@ -55,4 +55,12 @@
 	--space-4: 16px;
 	--space-5: 24px;
 	--space-6: 32px;
+	--settings-index-min: 145px;
+	--settings-index-max: 210px;
+	--font-body: system-ui, sans-serif;
+	--font-code: ui-monospace, monospace;
+	--text-body: 1rem;
+	--text-control: 0.875rem;
+	--text-caption: 0.75rem;
+	--section-heading: 600 var(--text-control) / 1.4 var(--font-code);
 }

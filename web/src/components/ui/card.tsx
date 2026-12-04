@@ -1,9 +1,16 @@
 import type * as React from "react";
 import { clsx as cn } from "clsx";
 
-function Card({ className, ...props }: React.ComponentProps<"div">) {
+import { Root as Slot } from "@radix-ui/react-slot";
+
+function Card({
+	className,
+	asChild,
+	...props
+}: React.ComponentProps<"div"> & { asChild?: boolean }) {
+	const Comp = asChild ? Slot : "div";
 	return (
-		<div data-slot="card" className={cn("ui-card", className)} {...props} />
+		<Comp data-slot="card" className={cn("ui-card", className)} {...props} />
 	);
 }
 

@@ -45,5 +45,7 @@
     "badge-foreground": "primary-foreground",
     "scrim": ["#25384D40", "#05090EB8"]
   },
+  "webLayout": { "settings-index-min": 145, "settings-index-max": 210 },
+  "webTypography": { "font-body": "system-ui, sans-serif", "font-code": "ui-monospace, monospace", "text-body": "1rem", "text-control": "0.875rem", "text-caption": "0.75rem", "section-heading": "600 var(--text-control) / 1.4 var(--font-code)" },
   "size": { "radius-control": 8, "radius-panel": 14, "radius-badge": 99, "control": 36, "touch": 44, "space-1": 4, "space-2": 8, "space-3": 12, "space-4": 16, "space-5": 24, "space-6": 32 }
 }

@@ -51,10 +51,10 @@ export function ComposerActions({
 					</span>
 				)}
 				<Button
-					className="composer-submit has-tip tip-end"
+					className="composer-submit"
 					type="submit"
 					aria-label={label}
-					data-tip={label}
+					tooltip={label}
 					disabled={blocked || files.busy}
 				>
 					{mode === "reply" ? "Send" : "Start thread"}

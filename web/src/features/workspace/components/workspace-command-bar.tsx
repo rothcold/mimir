@@ -1,3 +1,9 @@
+import {
+	Breadcrumb,
+	BreadcrumbList,
+	BreadcrumbItem,
+} from "../../../components/ui/breadcrumb.tsx";
+import { Button } from "../../../components/ui/button.tsx";
 import { MeridianMark } from "../../../components/orbital.tsx";
 import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import type { Chat } from "../../../lib/workspace/models.ts";
@@ -30,62 +36,70 @@ export function WorkspaceCommandBar({
 					rothcold<small>Workspace</small>
 				</span>
 			</a>
-			<nav className="workspace-path" aria-label="Breadcrumb">
+			<Breadcrumb className="workspace-path">
 				<span className="workspace-path-label" aria-hidden="true">
 					{chat ? "Thread" : channel ? "Category" : "Workspace"}
 				</span>
-				<div className="workspace-crumbs">
-					{settings && <span aria-current="page">Settings</span>}
-					{inbox && <span aria-current="page">Inbox</span>}
-					{archive && <span aria-current="page">Archived</span>}
+				<BreadcrumbList className="workspace-crumbs">
+					{settings && (
+						<BreadcrumbItem aria-current="page">Settings</BreadcrumbItem>
+					)}
+					{inbox && <BreadcrumbItem aria-current="page">Inbox</BreadcrumbItem>}
+					{archive && (
+						<BreadcrumbItem aria-current="page">Archived</BreadcrumbItem>
+					)}
 					{channel && !chat && (
 						<>
-							<span aria-current="page" title={channel.name}>
+							<BreadcrumbItem aria-current="page" title={channel.name}>
 								{channel.name}
-							</span>
-							<span className="directory-crumb" aria-hidden="true">
+							</BreadcrumbItem>
+							<BreadcrumbItem className="directory-crumb" aria-hidden="true">
 								/ &nbsp; Directory
-							</span>
+							</BreadcrumbItem>
 						</>
 					)}
 					{channel && chat && (
 						<>
-							<a
-								href={`#channel/${channel.id}`}
-								aria-label={`Category: ${channel.name}`}
-								title={channel.name}
-							>
-								{channel.name}
-							</a>
-							<span className="path-arrow" aria-hidden="true">
+							<BreadcrumbItem>
+								<a
+									href={`#channel/${channel.id}`}
+									aria-label={`Category: ${channel.name}`}
+									title={channel.name}
+								>
+									{channel.name}
+								</a>
+							</BreadcrumbItem>
+							<BreadcrumbItem className="path-arrow" aria-hidden="true">
 								/
-							</span>
-							<span
+							</BreadcrumbItem>
+							<BreadcrumbItem
 								className="thread-crumb"
 								aria-current="page"
 								title={chat.title}
 							>
 								{chat.title}
-							</span>
+							</BreadcrumbItem>
 						</>
 					)}
-				</div>
-			</nav>
+				</BreadcrumbList>
+			</Breadcrumb>
 			<WorkspaceSearch
 				channels={channels}
 				chats={chats}
 				setOpen={setSearchOpen}
 				onThreadOpen={rememberThreadOpener}
 			/>
-			<a
-				className="command-settings icon-button quiet"
-				href="#settings"
-				aria-label="Settings"
-				title="Settings"
-				aria-current={settings ? "page" : undefined}
-			>
-				<WorkspaceIcon name="settings" />
-			</a>
+			<Button asChild variant="ghost">
+				<a
+					className="command-settings icon-button quiet"
+					href="#settings"
+					aria-label="Settings"
+					title="Settings"
+					aria-current={settings ? "page" : undefined}
+				>
+					<WorkspaceIcon name="settings" />
+				</a>
+			</Button>
 		</div>
 	);
 }

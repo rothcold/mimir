@@ -1,3 +1,6 @@
+import { Label } from "../../../components/ui/label.tsx";
+import { Dialog } from "../../../components/ui/dialog.tsx";
+import { Select } from "../../../components/ui/select.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import {
@@ -33,7 +36,7 @@ function RenameThreadForm({
 	const value = draft.trim();
 	return (
 		<form method="post" onSubmit={save}>
-			<label htmlFor="thread-title">Thread title (1–80 characters)</label>
+			<Label htmlFor="thread-title">Thread title (1–80 characters)</Label>
 			<Input
 				ref={input}
 				id="thread-title"
@@ -44,6 +47,7 @@ function RenameThreadForm({
 				onKeyDown={(e) => {
 					if (e.key === "Escape" && !e.nativeEvent.isComposing) {
 						e.preventDefault();
+						e.stopPropagation();
 						close();
 					}
 				}}
@@ -76,7 +80,7 @@ function MoveThreadForm({
 	destination: string;
 	current: string;
 	channels: Channel[];
-	select: RefObject<HTMLSelectElement | null>;
+	select: RefObject<HTMLButtonElement | null>;
 }) {
 	return (
 		<form
@@ -85,24 +89,20 @@ function MoveThreadForm({
 			onKeyDown={(event) => {
 				if (!busy && event.key === "Escape" && !event.nativeEvent.isComposing) {
 					event.preventDefault();
+					event.stopPropagation();
 					close();
 				}
 			}}
 		>
-			<label htmlFor="move-category">Move to category</label>
-			<select
+			<Label htmlFor="move-category">Move to category</Label>
+			<Select
 				id="move-category"
 				ref={select}
 				value={destination}
 				disabled={busy}
-				onChange={(event) => change(event.currentTarget.value)}
-			>
-				{channels.map((item) => (
-					<option key={item.id} value={item.id}>
-						{item.name}
-					</option>
-				))}
-			</select>
+				onValueChange={change}
+				options={channels.map((item) => ({ value: item.id, label: item.name }))}
+			/>
 			<div className="rename-actions">
 				<Button type="submit" disabled={busy || destination === current}>
 					<WorkspaceIcon name="send" /> Move
@@ -142,11 +142,19 @@ export function ThreadTitle({
 	rename: (title: string) => Promise<void>;
 	report: Report;
 }) {
-	const controls = useRef<HTMLDialogElement>(null);
+	const [open, setOpen] = useState(false);
+	function changeOpen(next: boolean) {
+		setOpen(next);
+		setControlsOpen(next);
+		if (!next) {
+			setDraft(null);
+			setDestination(null);
+		}
+	}
 	const [draft, setDraft] = useState<string | null>(null);
 	const [destination, setDestination] = useState<string | null>(null);
 	const moveTrigger = useRef<HTMLButtonElement>(null);
-	const moveSelect = useRef<HTMLSelectElement>(null);
+	const moveSelect = useRef<HTMLButtonElement>(null);
 	const input = useRef<HTMLInputElement>(null);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const { busy, submit } = useSubmit(report);
@@ -180,10 +188,7 @@ export function ThreadTitle({
 				className="pane-options"
 				aria-haspopup="dialog"
 				aria-label="Thread controls"
-				onClick={() => {
-					controls.current?.showModal();
-					setControlsOpen(true);
-				}}
+				onClick={() => changeOpen(true)}
 			>
 				<WorkspaceIcon name="more" />
 			</Button>
@@ -197,26 +202,11 @@ export function ThreadTitle({
 				</a>
 				<span className="log-label">Conversation log</span>
 			</div>
-			<dialog
+			<Dialog
+				open={open}
+				onOpenChange={changeOpen}
 				className="thread-controls"
 				aria-label="Thread controls"
-				ref={controls}
-				onClose={() => {
-					setDraft(null);
-					setDestination(null);
-					setControlsOpen(false);
-				}}
-				onPointerDown={(event) => {
-					if (event.target !== event.currentTarget) return;
-					const box = event.currentTarget.getBoundingClientRect();
-					if (
-						event.clientX < box.left ||
-						event.clientX >= box.right ||
-						event.clientY < box.top ||
-						event.clientY >= box.bottom
-					)
-						event.currentTarget.close();
-				}}
 			>
 				<div className="controls-head">
 					<span className="eyebrow">Thread / Controls</span>
@@ -225,7 +215,7 @@ export function ThreadTitle({
 						type="button"
 						className="icon-button"
 						aria-label="Close controls"
-						onClick={() => controls.current?.close()}
+						onClick={() => changeOpen(false)}
 					>
 						<WorkspaceIcon name="close" />
 					</Button>
@@ -255,7 +245,7 @@ export function ThreadTitle({
 						method="post"
 						onSubmit={submit(async () => {
 							await archive(!archived);
-							controls.current?.close();
+							changeOpen(false);
 						})}
 					>
 						<Button
@@ -308,7 +298,7 @@ export function ThreadTitle({
 						close={close}
 						save={submit(async () => {
 							await rename(draft.trim());
-							controls.current?.close();
+							changeOpen(false);
 						})}
 					/>
 				)}
@@ -323,11 +313,11 @@ export function ThreadTitle({
 						close={closeMove}
 						save={submit(async () => {
 							await move(destination);
-							controls.current?.close();
+							changeOpen(false);
 						})}
 					/>
 				)}
-			</dialog>
+			</Dialog>
 		</>
 	);
 }

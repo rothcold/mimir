@@ -26,7 +26,7 @@ function showBrowserAlert(
 	notice.onclick = () => {
 		if (!notices.delete(notice)) return;
 		window.focus();
-		document.querySelector<HTMLDialogElement>("dialog[open]")?.close();
+		window.dispatchEvent(new Event("workspace:dismiss-modals"));
 		location.hash = chat;
 		notice.close();
 	};

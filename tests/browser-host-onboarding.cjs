@@ -24,7 +24,7 @@ const login = (page) => page.getByRole("heading", { name: "Sign in", exact: true
 const settings = (page) => page.getByRole("link", { name: "Settings", exact: true });
 const create = (page) => page.getByRole("button", { name: "Create account", exact: true });
 const github = (page) => page.getByRole("button", { name: "Continue with GitHub", exact: true });
-const emailSection = (page) => page.getByRole("region", { name: "Email address", exact: true });
+const emailSection = (page) => page.getByRole("region", { name: "05 / Email address", exact: true });
 const usernameScreen = (page) => page.getByRole("heading", { name: "Choose a workspace username" });
 const editor = (page) => page.locator("#create [contenteditable=true]");
 let stage = "launch trusted Chromium";

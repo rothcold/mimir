@@ -1,3 +1,4 @@
+import { CSPProvider } from "@base-ui/react/csp-provider";
 import { createRoot } from "react-dom/client";
 import { takeGitHubCallback } from "../features/auth/index.ts";
 import { takeAgentPairingRoute } from "../lib/workspace/agent-pairing-route.ts";
@@ -9,5 +10,7 @@ const callback = takeGitHubCallback();
 const root = document.getElementById("root");
 if (root)
 	createRoot(root).render(
-		<App callback={callback} initialPairing={initialPairing} />,
+		<CSPProvider disableStyleElements>
+			<App callback={callback} initialPairing={initialPairing} />
+		</CSPProvider>,
 	);

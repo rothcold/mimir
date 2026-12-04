@@ -90,17 +90,17 @@ async function githubSignIn(page, { consent, occupied, username }) {
 	}
 	await settings(page).click();
 	await page.getByRole("region", { name: "Email address" }).waitFor();
-	assert.equal(await page.getByRole("heading", { name: "Change password" }).count(), 0);
+	assert.equal(await page.getByRole("heading", { name: "06 / Password" }).count(), 0);
 	await page.reload();
 	await page.getByRole("region", { name: "Email address" }).waitFor();
-	assert.equal(await page.getByRole("heading", { name: "Change password" }).count(), 0);
+	assert.equal(await page.getByRole("heading", { name: "06 / Password" }).count(), 0);
 }
 
 async function checkAccountSettings(page, { mode, hasPassword }) {
 	await page.reload();
 	await settings(page).click();
 	const email = page.getByRole("region", { name: "Email address" });
-	const changePassword = page.getByRole("heading", { name: "Change password" });
+	const changePassword = page.getByRole("heading", { name: "06 / Password" });
 	if (mode === "legacy") {
 		await expect(changePassword).toBeVisible();
 		await expect(email).toHaveCount(0);

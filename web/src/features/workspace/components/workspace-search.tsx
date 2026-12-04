@@ -1,3 +1,4 @@
+import { Dialog } from "../../../components/ui/dialog.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import {
@@ -145,7 +146,7 @@ function useSearchShortcut(open: () => void) {
 				!(event.ctrlKey || event.metaKey) ||
 				event.altKey ||
 				event.isComposing ||
-				document.querySelector(".nav-drawer[open]")
+				document.querySelector(".nav-drawer[data-open]")
 			)
 				return;
 			event.preventDefault();
@@ -162,21 +163,20 @@ export function WorkspaceSearch({
 	setOpen,
 	onThreadOpen,
 }: SearchProps) {
-	const dialog = useRef<HTMLDialogElement>(null);
+	const [visible, setVisible] = useState(false);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const input = useRef<HTMLInputElement>(null);
 	const results = useRef<HTMLUListElement>(null);
 	const [query, setQuery] = useState("");
 	const matches = findWorkspaceMatches(channels, chats, query);
 	const open = useCallback(() => {
-		if (!dialog.current?.open) dialog.current?.showModal();
-		input.current?.focus();
+		setVisible(true);
 		setOpen(true);
 	}, [setOpen]);
 	useSearchShortcut(open);
 
 	function close() {
-		dialog.current?.close();
+		setVisible(false);
 		setQuery("");
 		setOpen(false);
 	}
@@ -195,17 +195,13 @@ export function WorkspaceSearch({
 				<WorkspaceIcon name="search" />
 				<span>Find threads or categories</span>
 			</Button>
-			<dialog
-				ref={dialog}
+			<Dialog
+				open={visible}
+				onOpenChange={(next) => (next ? open() : close())}
+				initialFocus={input}
+				finalFocus={trigger}
 				className="search-dialog"
 				aria-label="Find threads or categories"
-				onClose={() => {
-					setQuery("");
-					setOpen(false);
-				}}
-				onPointerDown={(e) => {
-					if (e.target === e.currentTarget) close();
-				}}
 			>
 				<div className="search-panel">
 					<div className="controls-head">
@@ -254,7 +250,7 @@ export function WorkspaceSearch({
 						}}
 					/>
 				</div>
-			</dialog>
+			</Dialog>
 		</>
 	);
 }

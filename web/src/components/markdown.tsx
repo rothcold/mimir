@@ -1,3 +1,5 @@
+import { Table } from "./ui/table.tsx";
+import { Checkbox } from "./ui/checkbox.tsx";
 import { Fragment, type ReactNode } from "react";
 import {
 	type Block,
@@ -87,8 +89,8 @@ function renderListItem(item: ListItem, itemKey: string) {
 			className={item.checked === undefined ? undefined : "task-item"}
 		>
 			{item.checked !== undefined && (
-				<input
-					type="checkbox"
+				<Checkbox
+					disabled
 					checked={item.checked}
 					readOnly
 					aria-label={item.checked ? "Completed" : "Pending"}
@@ -127,14 +129,12 @@ function renderTable(block: Extract<Block, { type: "table" }>, key: string) {
 		bodyRows.push(<tr key={rowKey}>{cells}</tr>);
 	}
 	return (
-		<div key={key} className="table-wrap">
-			<table>
-				<thead>
-					<tr>{heads}</tr>
-				</thead>
-				<tbody>{bodyRows}</tbody>
-			</table>
-		</div>
+		<Table key={key}>
+			<thead>
+				<tr>{heads}</tr>
+			</thead>
+			<tbody>{bodyRows}</tbody>
+		</Table>
 	);
 }
 

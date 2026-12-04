@@ -308,7 +308,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   const dialog = page.getByRole('dialog', {name:'sample.png'});
   await dialog.waitFor();
   await dialog.locator('img').waitFor();
-  await page.waitForFunction(() => document.querySelector('.image-dialog[open] img')?.naturalWidth > 0);
+  await page.waitForFunction(() => document.querySelector('.image-dialog[data-open] img')?.naturalWidth > 0);
   await shot('profile-attachments-lightbox', '.image-dialog');
   await page.keyboard.press('Escape');
   await dialog.waitFor({state:'hidden'});
@@ -336,7 +336,8 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await destination.waitFor({state:'detached'});
   assert(await move.evaluate(el => el === document.activeElement));
   await move.click();
-  await destination.selectOption(sourceId);
+  await destination.click();
+  await page.getByRole('option', {name:'Research', exact:true}).click();
   await shot('thread-move-offline', '.pane-head, #turns, #compose');
   await page.getByRole('button', {name:'Move', exact:true}).click();
   await page.getByRole('link', {name:'Back to Research'}).waitFor();
@@ -377,7 +378,8 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
     const avatar = document.querySelector('.profile-identity:last-of-type .avatar img');
     return !!avatar?.naturalWidth && avatar.getAttribute('src') !== old;
   }, passive);
-  await page.getByLabel('Backend profile').selectOption('hermes');
+  await page.getByLabel('Backend profile').click();
+  await page.getByRole('option', {name:/\(hermes\)$/}).click();
   await page.getByRole('button', {name:'Sync from backend'}).click();
   await fixture.eventually(async () => {
     const sync = await post('claim', {backend:'hermes'});
@@ -424,7 +426,8 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   assert.equal(await editorText(reply.getByRole('textbox')), 'Draft follows the thread');
   await controls.click();
   await move.click();
-  await destination.selectOption(destinationId);
+  await destination.click();
+  await page.getByRole('option', {name:'Archive', exact:true}).click();
   await shot('thread-move-online', '.pane-head, #turns, #compose');
   await page.getByRole('button', {name:'Move', exact:true}).click();
   await page.getByRole('link', {name:'Back to Archive'}).waitFor();
@@ -456,7 +459,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
 
 }
 
-const scrim = ['background-color','25384d40','05090eb8','::backdrop'];
+const scrim = ['background-color','25384d40','05090eb8'];
 
 async function orbitalDirectory(page, category) {
   const plot = page.locator('.directory-plot');
@@ -522,7 +525,7 @@ async function navigation(page, origin, hash, fixture) {
   for (const width of [1100,390]) {
     await assertLayout(page,width,800,'.search-panel, .search-results','.search-field input, .search-panel button, .search-results a');
     await themeScreens(page,'orbital-search', [['.search-panel .eyebrow'], ['.search-results a'], ['.search-results a small'], ['.search-field input','outline-color','parent']], [
-      ['.search-dialog',...scrim], ['.search-panel','background-color','ffffff','1c2228'], ['.search-results a[data-first=true]','background-color','e0eefa','193c4c'],
+      ['[data-slot=dialog-overlay]',...scrim], ['.search-panel','background-color','ffffff','1c2228'], ['.search-results a[data-first=true]','background-color','e0eefa','193c4c'],
     ]);
   }
   await filter.press('ArrowDown');
@@ -537,7 +540,7 @@ async function navigation(page, origin, hash, fixture) {
   assert.equal(await drawer.locator(`a[href="${hash}"]`).count(), 0);
   await drawer.getByRole('button', {name:'Expand General'}).click();
   await themeScreens(page, 'orbital-drawer', [['.nav-drawer .workspace-brand'], ['.nav-drawer .nav-heading'], ['.nav-drawer .archive-link']], [
-    ['.nav-drawer',...scrim], ['.nav-drawer .sidebar','background-color','eff2f5','232a31'], ['.nav-drawer .workspace-rail a[data-active=true]','background-color','e0eefa','193c4c'],
+    ['[data-slot=dialog-overlay]',...scrim], ['.nav-drawer .sidebar','background-color','eff2f5','232a31'], ['.nav-drawer .workspace-rail a[data-active=true]','background-color','e0eefa','193c4c'],
   ]);
   await drawer.locator(`a[href="${hash}"]`).click();
   await drawer.waitFor({state:'hidden'});
@@ -582,7 +585,7 @@ async function navigation(page, origin, hash, fixture) {
   await delivered.waitFor();
   await controls.getByRole('button',{name:'Mark thread read'}).waitFor();
   await themeScreens(page,'orbital-controls', [['.thread-controls h2'], ['.thread-action']], [
-    ['.thread-controls',...scrim], ['.thread-controls','background-color','ffffff','1c2228'],
+    ['[data-slot=dialog-overlay]',...scrim], ['.thread-controls','background-color','ffffff','1c2228'],
   ]);
   assert.equal((await fixture.pages({type:'inbox'})).find(item => item.request === obscured)?.unread, true);
   await controls.getByRole('button',{name:'Mark thread read'}).click();

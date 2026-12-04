@@ -1,3 +1,5 @@
+import { Alert } from "../../../components/ui/alert.tsx";
+import { Label } from "../../../components/ui/label.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import { useEffect, useRef, useState } from "react";
@@ -40,8 +42,7 @@ export function EmailSettings({
 		setStatus("");
 	}
 	return (
-		<section className="settings-email" aria-labelledby="email-heading">
-			<h2 id="email-heading">Email address</h2>
+		<>
 			<p>
 				{account.email ? (
 					<>
@@ -101,11 +102,11 @@ export function EmailSettings({
 							We will only update your account after you verify the new address.
 						</p>
 						<div className="gate-field">
-							<label htmlFor="account-email">
+							<Label htmlFor="account-email">
 								{account.email
 									? "New email address"
 									: "Email address to verify"}
-							</label>
+							</Label>
 							<Input
 								ref={emailInput}
 								id="account-email"
@@ -123,8 +124,8 @@ export function EmailSettings({
 						</div>
 					</form>
 				))}
-			{error && <p role="alert">{error}</p>}
+			{error && <Alert>{error}</Alert>}
 			{status && <p role="status">{status}</p>}
-		</section>
+		</>
 	);
 }

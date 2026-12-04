@@ -429,22 +429,18 @@ function ComposerToolbar({
 }) {
 	return (
 		<div className="composer-toolbar" role="toolbar" aria-label="Formatting">
-			{toolbarItems.map((item, index) => (
+			{toolbarItems.map((item) => (
 				<span className="toolbar-slot" key={item.icon}>
 					{item.sepBefore && (
 						<span className="toolbar-sep" aria-hidden="true" />
 					)}
 					<Button
 						variant="ghost"
-						className={
-							index === 0
-								? "quiet toolbar-button has-tip tip-start"
-								: "quiet toolbar-button has-tip"
-						}
+						className="quiet toolbar-button"
 						type="button"
 						aria-label={item.label}
 						aria-pressed={Boolean(editor && item.active(editor))}
-						data-tip={item.label}
+						tooltip={item.label}
 						disabled={blocked || !editor}
 						onMouseDown={(event) => event.preventDefault()}
 						onClick={() => {
@@ -479,11 +475,11 @@ export function ComposerEditor({ actions, ...documentProps }: ComposerProps) {
 				),
 				<Button
 					variant="ghost"
-					className="composer-icon-button has-tip"
+					className="composer-icon-button"
 					type="button"
 					aria-label={toggleLabel}
 					aria-pressed={showFormatting}
-					data-tip={toggleLabel}
+					tooltip={toggleLabel}
 					disabled={documentProps.blocked}
 					onMouseDown={(event) => event.preventDefault()}
 					onClick={() => setShowFormatting(!showFormatting)}

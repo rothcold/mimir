@@ -60,7 +60,7 @@ test('Settings launcher opens an in-place Hermes dialog and reviews a typed code
   const dialog = page.getByRole('dialog');
   await dialog.waitFor();
   await page.getByRole('heading', { name: 'Send this to your Hermes' }).waitFor();
-  assert.equal(await dialog.evaluate((el) => el.open), true);
+  assert.equal(await dialog.evaluate((el) => el.hasAttribute("data-open")), true);
   if (process.env.SHOTS) {
     await mkdir(process.env.SHOTS, { recursive: true });
     for (const [size, width] of [['desktop', 1280], ['mobile', 375]]) {
@@ -104,7 +104,7 @@ test('Settings launcher opens an in-place Hermes dialog and reviews a typed code
   assert.match(await dialog.innerText(), /Fixture owner/);
   assert.ok(await dialog.evaluate((el) => el.scrollWidth <= document.documentElement.clientWidth));
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => !document.querySelector('dialog').open);
+  await dialog.waitFor({state:'hidden'});
   await launcher.click();
   await page.getByRole('dialog').waitFor();
   await page.getByRole('button', { name: 'Replace and connect' }).waitFor();

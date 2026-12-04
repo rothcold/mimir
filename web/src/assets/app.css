@@ -2,12 +2,10 @@
 
 :root {
 	color-scheme: light dark;
-	font:
-		16px / 1.5 system-ui,
-		sans-serif;
+	font: var(--text-body) / 1.5 var(--font-body);
 	--brand-mark: url("/brand/icon-light.svg");
-	--small: 0.875rem;
-	--label: 0.75rem;
+	--small: var(--text-control);
+	--label: var(--text-caption);
 	color: var(--body);
 	background: var(--background);
 	accent-color: var(--accent-foreground);
@@ -512,15 +510,15 @@ header {
 	border-radius: 5px;
 	padding: 1px 5px;
 }
-.sidebar details {
+.sidebar [data-slot="collapsible"] {
 	border-top: 1px solid var(--border);
 	margin-top: 12px;
 	padding: 4px 8px;
 }
-summary {
+[data-slot="collapsible-trigger"] {
 	cursor: pointer;
 }
-.sidebar summary {
+.sidebar [data-slot="collapsible-trigger"] {
 	padding-block: 8px;
 	color: var(--muted-foreground);
 	font-size: var(--small);
@@ -794,8 +792,8 @@ summary {
 	margin-block: 5px;
 	font-size: var(--small);
 }
-.recovery summary,
-.activity-details summary {
+.recovery [data-slot="collapsible-trigger"],
+.activity-details [data-slot="collapsible-trigger"] {
 	padding-block: 5px;
 	color: var(--muted-foreground);
 }
@@ -848,7 +846,7 @@ summary {
 	background: var(--warning-surface);
 	border-inline-start: 2px solid var(--warning);
 }
-.recovery summary {
+.recovery [data-slot="collapsible-trigger"] {
 	color: var(--warning);
 }
 #compose,
@@ -1014,7 +1012,10 @@ summary {
 	color: var(--muted-foreground);
 	font-size: var(--label);
 }
-:is(#compose, #create) .composer-slash-menu button {
+:is(#compose, #create) .composer-slash-menu [role="option"] {
+	cursor: pointer;
+	font-size: var(--small);
+	padding-block: var(--space-1);
 	display: block;
 	width: 100%;
 	min-height: 30px;
@@ -1025,16 +1026,18 @@ summary {
 	text-align: left;
 	overflow-wrap: anywhere;
 }
-:is(#compose, #create) .composer-slash-menu button:hover {
+:is(#compose, #create) .composer-slash-menu [role="option"]:hover {
 	background: var(--card);
 }
-:is(#compose, #create) .composer-slash-menu button[aria-selected="true"] {
+:is(#compose, #create)
+	.composer-slash-menu
+	[role="option"][aria-selected="true"] {
 	background: var(--accent);
 	box-shadow: inset 2px 0 var(--accent-foreground);
 	color: var(--foreground);
 }
 @media (pointer: coarse) {
-	:is(#compose, #create) .composer-slash-menu button {
+	:is(#compose, #create) .composer-slash-menu [role="option"] {
 		min-height: var(--touch);
 	}
 }
@@ -1082,41 +1085,6 @@ summary {
 	width: 15px;
 	height: 15px;
 }
-.has-tip {
-	position: relative;
-}
-.has-tip::after {
-	content: attr(data-tip);
-	position: absolute;
-	bottom: calc(100% + 6px);
-	left: 50%;
-	transform: translateX(-50%);
-	padding: 3px 7px;
-	border-radius: 5px;
-	border: 1px solid var(--input);
-	background: var(--sidebar);
-	color: var(--foreground);
-	font-size: var(--label);
-	font-weight: 600;
-	line-height: 1.3;
-	white-space: nowrap;
-	opacity: 0;
-	pointer-events: none;
-	z-index: 20;
-}
-.has-tip.tip-start::after {
-	left: 0;
-	transform: none;
-}
-.has-tip.tip-end::after {
-	left: auto;
-	right: 0;
-	transform: none;
-}
-.has-tip:hover:not(:disabled)::after,
-.has-tip:focus-visible::after {
-	opacity: 1;
-}
 .items {
 	margin-top: 12px;
 	border-top: 1px solid var(--border);
@@ -1146,22 +1114,6 @@ summary {
 .inbox-preview {
 	color: var(--muted-foreground);
 	font-size: var(--small);
-}
-.settings-connection,
-.settings-pairing,
-.settings-password,
-.settings-email,
-.settings-appearance {
-	padding-block: 0 16px;
-	margin-bottom: 16px;
-	border-bottom: 1px solid var(--border);
-}
-.settings-pairing,
-.settings-password,
-.settings-email,
-.settings-appearance {
-	display: grid;
-	gap: var(--space-2);
 }
 .settings-password form,
 .settings-email form {
@@ -1209,10 +1161,6 @@ summary {
 	color: var(--body);
 	border: 0;
 	background: transparent;
-}
-.search-dialog::backdrop,
-.nav-drawer::backdrop {
-	background: var(--scrim);
 }
 .search-dialog {
 	margin: 62px auto 0;
@@ -1364,7 +1312,7 @@ summary {
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.nav-drawer[open] {
+	.nav-drawer[data-open] {
 		display: block;
 		inset: 0 auto 0 0;
 		margin: 0;
@@ -1388,7 +1336,7 @@ summary {
 		flex: 1;
 	}
 	.sidebar a:not(:where(.workspace-rail a)),
-	.sidebar summary,
+	.sidebar [data-slot="collapsible-trigger"],
 	button {
 		min-height: var(--touch);
 	}
@@ -1419,9 +1367,9 @@ summary {
 	.items a {
 		min-height: var(--touch);
 	}
-	.recovery summary,
-	.activity-details summary,
-	.category-menu summary {
+	.recovery [data-slot="collapsible-trigger"],
+	.activity-details [data-slot="collapsible-trigger"],
+	.category-menu [data-slot="collapsible-trigger"] {
 		min-height: var(--touch);
 		align-content: center;
 	}
@@ -1504,7 +1452,7 @@ summary {
 	align-items: baseline;
 	gap: var(--space-2);
 }
-.markdown li.task-item input[type="checkbox"] {
+.markdown li.task-item [data-slot="checkbox"] {
 	width: auto;
 	min-height: 0;
 	margin: 0;
@@ -1598,7 +1546,7 @@ summary {
 	margin: var(--space-5) 0;
 }
 
-select {
+[data-slot="select-trigger"] {
 	width: 100%;
 	min-width: 0;
 	min-height: 2.375rem;
@@ -1609,60 +1557,113 @@ select {
 	border: 1px solid var(--input);
 	border-radius: var(--radius-control);
 }
-.theme-picker {
+[data-slot="select-trigger"] {
+	justify-content: space-between;
+	text-align: start;
+	font-size: var(--small);
+	min-height: var(--touch);
+}
+.select-positioner {
+	z-index: 60;
+	min-width: var(--anchor-width);
+	max-width: var(--available-width);
+}
+[data-slot="select-content"] {
+	max-height: var(--available-height);
+	overflow-y: auto;
+	padding: var(--space-1);
+}
+[data-slot="select-content"],
+[data-slot="tooltip-content"] {
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: var(--popover);
+	color: var(--popover-foreground);
+	box-shadow: 0 12px 36px var(--scrim);
+}
+[data-slot="select-item"] {
+	cursor: pointer;
 	display: flex;
-	flex-wrap: wrap;
-	gap: 3px;
-	padding: 0;
-	border: 0;
-	margin: 8px 0;
-}
-.theme-picker legend {
-	padding: 0 0 8px;
-	font-weight: 600;
-}
-.theme-picker label {
-	flex: 1 1 5rem;
-	max-width: 6.875rem;
-	position: relative;
-	cursor: pointer;
-}
-.theme-picker input {
-	position: absolute;
-	inset: 0;
-	opacity: 0;
-	cursor: pointer;
-	margin: 0;
-}
-.theme-picker span {
-	display: grid;
-	min-height: 44px;
-	place-items: center;
-	border: 1px solid var(--input);
-	background: var(--field);
-	color: var(--body);
+	align-items: center;
+	justify-content: space-between;
+	min-height: var(--control);
+	gap: var(--space-3);
+	padding: var(--space-1) var(--space-3);
+	font-size: var(--small);
 	border-radius: var(--radius-control);
 }
-.theme-picker input:checked + span {
+[data-slot="select-item"][data-highlighted] {
+	background: var(--accent);
+	color: var(--accent-foreground);
+}
+.tooltip-positioner {
+	z-index: 70;
+}
+[data-slot="tooltip-content"] {
+	padding: var(--space-1) var(--space-2);
+	font-size: var(--label);
+}
+[data-slot="dialog-overlay"] {
+	position: fixed;
+	inset: 0;
+	z-index: 40;
+	background: var(--scrim);
+}
+[data-slot="dialog-content"],
+[data-slot="sheet-content"] {
+	position: fixed;
+	z-index: 41;
+}
+.image-dialog,
+.hermes-connect-dialog {
+	inset: 0;
+	margin: auto;
+	height: fit-content;
+}
+.search-dialog {
+	inset: 0 0 auto;
+}
+.theme-picker {
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	margin: 0;
+}
+.theme-picker legend {
+	padding: 0 0 var(--space-2);
+	font-weight: 600;
+}
+[data-slot="radio-group"] {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+}
+[data-slot="radio-group-item"] {
+	display: grid;
+	place-items: center;
+	flex: 1 1 5rem;
+	max-width: 7rem;
+	min-height: var(--touch);
+	border-radius: var(--radius-control);
+	border: 1px solid var(--input);
+	background: var(--field);
+	font-size: var(--small);
+	cursor: pointer;
+}
+[data-slot="radio-group-item"][aria-checked="true"] {
 	background: var(--accent);
 	color: var(--accent-foreground);
 	border-color: var(--accent-foreground);
 	font-weight: 700;
 }
-.theme-picker input:focus-visible + span {
-	outline: 2px solid var(--accent-foreground);
-	outline-offset: 2px;
+[data-slot="avatar-fallback"] {
+	display: grid;
+	place-items: center;
 }
 .avatar img {
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
-}
-.settings-profile {
-	display: grid;
-	gap: var(--space-3);
-	max-width: var(--readable);
-	padding-block: var(--space-3) var(--space-5);
 }
 .profile-identity,
 .profile-backend {
@@ -1684,7 +1685,7 @@ select {
 	position: relative;
 	flex: none;
 }
-.profile-input-row :is(input, select) {
+.profile-input-row :is(input, [data-slot="select-trigger"]) {
 	flex: 1 1 9rem;
 }
 .profile-status {
@@ -1763,9 +1764,6 @@ select {
 	background: var(--background);
 	border: 1px solid var(--input);
 	border-radius: var(--radius-control);
-}
-.image-dialog::backdrop {
-	background: var(--scrim);
 }
 .image-dialog img {
 	display: block;
@@ -2084,14 +2082,14 @@ header {
 	border: 0;
 	padding: 0 8px;
 }
-.create-category summary {
+.create-category [data-slot="collapsible-trigger"] {
 	display: flex;
 	align-items: center;
 	gap: 8px;
 	color: var(--body);
 	list-style: none;
 }
-.create-category summary::-webkit-details-marker {
+.create-category [data-slot="collapsible-trigger"]::-webkit-details-marker {
 	display: none;
 }
 .sidebar .thread-links a {
@@ -2110,6 +2108,9 @@ header {
 	color: var(--muted-foreground);
 }
 .workspace-crumbs {
+	list-style: none;
+	margin: 0;
+	padding: 0;
 	min-width: 0;
 	display: flex;
 	align-items: center;
@@ -2131,12 +2132,12 @@ header {
 .category-pane .pane-scroll {
 	padding-top: 10px;
 }
-.category-menu:not([open]) {
+.category-menu:not([data-open]) {
 	position: absolute;
 	right: var(--pad);
 	top: 18px;
 }
-.category-menu summary,
+.category-menu [data-slot="collapsible-trigger"],
 .pane-options {
 	display: grid;
 	place-items: center;
@@ -2147,10 +2148,10 @@ header {
 	cursor: pointer;
 	color: var(--accent-foreground);
 }
-.category-menu summary::-webkit-details-marker {
+.category-menu [data-slot="collapsible-trigger"]::-webkit-details-marker {
 	display: none;
 }
-.category-menu[open] summary {
+.category-menu[data-open] [data-slot="collapsible-trigger"] {
 	margin-left: auto;
 }
 .pane-options {
@@ -2211,9 +2212,6 @@ header {
 	background: var(--background);
 	color: var(--body);
 }
-.thread-controls::backdrop {
-	background: var(--scrim);
-}
 .controls-head {
 	display: flex;
 	align-items: center;
@@ -2245,7 +2243,7 @@ header {
 	text-transform: uppercase;
 	color: var(--muted-foreground);
 }
-.thread-controls select {
+.thread-controls [data-slot="select-trigger"] {
 	min-height: 46px;
 	border-radius: var(--radius-control);
 }
@@ -2391,11 +2389,7 @@ header {
 .settings-index {
 	display: none;
 }
-.settings-connection,
-.settings-pairing,
-.settings-password,
-.settings-email,
-.settings-appearance,
+.settings-section,
 .profile-identity,
 .profile-backend {
 	padding: clamp(12px, 2vw, 20px);
@@ -2403,10 +2397,36 @@ header {
 	border-radius: var(--radius-panel);
 	background: var(--card);
 }
-.settings-appearance > .eyebrow,
-.settings-connection > .eyebrow {
-	color: var(--foreground);
+.settings-section {
+	display: grid;
+	align-content: start;
+	gap: var(--space-3);
+	min-width: 0;
+	margin-block-end: var(--space-4);
+	padding: var(--space-4);
 }
+.settings-section > h2 {
+	font: var(--section-heading);
+	color: var(--foreground);
+	margin: 0;
+}
+.settings-section > .profile-identity,
+.settings-section > .profile-backend {
+	padding: var(--space-3) 0 0;
+	border: 0;
+	border-radius: 0;
+	border-top: 1px solid var(--border);
+}
+.settings-section .settings-actions {
+	margin: 0;
+}
+.settings-section > [data-slot="button"] {
+	justify-self: start;
+}
+.settings-section > .items {
+	margin: 0;
+}
+
 @media (min-width: 761px) {
 	#workspace {
 		--pad: clamp(20px, 2.25vw, 36px);
@@ -2416,8 +2436,11 @@ header {
 	}
 	.settings-pane .pane-scroll {
 		display: grid;
-		grid-template-columns: minmax(145px, 210px) minmax(0, 1fr);
-		gap: 16px 32px;
+		grid-template-columns: minmax(
+				var(--settings-index-min),
+				var(--settings-index-max)
+			) minmax(0, 1fr);
+		gap: var(--space-4) var(--space-6);
 		align-content: start;
 	}
 	.settings-pane .pane-scroll > * {
@@ -2425,7 +2448,7 @@ header {
 	}
 	.settings-pane .settings-index {
 		grid-column: 1;
-		grid-row: 1 / span 6;
+		grid-row: 1 / span 7;
 		align-self: start;
 		display: grid;
 		gap: 8px;
@@ -2489,7 +2512,7 @@ header {
 		height: 1px;
 		clip-path: inset(50%);
 	}
-	.nav-drawer[open] {
+	.nav-drawer[data-open] {
 		width: min(320px, 80vw);
 	}
 	.nav-drawer .workspace-rail {
@@ -2539,7 +2562,7 @@ header {
 	#create .composer-submit {
 		min-height: 44px;
 	}
-	.category-menu:not([open]),
+	.category-menu:not([data-open]),
 	.pane-options {
 		top: 6px;
 	}
@@ -2599,7 +2622,7 @@ header {
 		align-content: end;
 		margin-top: 0;
 	}
-	#gate select {
+	#gate [data-slot="select-trigger"] {
 		min-height: var(--touch);
 	}
 	#gate .rename-actions {
@@ -2618,9 +2641,6 @@ header {
 	color: var(--body);
 	background: var(--background);
 	box-shadow: 0 18px 60px var(--scrim);
-}
-.hermes-connect-dialog::backdrop {
-	background: var(--scrim);
 }
 .hermes-connect-dialog-content {
 	position: relative;

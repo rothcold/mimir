@@ -1,4 +1,8 @@
-import { Button } from "../../../components/ui/button.tsx";
+import {
+	Command,
+	CommandItem,
+	CommandList,
+} from "../../../components/ui/command.tsx";
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
@@ -187,7 +191,8 @@ export function useComposerSlashMenu(
 	const selected = names.length
 		? Math.max(0, names.indexOf(highlighted ?? ""))
 		: -1;
-	const activeId = selected >= 0 ? `${menuId}-${selected}` : undefined;
+	const activeValue = names[selected] ?? "";
+	const [aria, setAria] = useState<{ list?: string; item?: string }>({});
 
 	const change = useCallback((next: string | null) => {
 		if (next === activeQuery.current) return;
@@ -274,18 +279,21 @@ export function useComposerSlashMenu(
 		if (blocked) change(null);
 	}, [blocked, change]);
 	useLayoutEffect(() => {
-		if (activeId)
-			listRef.current
-				?.querySelector('[aria-selected="true"]')
-				?.scrollIntoView({ block: "nearest" });
-	}, [activeId]);
+		if (!open) return;
+		const list = listRef.current;
+		const option = Array.from(
+			list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [],
+		).find((el) => el.dataset.value === activeValue);
+		option?.scrollIntoView({ block: "nearest" });
+		setAria({ list: list?.id, item: option?.id });
+	}, [open, activeValue]);
 
 	return {
 		editorAttributes: open
 			? {
-					"aria-controls": menuId,
+					...(aria.list && { "aria-controls": aria.list }),
 					"aria-autocomplete": "list",
-					...(activeId && { "aria-activedescendant": activeId }),
+					...(aria.item && { "aria-activedescendant": aria.item }),
 				}
 			: {},
 		onTransaction,
@@ -301,21 +309,25 @@ export function useComposerSlashMenu(
 		},
 		render(editor: Editor | null) {
 			if (!open) return null;
+			let status = "No matching commands or skills.";
+			if (catalog === undefined) status = "Loading Gateway suggestions…";
+			if (catalog === null)
+				status =
+					"Gateway suggestions unavailable. You can still type commands manually.";
 			return (
-				<div className="composer-slash-menu">
-					{names.length === 0 && (
-						<p role="status">
-							{catalog === undefined
-								? "Loading Gateway suggestions…"
-								: catalog === null
-									? "Gateway suggestions unavailable. You can still type commands manually."
-									: "No matching commands or skills."}
-						</p>
-					)}
-					<div
-						id={menuId}
-						role="listbox"
-						aria-label="Gateway suggestions"
+				<Command
+					id={menuId}
+					className="composer-slash-menu"
+					label="Gateway suggestions"
+					value={activeValue}
+					onValueChange={setHighlighted}
+					shouldFilter={false}
+					disablePointerSelection
+					tabIndex={-1}
+				>
+					{names.length === 0 && <p role="status">{status}</p>}
+					<CommandList
+						label="Gateway suggestions"
 						ref={listRef}
 						hidden={!names.length}
 					>
@@ -325,28 +337,23 @@ export function useComposerSlashMenu(
 									<fieldset key={label}>
 										<legend>{label}</legend>
 										{entries.map((name) => {
-											const option = names.indexOf(name);
 											return (
-												<Button
-													variant="outline"
+												<CommandItem
 													key={name}
-													id={`${menuId}-${option}`}
-													type="button"
-													role="option"
-													aria-selected={selected === option}
+													value={name}
 													tabIndex={-1}
 													onMouseDown={(event) => event.preventDefault()}
-													onClick={() => select(editor, name)}
+													onSelect={() => select(editor, name)}
 												>
 													/{name}
-												</Button>
+												</CommandItem>
 											);
 										})}
 									</fieldset>
 								),
 						)}
-					</div>
-				</div>
+					</CommandList>
+				</Command>
 			);
 		},
 	};

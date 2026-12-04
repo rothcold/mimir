@@ -1,3 +1,4 @@
+import { Label } from "../../../components/ui/label.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import {
@@ -147,7 +148,7 @@ export function HostedSignIn({
 	if (stage.page === "github_callback")
 		return (
 			<section id="gate">
-				<p className="eyebrow">02 / Sign in</p>
+				<p className="eyebrow">Workspace access</p>
 				<h1 ref={heading} tabIndex={-1}>
 					Finishing GitHub sign-in…
 				</h1>
@@ -193,7 +194,7 @@ export function HostedSignIn({
 	if (stage.page === "signup_code")
 		return (
 			<section id="gate">
-				<p className="eyebrow">02 / Create account</p>
+				<p className="eyebrow">Account registration</p>
 				<h1>Verify your email</h1>
 				<EmailCodeForm
 					key={`${stage.challenge.challenge}:${stage.challenge.resend_at}`}
@@ -230,7 +231,7 @@ export function HostedSignIn({
 		);
 	return (
 		<section id="gate">
-			<p className="eyebrow">02 / Create account</p>
+			<p className="eyebrow">Account registration</p>
 			<h1 ref={heading} tabIndex={-1}>
 				Create your account
 			</h1>
@@ -253,7 +254,7 @@ export function HostedSignIn({
 				})}
 			>
 				<div className="gate-field">
-					<label htmlFor="signup-username">Username</label>
+					<Label htmlFor="signup-username">Username</Label>
 					<Input
 						id="signup-username"
 						name="username"
@@ -263,7 +264,7 @@ export function HostedSignIn({
 					/>
 				</div>
 				<div className="gate-field">
-					<label htmlFor="signup-password">Password</label>
+					<Label htmlFor="signup-password">Password</Label>
 					<Input
 						id="signup-password"
 						name="password"
@@ -274,7 +275,7 @@ export function HostedSignIn({
 					/>
 				</div>
 				<div className="gate-field">
-					<label htmlFor="signup-email">Email address</label>
+					<Label htmlFor="signup-email">Email address</Label>
 					<Input
 						id="signup-email"
 						name="email"
@@ -317,7 +318,7 @@ function GitHubUsername({
 	}, []);
 	return (
 		<section id="gate">
-			<p className="eyebrow">02 / Sign in with GitHub</p>
+			<p className="eyebrow">GitHub sign-in</p>
 			<h1>Choose a workspace username</h1>
 			<p>
 				GitHub verified your identity. Choose a unique username for this
@@ -325,7 +326,7 @@ function GitHubUsername({
 			</p>
 			<form method="post" onSubmit={submit}>
 				<div className="gate-field">
-					<label htmlFor="github-username">Workspace username</label>
+					<Label htmlFor="github-username">Workspace username</Label>
 					<Input
 						ref={username}
 						id="github-username"
