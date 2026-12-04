@@ -1,3 +1,5 @@
+import { Button } from "./ui/button.tsx";
+import { Input } from "./ui/input.tsx";
 import { type SubmitEventHandler, useEffect, useRef, useState } from "react";
 import {
 	emailCodeAvailability,
@@ -64,7 +66,7 @@ export function EmailCodeForm({
 				)}
 				<div className="gate-field">
 					<label htmlFor="email-code">Verification code</label>
-					<input
+					<Input
 						ref={code}
 						id="email-code"
 						name="code"
@@ -96,30 +98,25 @@ export function EmailCodeForm({
 				onSubmit={whileAvailable(onResend, true)}
 			/>
 			<div className="rename-actions">
-				<button
-					type="submit"
-					form="verify-email"
-					className="primary-action"
-					disabled={busy || expired}
-				>
+				<Button type="submit" form="verify-email" disabled={busy || expired}>
 					Verify email
-				</button>
-				<button
+				</Button>
+				<Button
+					variant="ghost"
 					type="submit"
 					form="resend-email-code"
-					className="quiet"
 					disabled={busy || !canResend}
 				>
 					Resend code{wait > 0 ? ` (${wait}s)` : ""}
-				</button>
-				<button
+				</Button>
+				<Button
+					variant="ghost"
 					type="button"
-					className="quiet"
 					disabled={busy}
 					onClick={expired ? onStartAgain : onCancel}
 				>
 					{expired ? "Start again" : "Cancel"}
-				</button>
+				</Button>
 			</div>
 		</div>
 	);

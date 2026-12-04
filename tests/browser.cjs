@@ -275,7 +275,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
       const parent = document.querySelector(selector);
       return parent?.querySelector('img')?.naturalWidth > 0 && parent?.querySelector('video')?.videoWidth > 0 &&
         parent?.querySelector('audio')?.duration > 0;
-    }, await locator.getAttribute('class').then(name => '.' + name.split(' ').at(-1)));
+    }, await locator.getAttribute('class').then(name => `.${name.split(' ').at(-1)}`));
     assert.deepEqual(await locator.locator('.attachment-badge').allTextContents(), ['Image', 'Video', 'Audio', 'File']);
   }
   await newThread.getByRole('button', {name:'Attach files'}).waitFor();
@@ -390,7 +390,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   assert.equal(await owner.inputValue(), 'Mara');
   await assertIdentityAvatars(page, '.settings-profile');
   await shot('settings-profile', '.pane-scroll, .settings-profile');
-  const sourceCategory = origin + '/#channel/' + sourceId;
+  const sourceCategory = `${origin}/#channel/${sourceId}`;
   const threadHash = new URL(thread).hash;
   const categoryRow = page.locator(`.category-threads a[href="${threadHash}"]`);
   const categoryFeed = page.locator('.pane-scroll[data-category]');
@@ -439,10 +439,10 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await page.goForward();
   await page.getByRole('link', {name:'Back to Archive'}).waitFor();
   await page.locator('.workspace-rail a[href="#inbox"]').first().click();
-  await page.locator('.inbox-pane .items a[href="' + new URL(thread).hash + '"]').getByText(/Archive/).waitFor();
-  await page.goto(origin + '/#channel/' + destinationId);
-  await page.locator('.category-threads a[href="' + new URL(thread).hash + '"]').waitFor();
-  await page.locator('.category-threads a[href="' + new URL(thread).hash + '"]').click();
+  await page.locator(`.inbox-pane .items a[href="${threadHash}"]`).getByText(/Archive/).waitFor();
+  await page.goto(`${origin}/#channel/${destinationId}`);
+  await categoryRow.waitFor();
+  await categoryRow.click();
   await reply.getByRole('textbox').fill('');
   await reply.locator('input[type=file]').setInputFiles(wave);
   await tray.getByText('Audio', {exact:true}).waitFor();
@@ -456,7 +456,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
 
 }
 
-const scrim = ['background-color','507c9833','031018b8','::backdrop'];
+const scrim = ['background-color','25384d40','05090eb8','::backdrop'];
 
 async function orbitalDirectory(page, category) {
   const plot = page.locator('.directory-plot');
@@ -472,14 +472,14 @@ async function orbitalDirectory(page, category) {
       ['#create','border-top-color','parent'], ['#create .composer-editor .is-editor-empty','color','self','::before'],
       ...(desktop ? [['.search-trigger'], ['.search-trigger .icon'], ['.search-trigger','border-top-color','parent'], ['.rail-count']] : []),
     ], [
-      ['.command-bar','background-color','d7f3ff','0c202d'], ['.command-bar','border-bottom-color','a4cadf','437081'],
-      ['.category-pane h1','color','152238','dee9f0'], ['.directory-plot','background-color','eaf8ff','0a2231'],
+      ['.command-bar','background-color','ffffff','1c2228'], ['.command-bar','border-bottom-color','d1d8df','38424b'],
+      ['.category-pane h1','color','181d23','f0f3f6'], ['.directory-plot','background-color','eaf3f9','132630'],
       ['.plot-caption','color','52617a','bddce8'], ['.plot-route','stroke','7589a4','54b8d8'],
-      ['.plot-grid','stroke','d0e7f4','193847'], ['.plot-orbits','stroke','accbde','2b5060'],
+      ['.plot-grid','stroke','d2e2eb','213946'], ['.plot-orbits','stroke','aac3d2','355362'],
       ['.plot-waypoint[data-unread=true] .plot-pin','background-color','0060ad','efbe72'],
-      ...(desktop ? [['.sidebar','background-color','c6ebff','0d202c'], ['.search-trigger','background-color','f9fdff','102633'],
-        ['.search-trigger','border-top-color','738299','55788c'], ['.search-trigger','color','3d4e67','c3d7e2'],
-        ['.search-trigger .icon','color','485c78','7bdaf7'], ['.rail-count','background-color','005fae','71dcfd']] : []),
+      ...(desktop ? [['.sidebar','background-color','eff2f5','232a31'], ['.search-trigger','background-color','ffffff','252d35'],
+        ['.search-trigger','border-top-color','77818b','748591'], ['.search-trigger','color','333c46','d2d8de'],
+        ['.search-trigger .icon','color','005497','82deff'], ['.rail-count','background-color','005faf','66daff']] : []),
     ]);
   }
   await page.setViewportSize({width:1240,height:840});
@@ -522,7 +522,7 @@ async function navigation(page, origin, hash, fixture) {
   for (const width of [1100,390]) {
     await assertLayout(page,width,800,'.search-panel, .search-results','.search-field input, .search-panel button, .search-results a');
     await themeScreens(page,'orbital-search', [['.search-panel .eyebrow'], ['.search-results a'], ['.search-results a small'], ['.search-field input','outline-color','parent']], [
-      ['.search-dialog',...scrim], ['.search-panel','background-color','f3fbff','0b1822'], ['.search-results a[data-first=true]','background-color','d8efff','153e50'],
+      ['.search-dialog',...scrim], ['.search-panel','background-color','ffffff','1c2228'], ['.search-results a[data-first=true]','background-color','e0eefa','193c4c'],
     ]);
   }
   await filter.press('ArrowDown');
@@ -537,7 +537,7 @@ async function navigation(page, origin, hash, fixture) {
   assert.equal(await drawer.locator(`a[href="${hash}"]`).count(), 0);
   await drawer.getByRole('button', {name:'Expand General'}).click();
   await themeScreens(page, 'orbital-drawer', [['.nav-drawer .workspace-brand'], ['.nav-drawer .nav-heading'], ['.nav-drawer .archive-link']], [
-    ['.nav-drawer',...scrim], ['.nav-drawer .sidebar','background-color','c6ebff','0d202c'], ['.nav-drawer .workspace-rail a[data-active=true]','background-color','d8efff','153e50'],
+    ['.nav-drawer',...scrim], ['.nav-drawer .sidebar','background-color','eff2f5','232a31'], ['.nav-drawer .workspace-rail a[data-active=true]','background-color','e0eefa','193c4c'],
   ]);
   await drawer.locator(`a[href="${hash}"]`).click();
   await drawer.waitFor({state:'hidden'});
@@ -550,8 +550,8 @@ async function navigation(page, origin, hash, fixture) {
     const [timeline,dock] = await Promise.all([page.locator('#turns').boundingBox(), page.locator('#compose').boundingBox()]);
     assert(timeline.height >= 55 && dock.y + dock.height <= height, JSON.stringify({timeline,dock}));
     await themeScreens(page,'orbital-thread', [['.conversation h1'], ['.message'], ['.markdown'], ['.code-block code'], ['.turn-index'], ['.composer-submit']], [
-      ['.conversation','background-color','f3fbff','0b1822'], ['.message','color','283548','c2d3df'],
-      ['.code-block','background-color','e5f4fc','07131c'], ['.code-block code','color','24344c','c2e5f6'],
+      ['.conversation','background-color','f7f8fa','13171c'], ['.message','color','333c46','d2d8de'],
+      ['.code-block','background-color','ecf0f4','0e1318'], ['.code-block code','color','26384a','c8e1f1'],
       ['.composer-submit','background-color','005faf','66daff'], ['.composer-submit','color','f7faff','052332'],
     ]);
   }
@@ -566,7 +566,7 @@ async function navigation(page, origin, hash, fixture) {
     await assertLayout(page,width,800,'.inbox-pane, .pane-scroll');
     await page.mouse.move(0, 0);
     await themeScreens(page,'orbital-inbox', [['.inbox-thread-title'], ['.inbox-preview'], ['.items small[data-unread=true]']], [
-      ['.inbox-pane .items a','background-color','e3f4ff','112634'],
+      ['.inbox-pane .items a','background-color','ffffff','1c2228'],
     ]);
   }
   assert.equal((await fixture.pages({type:'inbox'})).find(item => item.request === pushId).unread, true);
@@ -582,7 +582,7 @@ async function navigation(page, origin, hash, fixture) {
   await delivered.waitFor();
   await controls.getByRole('button',{name:'Mark thread read'}).waitFor();
   await themeScreens(page,'orbital-controls', [['.thread-controls h2'], ['.thread-action']], [
-    ['.thread-controls',...scrim], ['.thread-controls','background-color','f3fbff','0b1822'],
+    ['.thread-controls',...scrim], ['.thread-controls','background-color','ffffff','1c2228'],
   ]);
   assert.equal((await fixture.pages({type:'inbox'})).find(item => item.request === obscured)?.unread, true);
   await controls.getByRole('button',{name:'Mark thread read'}).click();

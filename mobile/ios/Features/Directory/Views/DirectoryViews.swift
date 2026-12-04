@@ -15,10 +15,10 @@ struct DirectoryView: View {
         WorkspaceHeading("Workspace", palette: palette, section: "Private workspace / Directory")
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(palette.secondary)
+                .foregroundStyle(palette.mutedForeground)
                 .accessibilityHidden(true)
             TextField("Search categories and threads", text: $search,
-                      prompt: Text("Search categories and threads").foregroundStyle(palette.secondary))
+                      prompt: Text("Search categories and threads").foregroundStyle(palette.mutedForeground))
                 .focused($searching)
                 .onChange(of: isCurrent) { if !isCurrent { searching = false } }
                 .textInputAutocapitalization(.never)
@@ -79,7 +79,7 @@ struct DirectoryView: View {
         let categories = directory.active.filter { $0.name.localizedCaseInsensitiveContains(needle) }
         let threads = directory.threads.filter { !directory.isArchived($0) && $0.title.localizedCaseInsensitiveContains(needle) }
         return Group {
-            if categories.isEmpty && threads.isEmpty { Text("No matching active entries.").foregroundStyle(palette.secondary) }
+            if categories.isEmpty && threads.isEmpty { Text("No matching active entries.").foregroundStyle(palette.mutedForeground) }
             if !categories.isEmpty {
                 InstrumentLabel(text: "Matching categories", palette: palette).accessibilityAddTraits(.isHeader)
                 ForEach(Array(categories.enumerated()), id: \.element.id) { index, category in
@@ -100,8 +100,8 @@ struct DirectoryView: View {
             HStack {
                 if let index { InstrumentLabel(text: indexLabel(index), palette: palette).fixedSize() }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.headline).foregroundStyle(palette.title)
-                    if let detail { Text(detail).font(.caption).foregroundStyle(palette.secondary) }
+                    Text(name).font(.headline).foregroundStyle(palette.foreground)
+                    if let detail { Text(detail).font(.caption).foregroundStyle(palette.mutedForeground) }
                 }.multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").accessibilityHidden(true)
@@ -109,7 +109,7 @@ struct DirectoryView: View {
             .frame(minHeight: 48)
             .contentShape(Rectangle())
         }
-        .overlay(alignment: .top) { palette.line.frame(height: 1) }
+        .overlay(alignment: .top) { palette.border.frame(height: 1) }
         .accessibilityLabel(name)
         .accessibilityValue([index.map { "Index \(indexLabel($0))" }, detail].compactMap { $0 }.joined(separator: ", "))
         .disabled(workspace.busy)
@@ -204,15 +204,15 @@ struct CategoryView<Feedback: View>: View {
         Button(action: back) {
             Label("Workspace directory", systemImage: "chevron.left")
                 .font(.callout.weight(.medium))
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.accentForeground)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.horizontal, 12)
                 .contentShape(Rectangle())
         }
         .accessibilityIdentifier("categoryBack")
         .disabled(workspace.busy)
-        .background(palette.directory)
-        .overlay(alignment: .bottom) { palette.navigationDivider.frame(height: 1) }
+        .background(palette.sidebar)
+        .overlay(alignment: .bottom) { palette.border.frame(height: 1) }
     }
 
     @ViewBuilder private func listHeader(_ category: DirectoryCategory, count: Int) -> some View {
@@ -224,7 +224,7 @@ struct CategoryView<Feedback: View>: View {
         if !editingMessage { OrbitalPlate(palette: palette, label: "Thread plot / \(count)", count: count) }
         if category.archived {
             Label("Restore this category before starting a thread.", systemImage: "archivebox")
-                .font(.callout).foregroundStyle(palette.secondary)
+                .font(.callout).foregroundStyle(palette.mutedForeground)
         }
         if !category.archived { Toggle("Show archived threads", isOn: $showArchived).frame(minHeight: 44) }
     }
@@ -266,12 +266,12 @@ struct ThreadRow: View {
                 if let index { InstrumentLabel(text: indexLabel(index), palette: palette).fixedSize() }
                 else { Image(systemName: "bubble.left").accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(thread.title).multilineTextAlignment(.leading).font(.headline).foregroundStyle(palette.title)
+                    Text(thread.title).multilineTextAlignment(.leading).font(.headline).foregroundStyle(palette.foreground)
                     if let category = workspace.directory?.categories.first(where: { $0.id == thread.channel }) {
-                        Text(category.name).font(.caption).foregroundStyle(palette.secondary)
+                        Text(category.name).font(.caption).foregroundStyle(palette.mutedForeground)
                     }
                     if workspace.directory?.isArchived(thread) == true {
-                        Text("Archived").font(.caption).foregroundStyle(palette.secondary)
+                        Text("Archived").font(.caption).foregroundStyle(palette.mutedForeground)
                     }
                 }
                 Spacer(minLength: 0)
@@ -280,7 +280,7 @@ struct ThreadRow: View {
             .padding(.horizontal, 12).frame(minHeight: 48)
             .contentShape(Rectangle())
         }
-        .overlay(alignment: .top) { palette.line.frame(height: 1) }
+        .overlay(alignment: .top) { palette.border.frame(height: 1) }
         .accessibilityLabel(thread.title)
         .accessibilityValue([
             index.map { "Index \(indexLabel($0))" },

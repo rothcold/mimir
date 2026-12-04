@@ -11,7 +11,7 @@ struct WorkspaceTimestamp: View {
 
     var body: some View {
         if let time = formattedWorkspaceTime(seconds) {
-            Text(time).font(.caption2.monospaced()).foregroundStyle(palette.secondary)
+            Text(time).font(.caption2.monospaced()).foregroundStyle(palette.mutedForeground)
                 .accessibilityIdentifier(id)
         }
     }

@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import { useEffect, useRef, useState } from "react";
 import {
 	isPairingCode,
@@ -93,7 +95,7 @@ export function PairingManagement({
 			>
 				<div className="gate-field">
 					<label htmlFor="hermes-pairing-code">Hermes connection code</label>
-					<input
+					<Input
 						id="hermes-pairing-code"
 						value={code}
 						onChange={(event) => setCode(event.target.value)}
@@ -107,9 +109,9 @@ export function PairingManagement({
 					Enter the one-time code displayed by the verified Hermes plugin. Check
 					the workspace and agent before approving.
 				</p>
-				<button type="submit" disabled={checking || busy}>
+				<Button variant="outline" type="submit" disabled={checking || busy}>
 					Continue
-				</button>
+				</Button>
 			</form>
 			{checking && <p role="status">Checking this workspace…</p>}
 			{connection &&
@@ -133,41 +135,41 @@ export function PairingManagement({
 							<section aria-label="Confirm agent disconnection">
 								<p>Disconnecting does not restore a previous agent.</p>
 								<div className="rename-actions">
-									<button
-										className="danger-action"
+									<Button
+										variant="destructive"
 										type="button"
 										onClick={() => void disconnect()}
 									>
 										Confirm disconnect
-									</button>
-									<button
-										className="quiet"
+									</Button>
+									<Button
+										variant="ghost"
 										type="button"
 										ref={keepAgent}
 										onClick={() => setConfirmGeneration(undefined)}
 									>
 										Keep agent
-									</button>
+									</Button>
 								</div>
 							</section>
 						) : (
-							<button
-								className="danger-action"
+							<Button
+								variant="destructive"
 								type="button"
 								disabled={busy}
 								onClick={() => setConfirmGeneration(connection.generation)}
 							>
 								Disconnect agent
-							</button>
+							</Button>
 						)}
 					</>
 				) : (
 					<p>No agent is authorized for this workspace.</p>
 				))}
 			{!connection && !checking && notice && (
-				<button
+				<Button
+					variant="ghost"
 					type="button"
-					className="quiet"
 					disabled={busy}
 					onClick={() => {
 						setNotice("");
@@ -175,7 +177,7 @@ export function PairingManagement({
 					}}
 				>
 					Check connection
-				</button>
+				</Button>
 			)}
 			<p role="status">{notice}</p>
 		</>

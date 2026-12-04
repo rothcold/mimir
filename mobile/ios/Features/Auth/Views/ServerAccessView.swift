@@ -49,9 +49,9 @@ struct ServerAccessView<Feedback: View>: View {
                 .buttonStyle(ActionStyle(palette: palette, primary: true))
             }
             Text("Use a private LAN or VPN address. Get the Noise public pin from your operator through a separate, trusted channel.")
-                .foregroundStyle(palette.secondary)
+                .foregroundStyle(palette.mutedForeground)
             fieldLabel("Server address")
-            TextField("Server address", text: $form.address, prompt: Text("192.168.1.10:8768").foregroundStyle(palette.secondary))
+            TextField("Server address", text: $form.address, prompt: Text("192.168.1.10:8768").foregroundStyle(palette.mutedForeground))
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -68,7 +68,7 @@ struct ServerAccessView<Feedback: View>: View {
                 }
             }
             .frame(minHeight: 44)
-            TextField("Trusted server pin", text: $form.pin, prompt: Text("64 hexadecimal characters").foregroundStyle(palette.secondary),
+            TextField("Trusted server pin", text: $form.pin, prompt: Text("64 hexadecimal characters").foregroundStyle(palette.mutedForeground),
                       axis: .vertical)
                 .font(.callout.monospaced())
                 .lineLimit(2...3)
@@ -81,7 +81,7 @@ struct ServerAccessView<Feedback: View>: View {
                 focus = nil
                 Task { await workspace.connect(address: form.address, pin: form.pin) }
             }
-            .buttonStyle(ActionStyle(palette: palette))
+            .buttonStyle(ActionStyle(palette: palette, primary: true))
             .disabled(form.address.isEmpty || form.pin.isEmpty)
         }
         .disabled(workspace.busy)
@@ -112,7 +112,7 @@ struct ServerAccessView<Feedback: View>: View {
     private var officialSignIn: some View {
         Group {
             fieldLabel("Username")
-            TextField("Username", text: $form.username, prompt: Text("Username").foregroundStyle(palette.secondary))
+            TextField("Username", text: $form.username, prompt: Text("Username").foregroundStyle(palette.mutedForeground))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .textContentType(.username)
@@ -120,7 +120,7 @@ struct ServerAccessView<Feedback: View>: View {
                 .modifier(InputStyle(palette: palette, focused: focus == .username))
                 .accessibilityIdentifier("accountUsername")
             fieldLabel("Password")
-            SecureField("Password", text: $form.password, prompt: Text("Password").foregroundStyle(palette.secondary))
+            SecureField("Password", text: $form.password, prompt: Text("Password").foregroundStyle(palette.mutedForeground))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($focus, equals: .password)
@@ -143,7 +143,7 @@ struct ServerAccessView<Feedback: View>: View {
         Group {
             deviceNameField
             fieldLabel("Owner token")
-            SecureField("Owner token", text: $form.owner, prompt: Text("Owner token").foregroundStyle(palette.secondary))
+            SecureField("Owner token", text: $form.owner, prompt: Text("Owner token").foregroundStyle(palette.mutedForeground))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($focus, equals: .owner)
@@ -174,7 +174,7 @@ struct ServerAccessView<Feedback: View>: View {
             feedback
             selectionLabel(verified: false)
             Text("Reconnect with the same trusted pin. An interrupted send is never retried automatically.")
-                .foregroundStyle(palette.secondary)
+                .foregroundStyle(palette.mutedForeground)
             Button("Verify and reconnect", systemImage: "checkmark.shield") { Task { await workspace.reconnect() } }
                 .buttonStyle(ActionStyle(palette: palette, primary: true))
             changeServer
@@ -193,8 +193,8 @@ struct ServerAccessView<Feedback: View>: View {
     @ViewBuilder private func selectionLabel(verified: Bool) -> some View {
         if let selection = workspace.selection {
             Label(selection.address, systemImage: verified ? "checkmark.shield" : "network")
-                .font(.callout.monospaced()).foregroundStyle(palette.secondary)
+                .font(.callout.monospaced()).foregroundStyle(palette.mutedForeground)
         }
-        if verified { Text("Noise server identity verified.").foregroundStyle(palette.secondary) }
+        if verified { Text("Noise server identity verified.").foregroundStyle(palette.mutedForeground) }
     }
 }

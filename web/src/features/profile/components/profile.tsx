@@ -1,3 +1,6 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Card } from "../../../components/ui/card.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import { useRef, useState } from "react";
 import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
@@ -48,7 +51,7 @@ function ProfileIdentity({
 	const [name, setName] = useState(identity.name);
 	const picker = useRef<HTMLInputElement>(null);
 	return (
-		<div className="profile-identity">
+		<Card className="profile-identity">
 			<div className="profile-avatar">
 				<IdentityAvatar identity={role} id={identity.avatar} base={base} />
 				<input
@@ -64,24 +67,25 @@ function ProfileIdentity({
 						event.currentTarget.value = "";
 					}}
 				/>
-				<button
+				<Button
+					variant="outline"
 					type="button"
 					aria-label={`Upload ${label[role]} avatar`}
 					disabled={busy}
 					onClick={() => picker.current?.click()}
 				>
 					Upload avatar
-				</button>
+				</Button>
 				{identity.avatar && (
-					<button
+					<Button
+						variant="ghost"
 						type="button"
-						className="quiet"
 						aria-label={`Remove ${label[role]} avatar`}
 						disabled={busy}
 						onClick={() => save({ avatar: null })}
 					>
 						Remove avatar
-					</button>
+					</Button>
 				)}
 			</div>
 			<form
@@ -93,23 +97,24 @@ function ProfileIdentity({
 			>
 				<label htmlFor={`${role}-profile-name`}>{label[role]} name</label>
 				<div className="profile-input-row">
-					<input
+					<Input
 						id={`${role}-profile-name`}
 						placeholder={fallbackName[role]}
 						value={name}
 						disabled={busy}
 						onChange={(event) => setName(event.currentTarget.value)}
 					/>
-					<button
+					<Button
+						variant="outline"
 						type="submit"
 						aria-label={`Save ${label[role]} name`}
 						disabled={busy || name === identity.name || [...name].length > 80}
 					>
 						Save
-					</button>
+					</Button>
 				</div>
 			</form>
-		</div>
+		</Card>
 	);
 }
 function BackendProfileForm({
@@ -151,9 +156,9 @@ function BackendProfileForm({
 						</option>
 					))}
 				</select>
-				<button type="submit" disabled={busy}>
+				<Button variant="outline" type="submit" disabled={busy}>
 					Sync from backend
-				</button>
+				</Button>
 			</div>
 			{status && (
 				<p className="profile-status" role="status">

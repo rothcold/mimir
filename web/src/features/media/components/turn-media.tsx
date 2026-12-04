@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.tsx";
 import {
 	type Dispatch,
 	type SetStateAction,
@@ -160,8 +161,9 @@ export function AttachFiles({
 					event.currentTarget.value = "";
 				}}
 			/>
-			<button
-				className="quiet composer-icon-button has-tip tip-start"
+			<Button
+				variant="ghost"
+				className="composer-icon-button has-tip tip-start"
 				type="button"
 				aria-label="Attach files"
 				data-tip="Attach files"
@@ -169,7 +171,7 @@ export function AttachFiles({
 				onClick={() => picker.current?.click()}
 			>
 				<WorkspaceIcon name="attach" />
-			</button>
+			</Button>
 		</>
 	);
 }
@@ -194,15 +196,15 @@ export function PendingAttachments({
 						) : (
 							<span className="attachment-name">Uploading {file.name}…</span>
 						)}
-						<button
+						<Button
+							variant="ghost"
 							type="button"
-							className="quiet"
 							aria-label={`Remove ${file.name}`}
 							disabled={disabled}
 							onClick={() => draft.remove(key)}
 						>
 							<WorkspaceIcon name="close" />
-						</button>
+						</Button>
 					</div>
 					{item && <PendingPreview file={file} item={item} />}
 				</li>
@@ -256,25 +258,26 @@ function SentAttachment({
 		<li ref={row}>
 			<div className="attachment-heading">
 				<MediaMeta item={item} />
-				<button
-					className="quiet"
+				<Button
+					variant="ghost"
 					type="button"
 					disabled={downloading}
 					aria-label={`Download ${item.filename}`}
 					onClick={() => void download()}
 				>
 					Download
-				</button>
+				</Button>
 			</div>
 			{item.kind === "image" ? (
-				<button
+				<Button
+					variant="ghost"
 					type="button"
-					className="attachment-image quiet"
+					className="attachment-image"
 					aria-label={`Preview ${item.filename}`}
 					onClick={() => preview(item)}
 				>
 					{source ? <MediaPreview item={item} source={source} /> : "Preview"}
-				</button>
+				</Button>
 			) : (
 				source && <MediaPreview item={item} source={source} />
 			)}
@@ -322,13 +325,13 @@ export function SentAttachments({
 					<>
 						<div className="attachment-heading">
 							<span className="attachment-name">{preview.filename}</span>
-							<button
+							<Button
+								variant="ghost"
 								type="button"
-								className="quiet"
 								onClick={() => dialog.current?.close()}
 							>
 								Close preview
-							</button>
+							</Button>
 						</div>
 						{source ? (
 							<img src={source} alt={preview.filename} />

@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import { useEffect, useRef, useState } from "react";
 import { EmailCodeForm } from "../../../components/email-code-form.tsx";
 import { useSubmit } from "../../../hooks/use-submit.ts";
@@ -104,7 +106,7 @@ export function EmailSettings({
 									? "New email address"
 									: "Email address to verify"}
 							</label>
-							<input
+							<Input
 								ref={emailInput}
 								id="account-email"
 								name="email"
@@ -115,9 +117,9 @@ export function EmailSettings({
 							/>
 						</div>
 						<div className="settings-actions">
-							<button type="submit" disabled={busy}>
+							<Button variant="outline" type="submit" disabled={busy}>
 								Send verification code
-							</button>
+							</Button>
 						</div>
 					</form>
 				))}

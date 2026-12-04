@@ -13,7 +13,7 @@ struct FilePreview: View {
     var body: some View {
         WorkspaceSheet(title: file.attachment.filename, section: "File / Attachment", palette: palette, done: { dismiss() }) {
             Text(ByteCountFormatter.string(fromByteCount: Int64(file.attachment.size), countStyle: .file))
-                .foregroundStyle(palette.secondary)
+                .foregroundStyle(palette.mutedForeground)
             preview
             Button("Save to Files", systemImage: "square.and.arrow.down") {
                 Task { if await authorizeExport() { exporting = true } }

@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.tsx";
 import type { ReactNode } from "react";
 import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import {
@@ -49,8 +50,8 @@ export function ComposerActions({
 						{mode === "reply" ? "Enter to send" : "Enter to start"}
 					</span>
 				)}
-				<button
-					className="primary-action composer-submit has-tip tip-end"
+				<Button
+					className="composer-submit has-tip tip-end"
 					type="submit"
 					aria-label={label}
 					data-tip={label}
@@ -58,7 +59,7 @@ export function ComposerActions({
 				>
 					{mode === "reply" ? "Send" : "Start thread"}
 					{mode === "reply" && <WorkspaceIcon name="send" />}
-				</button>
+				</Button>
 			</div>
 		</>
 	);

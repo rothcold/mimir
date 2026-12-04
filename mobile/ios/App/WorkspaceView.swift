@@ -51,9 +51,9 @@ struct WorkspaceView: View {
             settledPanel = current
         }
         .foregroundStyle(palette.body)
-        .background(palette.canvas.ignoresSafeArea())
+        .background(palette.background.ignoresSafeArea())
         .modifier(WorkspacePrivacyCover(palette: palette, protects: workspace.screen == .workspace))
-        .tint(palette.accent)
+        .tint(palette.accentForeground)
         .task {
             access.address = workspace.lastAddress
             access.pin = workspace.lastPin
@@ -84,7 +84,7 @@ struct WorkspaceView: View {
             MeridianMark()
             if workspace.screen == .workspace {
                 Button { Task { await workspace.navigate(.directory) } } label: {
-                    Text("Rothcold Agent").font(.headline).foregroundStyle(palette.title)
+                    Text("Rothcold Agent").font(.headline).foregroundStyle(palette.foreground)
                         .lineLimit(2).minimumScaleFactor(0.75)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
@@ -97,22 +97,24 @@ struct WorkspaceView: View {
                 topButton("Inbox", icon: "tray", panel: .inbox)
                 topButton("Settings", icon: "gearshape", panel: .settings)
             } else {
-                Text("Rothcold Agent").font(.headline).foregroundStyle(palette.title)
+                Text("Rothcold Agent").font(.headline).foregroundStyle(palette.foreground)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 52)
-        .background(alignment: .top) { palette.navigation.ignoresSafeArea(edges: .top) }
-        .overlay(alignment: .bottom) { palette.navigationDivider.frame(height: 1) }
+        .background(alignment: .top) { palette.masthead.ignoresSafeArea(edges: .top) }
+        .overlay(alignment: .bottom) { palette.border.frame(height: 1) }
     }
 
     private func topButton(_ label: String, icon: String, panel: Workspace.Panel) -> some View {
         Button { Task { await workspace.navigate(panel) } } label: {
-            Image(systemName: icon).font(.title3).frame(minWidth: 44, minHeight: 44)
+            Image(systemName: icon).font(.title3).frame(minWidth: MeridianSize.touch, minHeight: MeridianSize.touch)
         }
-        .foregroundStyle(workspace.panel == panel ? palette.accent : palette.title)
+        .foregroundStyle(workspace.panel == panel ? palette.accentForeground : palette.foreground)
+        .background(workspace.panel == panel ? palette.accent : Color.clear,
+                    in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
         .accessibilityLabel(label)
         .accessibilityAddTraits(workspace.panel == panel ? .isSelected : [])
         .disabled(workspace.busy)
@@ -124,15 +126,15 @@ struct WorkspaceView: View {
             Button("Cancel transfer", role: .destructive) { Task { await workspace.cancelTransfer() } }
                 .buttonStyle(ActionStyle(palette: palette))
         } else if workspace.busy && workspace.screen != .workspace {
-            ProgressView("Working…").foregroundStyle(palette.secondary)
+            ProgressView("Working…").foregroundStyle(palette.mutedForeground)
         }
         if let message = workspace.message {
             Label(message, systemImage: "info.circle")
-                .foregroundStyle(workspace.screen == .reconnect ? palette.warning : palette.error)
+                .foregroundStyle(workspace.screen == .reconnect ? palette.warning : palette.destructive)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(workspace.screen == .reconnect ? palette.warningSurface : palette.errorSurface,
-                            in: RoundedRectangle(cornerRadius: 8))
+                .background(workspace.screen == .reconnect ? palette.warningSurface : palette.destructiveSurface,
+                            in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
                 .accessibilityIdentifier("workspaceMessage")
         }
     }
@@ -159,8 +161,8 @@ private extension WorkspaceView {
                                         .environment(\.scenePhase, scenePhase)
                                         .environment(\.colorScheme, colorScheme)
                                         .foregroundStyle(palette.body)
-                                        .tint(palette.accent))
-                        .background(palette.canvas)
+                                        .tint(palette.accentForeground))
+                        .background(palette.background)
                         .allowsHitTesting(isCurrent && !leaving)
                         .accessibilityHidden(!interactive)
                         .offset(x: slidesPanes ? (leaving ? width : min(drag, width)) : 0)

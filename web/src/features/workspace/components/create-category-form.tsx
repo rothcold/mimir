@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import type { useSubmit } from "../../../hooks/use-submit.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
@@ -34,10 +36,10 @@ export function CreateCategoryForm({
 				})}
 			>
 				<label htmlFor="channel-name">Category name</label>
-				<input id="channel-name" name="name" maxLength={80} required />
-				<button type="submit" disabled={busy}>
+				<Input id="channel-name" name="name" maxLength={80} required />
+				<Button variant="outline" type="submit" disabled={busy}>
 					Create category
-				</button>
+				</Button>
 			</form>
 		</details>
 	);

@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.tsx";
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
@@ -326,7 +327,8 @@ export function useComposerSlashMenu(
 										{entries.map((name) => {
 											const option = names.indexOf(name);
 											return (
-												<button
+												<Button
+													variant="outline"
 													key={name}
 													id={`${menuId}-${option}`}
 													type="button"
@@ -337,7 +339,7 @@ export function useComposerSlashMenu(
 													onClick={() => select(editor, name)}
 												>
 													/{name}
-												</button>
+												</Button>
 											);
 										})}
 									</fieldset>

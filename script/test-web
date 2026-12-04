@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
 : "${PLAYWRIGHT_DIR:?Set PLAYWRIGHT_DIR to the local Playwright package path}"
+script/ui-theme --check
 script/pnpm install --frozen-lockfile --ignore-scripts
 script/pnpm format:check
 script/pnpm lint

@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.tsx";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import type { Channel, Chat } from "../../../lib/workspace/models.ts";
@@ -143,15 +144,16 @@ function CategoryGroup({
 	return (
 		<div className="nav-group">
 			<div className="category-row" data-active={active}>
-				<button
-					className="disclose quiet"
+				<Button
+					variant="ghost"
+					className="disclose"
 					type="button"
 					aria-expanded={expanded}
 					aria-label={`${expanded ? "Collapse" : "Expand"} ${channel.name}`}
 					onClick={() => toggle(channel.id)}
 				>
 					<WorkspaceIcon name="forward" />
-				</button>
+				</Button>
 				<a
 					href={`#channel/${channel.id}`}
 					aria-current={active ? "location" : undefined}
@@ -213,14 +215,15 @@ function WorkspaceSidebar(props: SidebarProps) {
 			<div className="workspace-brand">
 				<strong>Workspace index</strong>
 				{mobile && (
-					<button
-						className="icon-button quiet"
+					<Button
+						variant="ghost"
+						className="icon-button"
 						type="button"
 						onClick={close}
 						aria-label="Close navigation"
 					>
 						<WorkspaceIcon name="close" />
-					</button>
+					</Button>
 				)}
 			</div>
 			<WorkspaceRail
@@ -307,8 +310,9 @@ export function WorkspaceNav({
 		);
 	return (
 		<>
-			<button
-				className="mobile-nav quiet"
+			<Button
+				variant="ghost"
+				className="mobile-nav"
 				aria-label="Workspace"
 				type="button"
 				aria-haspopup="dialog"
@@ -323,7 +327,7 @@ export function WorkspaceNav({
 						{total}
 					</span>
 				)}
-			</button>
+			</Button>
 			<dialog
 				className="nav-drawer"
 				ref={dialog}

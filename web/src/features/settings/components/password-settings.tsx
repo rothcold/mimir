@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import { useState } from "react";
 import { useSubmit } from "../../../hooks/use-submit.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
@@ -42,9 +44,10 @@ export function PasswordSettings({
 					signedOut("Password changed. Sign in with your new password.");
 				})}
 			>
-				<label className="gate-field">
+				<label className="gate-field" htmlFor="current-password">
 					Current password
-					<input
+					<Input
+						id="current-password"
 						name="current_password"
 						type="password"
 						autoComplete="current-password"
@@ -52,9 +55,10 @@ export function PasswordSettings({
 						disabled={busy}
 					/>
 				</label>
-				<label className="gate-field">
+				<label className="gate-field" htmlFor="new-password">
 					New password
-					<input
+					<Input
+						id="new-password"
 						name="new_password"
 						type="password"
 						autoComplete="new-password"
@@ -66,9 +70,10 @@ export function PasswordSettings({
 				<p id="password-policy">
 					At least 12 characters and at most 512 bytes.
 				</p>
-				<label className="gate-field">
+				<label className="gate-field" htmlFor="confirm-password">
 					Confirm new password
-					<input
+					<Input
+						id="confirm-password"
 						name="confirm_password"
 						type="password"
 						autoComplete="new-password"
@@ -82,9 +87,9 @@ export function PasswordSettings({
 					</p>
 				)}
 				<div className="settings-actions">
-					<button type="submit" className="primary-action" disabled={busy}>
+					<Button type="submit" disabled={busy}>
 						Change password
-					</button>
+					</Button>
 				</div>
 			</form>
 		</section>

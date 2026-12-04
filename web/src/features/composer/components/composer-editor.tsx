@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.tsx";
 import { Editor, type EditorOptions, type JSONContent } from "@tiptap/core";
 import { Placeholder } from "@tiptap/extensions";
 import { Markdown, type MarkdownManager } from "@tiptap/markdown";
@@ -433,7 +434,8 @@ function ComposerToolbar({
 					{item.sepBefore && (
 						<span className="toolbar-sep" aria-hidden="true" />
 					)}
-					<button
+					<Button
+						variant="ghost"
 						className={
 							index === 0
 								? "quiet toolbar-button has-tip tip-start"
@@ -450,7 +452,7 @@ function ComposerToolbar({
 						}}
 					>
 						<WorkspaceIcon name={item.icon} />
-					</button>
+					</Button>
 				</span>
 			))}
 		</div>
@@ -475,8 +477,9 @@ export function ComposerEditor({ actions, ...documentProps }: ComposerProps) {
 						Over 8,000<span className="sr-only"> characters</span>
 					</p>
 				),
-				<button
-					className="quiet composer-icon-button has-tip"
+				<Button
+					variant="ghost"
+					className="composer-icon-button has-tip"
 					type="button"
 					aria-label={toggleLabel}
 					aria-pressed={showFormatting}
@@ -486,7 +489,7 @@ export function ComposerEditor({ actions, ...documentProps }: ComposerProps) {
 					onClick={() => setShowFormatting(!showFormatting)}
 				>
 					<WorkspaceIcon name="format" />
-				</button>,
+				</Button>,
 			)}
 		</>
 	);

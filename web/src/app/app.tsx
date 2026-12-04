@@ -1,3 +1,4 @@
+import { Button } from "../components/ui/button.tsx";
 import { useCallback, useRef } from "react";
 import { MeridianMark, OrbitalPlate } from "../components/orbital.tsx";
 import {
@@ -140,13 +141,9 @@ export function App({
 										The code was invalid, expired, or unavailable. Enter a newly
 										displayed code.
 									</p>
-									<button
-										type="button"
-										className="quiet"
-										onClick={managePairing}
-									>
+									<Button variant="ghost" type="button" onClick={managePairing}>
 										Enter another code
-									</button>
+									</Button>
 								</>
 							)
 						) : (

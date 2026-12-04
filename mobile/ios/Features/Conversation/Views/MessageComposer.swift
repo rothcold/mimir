@@ -35,7 +35,7 @@ struct MessageComposer: View {
             if pending {
                 HStack {
                     Text("No send receipt. Retry the same message or unlock after checking whether it was queued.")
-                        .font(.footnote).foregroundStyle(palette.secondary)
+                        .font(.footnote).foregroundStyle(palette.mutedForeground)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if scenePhase == .active && !draft.attachments.isEmpty { attachmentMenu }
                 }
@@ -46,14 +46,14 @@ struct MessageComposer: View {
             }
         }
         .padding(6)
-        .background(pending ? palette.warningSurface : palette.input, in: RoundedRectangle(cornerRadius: 12))
+        .background(pending ? palette.warningSurface : palette.field, in: RoundedRectangle(cornerRadius: MeridianSize.radiusPanel))
         .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(focused ? palette.accent : palette.border, lineWidth: focused ? 2 : 1)
+            RoundedRectangle(cornerRadius: MeridianSize.radiusPanel)
+                .strokeBorder(focused ? palette.accentForeground : palette.input, lineWidth: focused ? 2 : 1)
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .topLeading) {
-            (pending ? palette.warning : palette.accent).frame(width: 40, height: 2)
+            (pending ? palette.warning : palette.accentForeground).frame(width: 40, height: 2)
                 .padding(.leading, 12).allowsHitTesting(false)
         }
         .onChange(of: isCurrent) { if !isCurrent { focused = false } }
@@ -96,7 +96,7 @@ struct MessageComposer: View {
             }
             .overlay(alignment: .topLeading) {
                 if draft.text.isEmpty {
-                    Text(startsThread ? "Write the first message…" : "Write a reply…").foregroundStyle(palette.secondary)
+                    Text(startsThread ? "Write the first message…" : "Write a reply…").foregroundStyle(palette.mutedForeground)
                         .padding(.leading, 9).padding(.top, 8)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -136,13 +136,13 @@ struct MessageComposer: View {
                 .disabled(!editable)
             if scenePhase == .active && !draft.attachments.isEmpty { attachmentMenu }
         }
-        .foregroundStyle(palette.accent)
+        .foregroundStyle(palette.accentForeground)
     }
 
     @ViewBuilder private var keyboardDismiss: some View {
         if focused {
             Button { focused = false } label: { threadIcon("keyboard.chevron.compact.down") }
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.accentForeground)
                 .accessibilityLabel("Dismiss keyboard")
         }
     }
@@ -153,8 +153,8 @@ struct MessageComposer: View {
                 .fixedSize(horizontal: singleLine, vertical: true)
                 .padding(.horizontal, 10)
                 .frame(minWidth: 44, minHeight: 44)
-                .foregroundStyle(canSend ? palette.actionText : palette.secondary)
-                .background(canSend ? palette.action : palette.panel, in: RoundedRectangle(cornerRadius: 7))
+                .foregroundStyle(canSend ? palette.primaryForeground : palette.mutedForeground)
+                .background(canSend ? palette.primary : palette.card, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
         }
         .disabled(!canSend)
@@ -216,7 +216,7 @@ struct MessageComposer: View {
                 Text("No live slash directory. You can still type a command.")
             }
             Text("Selecting a command replaces the draft text without sending it.")
-                .font(.footnote).foregroundStyle(palette.secondary)
+                .font(.footnote).foregroundStyle(palette.mutedForeground)
         }
         .buttonStyle(SheetRowStyle(palette: palette))
         .presentationDetents([.medium, .large])
@@ -238,8 +238,8 @@ struct MessageComposer: View {
                     HStack(spacing: 10) {
                         InstrumentLabel(text: indexLabel(startingAt + index), palette: palette)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("/\(item)").font(.headline.monospaced()).foregroundStyle(palette.title)
-                            Text(kind).font(.caption).foregroundStyle(palette.secondary)
+                            Text("/\(item)").font(.headline.monospaced()).foregroundStyle(palette.foreground)
+                            Text(kind).font(.caption).foregroundStyle(palette.mutedForeground)
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right").accessibilityHidden(true)

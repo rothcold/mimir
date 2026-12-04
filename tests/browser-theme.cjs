@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-const canvas = {light:'rgb(243, 251, 255)', dark:'rgb(11, 24, 34)'};
+const canvas = {light:'rgb(247, 248, 250)', dark:'rgb(19, 23, 28)'};
 
 async function assertTheme(page, choice, effective) {
   const appearance = await page.locator('html').evaluate(el => {
@@ -131,9 +131,9 @@ async function checkAppearanceSettings(page, origin, connect = gate => gate.getB
       await themeScreens(gate, 'connect', [
         ['#gate h1'], ['.plot-caption'], ['#gate .primary-action'], ['#gate .primary-action','border-top-color','parent'],
       ], [
-        ['header','background-color','d7f3ff','0c202d'], ['header','border-bottom-color','a4cadf','437081'],
-        ['.survey-plate','background-color','eaf8ff','0a2231'],
-        ['#gate .primary-action','background-color','fcfdff','173241'],
+        ['header','background-color','ffffff','1c2228'], ['header','border-bottom-color','d1d8df','38424b'],
+        ['.survey-plate','background-color','eaf3f9','132630'],
+        ['#gate .primary-action','background-color','005faf','66daff'],
       ]);
     }
     await gate.evaluate(() => localStorage.setItem('rothcold-theme', 'light'));
@@ -171,9 +171,9 @@ async function checkAppearanceSettings(page, origin, connect = gate => gate.getB
       ['.command-settings'], ['.theme-picker legend'], ['.theme-picker input:checked + span'],
       ['.theme-picker input:checked + span','border-top-color','parent'], ['.theme-picker input:focus-visible + span','outline-color','parent'],
     ], [
-      ['.settings-appearance','background-color','e3f4ff','112634'],
-      ['.theme-picker input:checked + span','background-color','d8efff','153e50'],
-      ['.theme-picker input:focus-visible + span','outline-color','005eae','68dcff'],
+      ['.settings-appearance','background-color','ffffff','1c2228'],
+      ['.theme-picker input:checked + span','background-color','e0eefa','193c4c'],
+      ['.theme-picker input:focus-visible + span','outline-color','005497','82deff'],
     ]);
   }
   await page.setViewportSize({width:1100,height:800});

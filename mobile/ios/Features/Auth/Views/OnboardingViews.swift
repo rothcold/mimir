@@ -14,10 +14,10 @@ struct HostedSignup: View {
         if let challenge = workspace.onboarding.signupChallenge {
             VerificationForm(challenge: challenge, palette: palette, verify: workspace.verifySignup, resend: workspace.resendSignup)
         } else {
-            Text("Verify your email before signing in.").foregroundStyle(palette.secondary)
+            Text("Verify your email before signing in.").foregroundStyle(palette.mutedForeground)
             OnboardingField(label: "Site username", value: $username, palette: palette)
             OnboardingField(label: "Email address", value: $email, palette: palette, email: true)
-            SecureField("New password", text: $password, prompt: Text("New password").foregroundStyle(palette.secondary)).textContentType(.newPassword)
+            SecureField("New password", text: $password, prompt: Text("New password").foregroundStyle(palette.mutedForeground)).textContentType(.newPassword)
                 .modifier(InputStyle(palette: palette, focused: false))
             Button("Send verification code") {
                 let submitted = password
@@ -68,8 +68,8 @@ struct GitHubUsernameForm: View {
     @State private var username = ""
 
     var body: some View {
-        Text("Choose a site username").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-        Text("Your workspace uses this name. No email address is required.").foregroundStyle(palette.secondary)
+        Text("Choose a site username").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        Text("Your workspace uses this name. No email address is required.").foregroundStyle(palette.mutedForeground)
         OnboardingField(label: "Site username", value: $username, palette: palette)
         Button("Create workspace") { Task { await workspace.finishGitHub(username: username) } }
             .buttonStyle(ActionStyle(palette: palette, primary: true)).disabled(username.isEmpty)
@@ -98,7 +98,7 @@ struct AccountEmailForm: View {
                     VerificationForm(challenge: challenge, palette: palette, verify: workspace.verifyBinding, resend: workspace.resendBinding)
                     Button("Cancel email change") { workspace.onboarding.bindingChallenge = nil }.buttonStyle(ActionStyle(palette: palette))
                 } else {
-                    Text("Your current email stays in use until you verify the new address.").foregroundStyle(palette.secondary)
+                    Text("Your current email stays in use until you verify the new address.").foregroundStyle(palette.mutedForeground)
                     OnboardingField(label: "New email address", value: $email, palette: palette, email: true)
                     Button("Verify new email") {
                         let submitted = email
@@ -120,7 +120,7 @@ private struct OnboardingField: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField(label, text: $value, prompt: Text(label).foregroundStyle(palette.secondary)).textInputAutocapitalization(.never).autocorrectionDisabled()
+        TextField(label, text: $value, prompt: Text(label).foregroundStyle(palette.mutedForeground)).textInputAutocapitalization(.never).autocorrectionDisabled()
             .textContentType(email ? .emailAddress : .username).keyboardType(email ? .emailAddress : .default)
             .focused($focused).modifier(InputStyle(palette: palette, focused: focused))
     }
@@ -137,7 +137,7 @@ private struct VerificationForm: View {
 
     var body: some View {
         Text(challenge.deliveryAccepted ? "Enter the eight-digit code from your email." : "Delivery was not confirmed. Enter a code if it arrives, or request another.")
-        TextField("Verification code", text: $code, prompt: Text("Verification code").foregroundStyle(palette.secondary))
+        TextField("Verification code", text: $code, prompt: Text("Verification code").foregroundStyle(palette.mutedForeground))
             .keyboardType(.numberPad).textContentType(.oneTimeCode)
             .focused($focused).modifier(InputStyle(palette: palette, focused: focused))
             .onChange(of: phase) { if phase == .background { code = "" } }

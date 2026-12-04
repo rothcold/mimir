@@ -1,3 +1,4 @@
+import { Button } from "../components/ui/button.tsx";
 import type { SubmitEventHandler } from "react";
 import type { Backend } from "../lib/workspace/backend.ts";
 export function ReconnectPage({
@@ -21,18 +22,18 @@ export function ReconnectPage({
 			</p>
 			<form method="post" onSubmit={submit}>
 				<div className="rename-actions">
-					<button type="submit" className="primary-action" disabled={busy}>
+					<Button type="submit" disabled={busy}>
 						Reconnect
-					</button>
+					</Button>
 					{changeServer && (
-						<button
+						<Button
+							variant="ghost"
 							type="button"
-							className="quiet"
 							disabled={busy}
 							onClick={changeServer}
 						>
 							Change server
-						</button>
+						</Button>
 					)}
 				</div>
 			</form>

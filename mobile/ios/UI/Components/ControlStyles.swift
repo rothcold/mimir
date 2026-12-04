@@ -7,24 +7,25 @@ struct ActionStyle: ButtonStyle {
     var compact = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let active = primary && enabled
-        let destructive = enabled && configuration.role == .destructive
-        let foreground = active ? palette.actionText : destructive ? palette.error : enabled ? palette.body : palette.secondary
-        let surface = active ? (configuration.isPressed ? palette.actionPressed : palette.action)
-            : destructive ? palette.errorSurface : (primary && !enabled ? palette.panel : palette.input)
-        let outline = active ? Color.clear : configuration.isPressed ? palette.accent : palette.border
+        let active = primary && configuration.role != .destructive
+        let destructive = configuration.role == .destructive
+        let foreground = active ? palette.primaryForeground : destructive ? palette.destructiveForeground : palette.body
+        let surface = active ? (configuration.isPressed && enabled ? palette.primaryPressed : palette.primary)
+            : destructive ? palette.destructive : palette.field
+        let outline = active ? Color.clear : configuration.isPressed ? palette.accentForeground : palette.input
         return configuration.label
             .font(compact ? .callout.weight(.semibold) : .headline)
             .padding(.horizontal, compact ? 8 : 14)
             .padding(.vertical, 10)
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(minWidth: MeridianSize.touch, minHeight: MeridianSize.touch)
             .frame(maxWidth: .infinity)
             .foregroundStyle(foreground)
-            .background(surface, in: RoundedRectangle(cornerRadius: 8))
+            .background(surface, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
             .overlay {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(outline, lineWidth: 1)
+                RoundedRectangle(cornerRadius: MeridianSize.radiusControl).strokeBorder(outline, lineWidth: 1)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .opacity(enabled ? 1 : 0.6)
+            .contentShape(RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
     }
 }
 
@@ -34,12 +35,12 @@ struct InputStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .padding(12)
-            .frame(minHeight: 44)
-            .background(palette.input, in: RoundedRectangle(cornerRadius: 8))
+            .padding(MeridianSize.space3)
+            .frame(minHeight: MeridianSize.touch)
+            .background(palette.field, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(focused ? palette.accent : palette.border, lineWidth: focused ? 2 : 1)
+                RoundedRectangle(cornerRadius: MeridianSize.radiusControl)
+                    .strokeBorder(focused ? palette.accentForeground : palette.input, lineWidth: focused ? 2 : 1)
                     .allowsHitTesting(false)
             }
     }

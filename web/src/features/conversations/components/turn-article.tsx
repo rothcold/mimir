@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.tsx";
 import { useRef } from "react";
 import { Markdown } from "../../../components/markdown.tsx";
 import { MessageTime } from "../../../components/message-time.tsx";
@@ -61,12 +62,12 @@ function Recovery({
 					<p>No messages are queued. You can send your next message here.</p>
 				)}
 				<div className="rename-actions">
-					<button className="primary-action" type="submit" disabled={busy}>
+					<Button type="submit" disabled={busy}>
 						Confirm and continue
-					</button>
-					<button
+					</Button>
+					<Button
+						variant="ghost"
 						type="button"
-						className="quiet"
 						disabled={busy}
 						onClick={() => {
 							if (details.current) details.current.open = false;
@@ -74,7 +75,7 @@ function Recovery({
 						}}
 					>
 						Cancel
-					</button>
+					</Button>
 				</div>
 			</form>
 		</details>
@@ -112,7 +113,8 @@ function ActivityList({
 							{decide && u.choices && (
 								<div className="approval-actions">
 									{u.choices.map((c) => (
-										<button
+										<Button
+											variant="destructive"
 											type="button"
 											key={c}
 											className={c === "deny" ? "danger-action" : undefined}
@@ -125,7 +127,7 @@ function ActivityList({
 													once: "Approve once",
 												}[c]
 											}
-										</button>
+										</Button>
 									))}
 								</div>
 							)}
@@ -216,14 +218,14 @@ function TurnActivity({
 	if (browse)
 		return (
 			<div className="activity-details">
-				<button
+				<Button
+					variant="ghost"
 					type="button"
-					className="quiet"
 					aria-expanded={browse.open}
 					onClick={browse.toggle}
 				>
 					Activity
-				</button>
+				</Button>
 				{browse.open &&
 					(turn.updates.length ? (
 						activity

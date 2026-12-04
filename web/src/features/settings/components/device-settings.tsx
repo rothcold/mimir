@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Card } from "../../../components/ui/card.tsx";
 import { type ReactNode, useEffect, useState } from "react";
 import { useSubmit } from "../../../hooks/use-submit.ts";
 import type { Device, WorkspaceClient } from "../../../lib/workspace/client.ts";
@@ -65,7 +67,8 @@ export function DeviceSettings({
 						...(passwordChange ? [["password-heading", "Password"]] : []),
 						["device-list", "Device sessions"],
 					].map(([id, name], i) => (
-						<button
+						<Button
+							variant="outline"
 							key={id}
 							type="button"
 							onClick={() =>
@@ -74,24 +77,24 @@ export function DeviceSettings({
 						>
 							<small>0{i + 1}</small>
 							{name}
-						</button>
+						</Button>
 					))}
 				</nav>
-				<div className="settings-connection" id="connection">
+				<Card className="settings-connection" id="connection">
 					<p className="eyebrow">01 / Connection</p>
 					<p>
 						Connected to <strong>{server.selection.backend.label}</strong>
 					</p>
 					<div className="settings-actions">
 						{changeServer && (
-							<button
+							<Button
+								variant="ghost"
 								type="button"
-								className="quiet"
 								onClick={changeServer}
 								disabled={busy}
 							>
 								Change server
-							</button>
+							</Button>
 						)}
 						<form
 							method="post"
@@ -101,12 +104,12 @@ export function DeviceSettings({
 								logout("");
 							})}
 						>
-							<button type="submit" disabled={busy}>
+							<Button variant="outline" type="submit" disabled={busy}>
 								Sign out this device
-							</button>
+							</Button>
 						</form>
 					</div>
-				</div>
+				</Card>
 				<AppearanceSettings />
 				{children}
 				{pairingOrigin && (
@@ -159,14 +162,15 @@ export function DeviceSettings({
 											);
 										})}
 									>
-										<button
+										<Button
+											variant="destructive"
 											type="submit"
 											disabled={busy}
 											className="danger-action"
 											aria-label={`Revoke ${name}`}
 										>
 											Revoke
-										</button>
+										</Button>
 									</form>
 								)}
 							</li>

@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import { useSubmit } from "../../../hooks/use-submit.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
@@ -34,7 +36,7 @@ export function CategoryMenu({
 				})}
 			>
 				<label htmlFor="rename-category">Rename category to</label>
-				<input
+				<Input
 					key={channel.name}
 					id="rename-category"
 					name="name"
@@ -42,9 +44,9 @@ export function CategoryMenu({
 					maxLength={80}
 					required
 				/>
-				<button type="submit" disabled={busy}>
+				<Button variant="outline" type="submit" disabled={busy}>
 					Rename category
-				</button>
+				</Button>
 			</form>
 			{channel.id !== "general" && (
 				<form
@@ -62,9 +64,9 @@ export function CategoryMenu({
 						menu?.querySelector("summary")?.focus();
 					})}
 				>
-					<button className="quiet" type="submit" disabled={busy}>
+					<Button variant="ghost" type="submit" disabled={busy}>
 						{channel.archived ? "Restore category" : "Archive category"}
-					</button>
+					</Button>
 				</form>
 			)}
 		</details>

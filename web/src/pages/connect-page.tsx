@@ -1,3 +1,5 @@
+import { Button } from "../components/ui/button.tsx";
+import { Input } from "../components/ui/input.tsx";
 import type { SubmitEventHandler } from "react";
 import type { Backend } from "../lib/workspace/backend.ts";
 export function ConnectPage({
@@ -48,7 +50,7 @@ export function ConnectPage({
 				</div>
 				<div className="gate-field">
 					<label htmlFor="responder-pin">Trusted Noise pin</label>
-					<input
+					<Input
 						id="responder-pin"
 						value={pin}
 						required
@@ -60,30 +62,26 @@ export function ConnectPage({
 					/>
 				</div>
 				<div className="rename-actions">
-					<button
-						className="primary-action"
-						type="submit"
-						disabled={busy || !backends.length}
-					>
+					<Button type="submit" disabled={busy || !backends.length}>
 						Connect
-					</button>
+					</Button>
 					{cancel && (
-						<button
+						<Button
+							variant="ghost"
 							type="button"
-							className="quiet"
 							disabled={busy}
 							onClick={cancel}
 						>
 							Cancel
-						</button>
+						</Button>
 					)}
 				</div>
 			</form>
 			{openOfficial && (
 				<form method="post" onSubmit={openOfficial}>
-					<button type="submit" className="quiet" disabled={busy}>
+					<Button variant="ghost" type="submit" disabled={busy}>
 						Open official workspace
-					</button>
+					</Button>
 				</form>
 			)}
 		</section>

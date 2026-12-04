@@ -1,3 +1,5 @@
+import { Button } from "../components/ui/button.tsx";
+import { Input } from "../components/ui/input.tsx";
 import type { ReactNode, SubmitEventHandler } from "react";
 import type { Backend } from "../lib/workspace/backend.ts";
 export function LoginPage({
@@ -35,7 +37,7 @@ export function LoginPage({
 					<>
 						<div className="gate-field">
 							<label htmlFor="username">Username</label>
-							<input
+							<Input
 								id="username"
 								name="username"
 								required
@@ -45,7 +47,7 @@ export function LoginPage({
 						</div>
 						<div className="gate-field">
 							<label htmlFor="password">Password</label>
-							<input
+							<Input
 								id="password"
 								name="password"
 								type="password"
@@ -58,7 +60,7 @@ export function LoginPage({
 				) : (
 					<div className="gate-field">
 						<label htmlFor="token">Owner token</label>
-						<input
+						<Input
 							id="token"
 							name="token"
 							type="password"
@@ -70,7 +72,7 @@ export function LoginPage({
 				)}
 				<div className="gate-field">
 					<label htmlFor="device-name">Device name (optional)</label>
-					<input
+					<Input
 						id="device-name"
 						name="name"
 						maxLength={80}
@@ -78,18 +80,18 @@ export function LoginPage({
 					/>
 				</div>
 				<div className="rename-actions">
-					<button className="primary-action" type="submit" disabled={busy}>
+					<Button type="submit" disabled={busy}>
 						Open workspace
-					</button>
+					</Button>
 					{changeServer && (
-						<button
+						<Button
+							variant="ghost"
 							type="button"
-							className="quiet"
 							disabled={busy}
 							onClick={changeServer}
 						>
 							{official ? "Use self-hosted server" : "Change server"}
-						</button>
+						</Button>
 					)}
 				</div>
 			</form>

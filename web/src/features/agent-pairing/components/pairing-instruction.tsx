@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import { useEffect, useRef, useState } from "react";
 import { PairingApproval } from "./pairing-approval.tsx";
 import { PairingManagement } from "./pairing-management.tsx";
@@ -68,9 +70,14 @@ export function PairingInstruction({
 
 	return (
 		<>
-			<button type="button" aria-haspopup="dialog" onClick={showDialog}>
+			<Button
+				variant="outline"
+				type="button"
+				aria-haspopup="dialog"
+				onClick={showDialog}
+			>
 				Connect Hermes
-			</button>
+			</Button>
 			<dialog
 				className="hermes-connect-dialog"
 				ref={dialog}
@@ -79,14 +86,15 @@ export function PairingInstruction({
 				onClose={() => setOpen(false)}
 			>
 				<div className="hermes-connect-dialog-content">
-					<button
+					<Button
+						variant="ghost"
 						type="button"
-						className="quiet hermes-connect-close"
+						className="hermes-connect-close"
 						aria-label="Close"
 						onClick={() => setOpen(false)}
 					>
 						Close
-					</button>
+					</Button>
 					{route ? (
 						<PairingApproval
 							server={server}
@@ -126,13 +134,13 @@ export function PairingInstruction({
 							<p id="hermes-connect-message" className="hermes-connect-message">
 								{message}
 							</p>
-							<button
+							<Button
+								variant="ghost"
 								type="button"
-								className="quiet"
 								onClick={() => void copyMessage()}
 							>
 								{copyStatus === "copied" ? "Command copied" : "Copy command"}
-							</button>
+							</Button>
 							{copyStatus === "manual" && (
 								<p className="hermes-connect-copy-help" role="status">
 									Copy only /rothcold-connect manually.
@@ -146,8 +154,10 @@ export function PairingInstruction({
 							</h2>
 							<form onSubmit={submit}>
 								<div className="gate-field">
-									<input
+									<Input
 										id="hermes-connect-code"
+										aria-invalid={notice ? true : undefined}
+										aria-describedby={notice ? "hermes-code-error" : undefined}
 										placeholder="XXXX-XXXX"
 										value={code}
 										onChange={(event) => {
@@ -159,10 +169,12 @@ export function PairingInstruction({
 										spellCheck={false}
 									/>
 								</div>
-								{notice && <p role="status">{notice}</p>}
-								<button type="submit" className="primary-action">
-									Connect
-								</button>
+								{notice && (
+									<p id="hermes-code-error" role="status">
+										{notice}
+									</p>
+								)}
+								<Button type="submit">Connect</Button>
 							</form>
 						</>
 					)}

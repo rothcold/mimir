@@ -9,7 +9,7 @@ struct InstrumentLabel: View {
         Text(verbatim: text.uppercased())
             .font(.caption2.monospaced().weight(.medium))
             .tracking(0.7)
-            .foregroundStyle(foreground ?? palette.secondary)
+            .foregroundStyle(foreground ?? palette.mutedForeground)
     }
 }
 
@@ -67,24 +67,24 @@ struct OrbitalPlate: View {
             context.stroke(route, with: .color(palette.route), lineWidth: 1.4)
             for (index, point) in points.enumerated() {
                 let dot = CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)
-                context.fill(Path(ellipseIn: dot), with: .color(index == 0 ? palette.accent : palette.waypoint))
+                context.fill(Path(ellipseIn: dot), with: .color(index == 0 ? palette.accentForeground : palette.waypoint))
                 if index == 0 {
-                    context.stroke(Path(ellipseIn: dot.insetBy(dx: -6, dy: -6)), with: .color(palette.accent), lineWidth: 1)
+                    context.stroke(Path(ellipseIn: dot.insetBy(dx: -6, dy: -6)), with: .color(palette.accentForeground), lineWidth: 1)
                 }
                 if indexed {
-                    context.draw(Text(indexLabel(index)).font(.caption2.monospaced()).foregroundStyle(palette.mapLabel),
+                    context.draw(Text(indexLabel(index)).font(.caption2.monospaced()).foregroundStyle(palette.plotForeground),
                                  at: CGPoint(x: point.x + 10, y: point.y - 9), anchor: .bottomLeading)
                 }
             }
         }
         .overlay(alignment: .topLeading) {
-            InstrumentLabel(text: label, palette: palette, foreground: palette.mapLabel)
+            InstrumentLabel(text: label, palette: palette, foreground: palette.plotForeground)
                 .padding(8)
-                .background(palette.map, in: RoundedRectangle(cornerRadius: 6))
+                .background(palette.plot, in: RoundedRectangle(cornerRadius: 6))
                 .padding(4)
         }
         .frame(height: height)
-        .background(palette.map)
+        .background(palette.plot)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .accessibilityHidden(true)
     }
@@ -104,7 +104,7 @@ struct WorkspacePrivacyCover: ViewModifier {
             .accessibilityHidden(covered)
             .allowsHitTesting(!covered)
             .overlay {
-                if covered { palette.canvas.ignoresSafeArea().accessibilityHidden(true) }
+                if covered { palette.background.ignoresSafeArea().accessibilityHidden(true) }
             }
     }
 }
@@ -123,8 +123,8 @@ struct WorkspaceSheet<Content: View>: View {
                     .font(.callout.weight(.semibold))
                     .padding(.horizontal, 12)
                     .frame(minWidth: 44, minHeight: 44)
-                    .background(palette.input, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border).allowsHitTesting(false) }
+                    .background(palette.field, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
+                    .overlay { RoundedRectangle(cornerRadius: MeridianSize.radiusControl).strokeBorder(palette.input).allowsHitTesting(false) }
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -142,7 +142,7 @@ struct WorkspaceSheet<Content: View>: View {
         }
         .foregroundStyle(palette.body)
         .modifier(WorkspacePrivacyCover(palette: palette))
-        .presentationBackground(palette.canvas)
+        .presentationBackground(palette.background)
         .presentationDragIndicator(.visible)
     }
 }
@@ -154,12 +154,12 @@ struct SheetRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .multilineTextAlignment(.leading)
-            .foregroundStyle(enabled ? palette.body : palette.secondary)
+            .foregroundStyle(enabled ? palette.body : palette.mutedForeground)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .padding(.vertical, 3)
             .padding(.horizontal, 8)
-            .background(configuration.isPressed ? palette.active : .clear)
-            .overlay(alignment: .bottom) { palette.line.frame(height: 1) }
+            .background(configuration.isPressed ? palette.accent : .clear)
+            .overlay(alignment: .bottom) { palette.border.frame(height: 1) }
             .contentShape(Rectangle())
     }
 }

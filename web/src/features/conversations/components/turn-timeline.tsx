@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.tsx";
 import {
 	type RefObject,
 	useEffect,
@@ -127,8 +128,9 @@ export function TurnTimeline({
 				}}
 			>
 				{history?.hasOlder && (
-					<button
-						className="quiet history-older"
+					<Button
+						variant="ghost"
+						className="history-older"
 						type="button"
 						onClick={loadOlder}
 						disabled={history.loadingOlder}
@@ -136,7 +138,7 @@ export function TurnTimeline({
 						{history.loadingOlder
 							? "Loading earlier messages…"
 							: "Load earlier messages"}
-					</button>
+					</Button>
 				)}
 				{turns?.length === 0 && (
 					<p className="empty">
@@ -168,9 +170,9 @@ export function TurnTimeline({
 			</div>
 			{history && (!following || !history.atLatest) && (
 				<div className="history-latest">
-					<button className="quiet" type="button" onClick={showLatest}>
+					<Button variant="ghost" type="button" onClick={showLatest}>
 						Jump to latest
-					</button>
+					</Button>
 				</div>
 			)}
 		</>

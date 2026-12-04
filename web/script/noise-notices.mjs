@@ -55,4 +55,8 @@ notices.push(
 	"\n### Binaryen (wasm2js build tool)\n\n",
 	readFileSync("node_modules/binaryen/LICENSE", "utf8"),
 );
+notices.push(
+	"\n## shadcn/ui\n\n",
+	readFileSync("src/components/ui/LICENSE", "utf8"),
+);
 appendFileSync("dist/licenses.md", notices.join(""));

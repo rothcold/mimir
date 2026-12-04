@@ -81,10 +81,10 @@ struct ConversationView<Feedback: View>: View {
             }
             if archived {
                 Label("Restore this thread and its category before sending a reply.", systemImage: "archivebox")
-                    .font(.callout).foregroundStyle(palette.secondary)
+                    .font(.callout).foregroundStyle(palette.mutedForeground)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
-                    .background(alignment: .top) { palette.line.frame(height: 1) }
+                    .background(alignment: .top) { palette.border.frame(height: 1) }
             } else if thread != nil {
                 MessageComposer(workspace: workspace, palette: palette, scope: .thread(chat),
                                 focusChanged: { editingReply = $0 }, presentationChanged: { composerModal = $0 })
@@ -92,7 +92,7 @@ struct ConversationView<Feedback: View>: View {
         }
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity)
-        .background(palette.thread.ignoresSafeArea(edges: .bottom))
+        .background(palette.background.ignoresSafeArea(edges: .bottom))
         .modifier(WorkspaceEdgeBack(workspace: workspace, panel: .thread(chat),
                                     blocked: presentsModal || editingReply, gesture: edgeBack))
         .sheet(isPresented: $managesThread, onDismiss: {
@@ -116,7 +116,7 @@ struct ConversationView<Feedback: View>: View {
                         .accessibilityIdentifier("threadCategory")
                 }
                 Text(thread?.title ?? "Thread")
-                    .font(.headline).foregroundStyle(palette.title).lineLimit(2)
+                    .font(.headline).foregroundStyle(palette.foreground).lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("threadHeading")
             }
@@ -127,8 +127,8 @@ struct ConversationView<Feedback: View>: View {
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 4)
-        .background(palette.directory)
-        .overlay(alignment: .bottom) { palette.navigationDivider.frame(height: 1) }
+        .background(palette.sidebar)
+        .overlay(alignment: .bottom) { palette.border.frame(height: 1) }
     }
 
     private var threadManagement: some View {
@@ -195,12 +195,12 @@ struct ConversationView<Feedback: View>: View {
                         .accessibilityIdentifier("loadEarlierHistory")
                     }
                     if workspace.turns.isEmpty {
-                        Text("No messages yet.").font(.callout).foregroundStyle(palette.secondary)
+                        Text("No messages yet.").font(.callout).foregroundStyle(palette.mutedForeground)
                     }
                     ForEach(workspace.turns) { turn in
                         timelineTurn(turn)
                             .id(TimelineAnchor.turn(turn.id))
-                        if turn.id != workspace.turns.last?.id { Rectangle().fill(palette.line).frame(height: 1) }
+                        if turn.id != workspace.turns.last?.id { Rectangle().fill(palette.border).frame(height: 1) }
                     }
                     Color.clear.frame(height: 1).accessibilityHidden(true).id(TimelineAnchor.latest)
                 }
@@ -248,8 +248,8 @@ struct ConversationView<Feedback: View>: View {
                         }
                     } label: {
                         threadIcon("arrow.down")
-                            .background(palette.input, in: Circle())
-                            .overlay { Circle().strokeBorder(palette.border).allowsHitTesting(false) }
+                            .background(palette.field, in: Circle())
+                            .overlay { Circle().strokeBorder(palette.input).allowsHitTesting(false) }
                     }
                     .accessibilityLabel("Latest message")
                     .accessibilityHint("Scrolls to the end of this conversation")
@@ -335,10 +335,10 @@ private extension ConversationView {
                         } label: {
                             Label("Open \(file.filename)", systemImage: "paperclip")
                                 .font(.callout).multilineTextAlignment(.leading)
-                                .foregroundStyle(palette.accent)
+                                .foregroundStyle(palette.accentForeground)
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .padding(.horizontal, 10)
-                                .background(palette.panel, in: RoundedRectangle(cornerRadius: 8))
+                                .background(palette.card, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
                                 .contentShape(Rectangle())
                         }
                         .disabled(workspace.busy)
@@ -355,7 +355,7 @@ private extension ConversationView {
                            timestamp: turn.answer != nil ? turn.answeredAt : nil, timestampID: "agentMessageTime") {
                     if turn.state != .answered {
                         Text(stateLabel(turn.state))
-                            .font(.caption).foregroundStyle(palette.secondary)
+                            .font(.caption).foregroundStyle(palette.mutedForeground)
                             .accessibilityIdentifier("turnState-\(turn.state.rawValue)")
                     }
                     if lazyActivity {
@@ -419,14 +419,14 @@ private extension ConversationView {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(update.choices.isEmpty ? palette.panel : palette.warningSurface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(alignment: .leading) { (update.choices.isEmpty ? palette.line : palette.warning).frame(width: 2).padding(.vertical, 6) }
+        .background(update.choices.isEmpty ? palette.card : palette.warningSurface, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
+        .overlay(alignment: .leading) { (update.choices.isEmpty ? palette.border : palette.warning).frame(width: 2).padding(.vertical, 6) }
     }
 
     @ViewBuilder private func updateMetadata(_ update: TurnUpdate) -> some View {
         let approval = !update.choices.isEmpty
         InstrumentLabel(text: approval ? "Approval requested" : update.kind.rawValue,
-                        palette: palette, foreground: approval ? palette.warning : palette.secondary)
+                        palette: palette, foreground: approval ? palette.warning : palette.mutedForeground)
         WorkspaceTimestamp(seconds: update.recordedAt, palette: palette, id: "activityTime")
     }
 
@@ -473,7 +473,7 @@ private struct MessageRow<Content: View>: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             ProfileAvatarView(role: role, image: workspace.identityAvatar(role), size: 28, palette: palette)
-                .background(alignment: .bottom) { palette.line.frame(width: 1).offset(y: 7) }
+                .background(alignment: .bottom) { palette.border.frame(width: 1).offset(y: 7) }
             VStack(alignment: .leading, spacing: 6) {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) { nameAndKind; time }
@@ -490,7 +490,7 @@ private struct MessageRow<Content: View>: View {
     }
 
     @ViewBuilder private var nameAndKind: some View {
-        Text(workspace.identityName(role)).font(.subheadline.bold()).foregroundStyle(palette.title)
+        Text(workspace.identityName(role)).font(.subheadline.bold()).foregroundStyle(palette.foreground)
         InstrumentLabel(text: kind, palette: palette)
     }
 

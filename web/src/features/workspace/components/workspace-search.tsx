@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	type RefObject,
@@ -180,7 +182,8 @@ export function WorkspaceSearch({
 	}
 	return (
 		<>
-			<button
+			<Button
+				variant="outline"
 				className="search-trigger"
 				aria-label="Find threads or categories"
 				ref={trigger}
@@ -191,7 +194,7 @@ export function WorkspaceSearch({
 			>
 				<WorkspaceIcon name="search" />
 				<span>Find threads or categories</span>
-			</button>
+			</Button>
 			<dialog
 				ref={dialog}
 				className="search-dialog"
@@ -207,14 +210,15 @@ export function WorkspaceSearch({
 				<div className="search-panel">
 					<div className="controls-head">
 						<span className="eyebrow">Workspace query</span>
-						<button
-							className="search-close icon-button quiet"
+						<Button
+							variant="ghost"
+							className="search-close icon-button"
 							type="button"
 							aria-label="Cancel search"
 							onClick={close}
 						>
 							<WorkspaceIcon name="close" />
-						</button>
+						</Button>
 					</div>
 					<form
 						className="search-field"
@@ -226,7 +230,7 @@ export function WorkspaceSearch({
 						<span className="query-icon">
 							<WorkspaceIcon name="search" />
 						</span>
-						<input
+						<Input
 							ref={input}
 							aria-label="Filter thread titles and categories"
 							placeholder="Filter thread titles and categories…"

@@ -41,7 +41,9 @@ Convey the public pin out of band before connecting a v1 client. There is no HTT
 - `hermes-adapter/rothcold_agent/` uses authenticated loopback HTTP at **127.0.0.1:8766** by default. The explicit [official Host connector](docs/host-hermes-integration.md) uses outbound HTTPS on the separate `/integration/v1/*` routes. Neither mode opens the database or serves a web page. Keep platform ID `rothcold_agent`, owner ID `owner`, and thread UUID as DM `chat_id`. Category IDs are never sent to Hermes. Never expose `/adapter/*` on client ingress.
 - `script/build` produces the server binary, license and adapter-only wheel in `dist/`. `script/pnpm build` separately produces the web assets and notices (`web/dist/licenses.md`). Do not stage the workspace into the Hermes plugin directory or sync packages into the host venv.
 
-### Browser appearance
+## Appearance
+
+See the [Meridian design system](COLORS.md) for the editable Web and iPhone designs, component mapping and [runtime screenshots](designs/runtime/README.md).
 
 In Settings → Appearance, choose System (default), Light, or Dark. System follows your device appearance; manual choices stay fixed. The choice is stored per browser profile and web origin, not per account or backend, and applies to connection and sign-in screens as well as the workspace. If browser storage is unavailable, a manual choice lasts until the page reloads. The web browser must support CSS `light-dark()`.
 

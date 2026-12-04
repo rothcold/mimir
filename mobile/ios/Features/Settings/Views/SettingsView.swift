@@ -29,7 +29,7 @@ struct SettingsView<ChangeServer: View>: View {
         WorkspaceHeading("Settings", palette: palette, section: "Workspace / Configuration")
         if let selection = workspace.selection {
             Label(selection.address, systemImage: "checkmark.shield")
-                .font(.callout.monospaced()).foregroundStyle(palette.secondary)
+                .font(.callout.monospaced()).foregroundStyle(palette.mutedForeground)
         }
         appearanceMenu
         if workspace.isOfficialSession && workspace.supports(.hermesIntegrationV1) { integrationSection }
@@ -46,16 +46,16 @@ struct SettingsView<ChangeServer: View>: View {
     private var integrationSection: some View {
         WorkspaceCard(palette: palette) {
             InstrumentLabel(text: "Hermes integration", palette: palette)
-            Text(integrationSummary).font(.callout).foregroundStyle(palette.secondary)
+            Text(integrationSummary).font(.callout).foregroundStyle(palette.mutedForeground)
                 .accessibilityIdentifier("integrationStatus")
             if let token = workspace.revealedIntegrationToken {
                 Text("Copy this token to your Hermes configuration. It will not be shown again.")
                     .font(.callout).foregroundStyle(palette.warning)
                     .padding(10)
-                    .background(palette.warningSurface, in: RoundedRectangle(cornerRadius: 8))
+                    .background(palette.warningSurface, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
                 Text(verbatim: token).font(.callout.monospaced())
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.input, in: RoundedRectangle(cornerRadius: 8))
+                    .background(palette.field, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
                     .accessibilityIdentifier("integrationToken")
                 Button("Copy token") {
                     UIPasteboard.general.setItems(
@@ -107,18 +107,18 @@ struct SettingsView<ChangeServer: View>: View {
     private var passwordSection: some View {
         WorkspaceCard(palette: palette) {
             InstrumentLabel(text: "Password", palette: palette)
-            Text("Change password").font(.title3.bold()).foregroundStyle(palette.title)
+            Text("Change password").font(.title3.bold()).foregroundStyle(palette.foreground)
                 .accessibilityAddTraits(.isHeader)
             Text("Changing your password signs out every device. Workspace data and Hermes authorization are unchanged.")
-                .font(.callout).foregroundStyle(palette.secondary)
+                .font(.callout).foregroundStyle(palette.mutedForeground)
             passwordField("Current password", value: $currentPassword, field: .currentPassword)
             passwordField("New password", value: $newPassword, field: .newPassword)
             passwordField("Confirm new password", value: $confirmPassword, field: .confirmPassword)
-            Text("At least 12 characters and at most 512 bytes.").font(.caption).foregroundStyle(palette.secondary)
+            Text("At least 12 characters and at most 512 bytes.").font(.caption).foregroundStyle(palette.mutedForeground)
             if let error = workspace.passwordChangeError {
-                Text(error).font(.callout).foregroundStyle(palette.error)
+                Text(error).font(.callout).foregroundStyle(palette.destructive)
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.errorSurface, in: RoundedRectangle(cornerRadius: 8))
+                    .background(palette.destructiveSurface, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
                     .accessibilityIdentifier("passwordChangeError")
             }
             Button("Change password") {
@@ -135,7 +135,7 @@ struct SettingsView<ChangeServer: View>: View {
     }
 
     private func passwordField(_ title: String, value: Binding<String>, field: PasswordField) -> some View {
-        SecureField(title, text: value, prompt: Text(title).foregroundStyle(palette.secondary))
+        SecureField(title, text: value, prompt: Text(title).foregroundStyle(palette.mutedForeground))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .focused($passwordFocus, equals: field)
@@ -167,10 +167,10 @@ struct SettingsView<ChangeServer: View>: View {
                     appearanceSelection
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: MeridianSize.touch, alignment: .leading)
+            .padding(.horizontal, MeridianSize.space4)
             .padding(.vertical, 6)
-            .background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
+            .background(palette.card, in: RoundedRectangle(cornerRadius: MeridianSize.radiusPanel))
             .contentShape(Rectangle())
         }
         .accessibilityLabel("Appearance")
@@ -179,7 +179,7 @@ struct SettingsView<ChangeServer: View>: View {
     }
 
     private var appearanceLabel: some View {
-        Text("Appearance").font(.headline).foregroundStyle(palette.title)
+        Text("Appearance").font(.headline).foregroundStyle(palette.foreground)
     }
 
     private var appearanceSelection: some View {
@@ -188,7 +188,7 @@ struct SettingsView<ChangeServer: View>: View {
             Image(systemName: "chevron.up.chevron.down").font(.caption2)
         }
         .font(.callout)
-        .foregroundStyle(palette.accent)
+        .foregroundStyle(palette.accentForeground)
     }
 
     private var accountSection: some View {
@@ -225,7 +225,7 @@ struct SettingsView<ChangeServer: View>: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     InstrumentLabel(text: role == .owner ? "Owner profile" : "Agent profile", palette: palette)
-                    Text(workspace.identityName(role)).font(.title3.bold()).foregroundStyle(palette.title)
+                    Text(workspace.identityName(role)).font(.title3.bold()).foregroundStyle(palette.foreground)
                 }
             }
             ViewThatFits(in: .horizontal) {
@@ -261,7 +261,7 @@ struct SettingsView<ChangeServer: View>: View {
 
     private var backendActions: some View {
         WorkspaceCard(palette: palette) {
-            Text("Backend profiles").font(.headline).foregroundStyle(palette.title)
+            Text("Backend profiles").font(.headline).foregroundStyle(palette.foreground)
             Button("Sync agent profile", systemImage: "arrow.clockwise") { Task { await workspace.syncProfile(nil) } }
                 .buttonStyle(ActionStyle(palette: palette))
             ForEach(workspace.backends) { backend in
@@ -280,15 +280,15 @@ struct SettingsView<ChangeServer: View>: View {
 
     private var deviceSection: some View {
         WorkspaceCard(palette: palette) {
-            Text("Device sessions").font(.headline).foregroundStyle(palette.title)
+            Text("Device sessions").font(.headline).foregroundStyle(palette.foreground)
             ForEach(workspace.devices) { device in
                 let current = device.id == workspace.device?.id
                 VStack(alignment: .leading, spacing: 4) {
                     Label(device.name + (current ? " (this device)" : ""), systemImage: current ? "iphone" : "display")
                         .font(.callout.bold())
-                        .foregroundStyle(palette.title)
+                        .foregroundStyle(palette.foreground)
                     Text("Expires \(Date(timeIntervalSince1970: Double(device.expiresAt)), format: .dateTime.year().month(.abbreviated).day())")
-                        .font(.caption).foregroundStyle(palette.secondary)
+                        .font(.caption).foregroundStyle(palette.mutedForeground)
                     if !current {
                         Button("Revoke \(device.name)", role: .destructive) { revoke = device }
                             .buttonStyle(ActionStyle(palette: palette))

@@ -10,7 +10,7 @@ struct WorkspaceHeading: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let section { InstrumentLabel(text: section, palette: palette) }
-            Text(title).font(.title.bold()).foregroundStyle(palette.title)
+            Text(title).font(.title.weight(.semibold)).foregroundStyle(palette.foreground)
                 .accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspaceHeading")
         }
     }

@@ -9,18 +9,18 @@ struct ProfileAvatarView: View {
     var body: some View {
         let shape = ProfileAvatarShape(role: role)
         ZStack {
-            palette.input
+            palette.field
             if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFill()
             } else {
                 Image(systemName: role == .agent ? "sparkle" : "person")
                     .font(.system(size: size / 2, weight: .medium))
-                    .foregroundStyle(role == .agent ? palette.accent : palette.title)
+                    .foregroundStyle(role == .agent ? palette.accentForeground : palette.foreground)
             }
         }
         .frame(width: size, height: size)
         .clipShape(shape)
-        .overlay { shape.stroke(palette.border, lineWidth: 1) }
+        .overlay { shape.stroke(palette.input, lineWidth: 1) }
         .accessibilityHidden(true)
     }
 }

@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.tsx";
 import { type SubmitEventHandler, useEffect, useRef, useState } from "react";
 import { NoiseError } from "../../../lib/noise/noise-link.ts";
 import type {
@@ -214,9 +215,9 @@ export function PairingApproval({
 						{notice ||
 							"This workspace cannot open the request. The code may have expired or already been used. Enter a newly displayed code to try again."}
 					</p>
-					<button
+					<Button
+						variant="ghost"
 						type="button"
-						className="quiet"
 						disabled={switching}
 						onClick={() => {
 							setNotice("");
@@ -224,7 +225,7 @@ export function PairingApproval({
 						}}
 					>
 						{submitted ? "Check pairing result" : "Review pairing request"}
-					</button>
+					</Button>
 				</>
 			)}
 			{preview && (
@@ -256,30 +257,29 @@ export function PairingApproval({
 						</p>
 					)}
 					<div className="rename-actions">
-						<button
+						<Button
 							type="button"
-							className="primary-action"
 							disabled={busy || switching}
 							onClick={() => void act("allow")}
 						>
 							{preview.replacing ? "Replace and connect" : "Allow connection"}
-						</button>
-						<button
+						</Button>
+						<Button
+							variant="ghost"
 							type="button"
-							className="quiet"
 							disabled={busy || switching}
 							onClick={() => void act("deny")}
 						>
 							Cancel
-						</button>
+						</Button>
 					</div>
 				</>
 			)}
 			{switchAccount && (preview || phase.kind === "unavailable") && (
 				<form method="post" onSubmit={switchAccount}>
-					<button type="submit" className="quiet" disabled={busy || switching}>
+					<Button variant="ghost" type="submit" disabled={busy || switching}>
 						Sign in with a different account
-					</button>
+					</Button>
 				</form>
 			)}
 			{waiting && (
@@ -287,14 +287,14 @@ export function PairingApproval({
 					{!approvalAcknowledged && (
 						<p>Checking whether Hermes can connect. Nothing was retried.</p>
 					)}
-					<button
+					<Button
+						variant="ghost"
 						type="button"
-						className="quiet"
 						disabled={busy}
 						onClick={() => void act("cancel")}
 					>
 						Cancel pairing
-					</button>
+					</Button>
 				</>
 			)}
 			{connecting && (
@@ -325,9 +325,9 @@ export function PairingApproval({
 				</p>
 			)}
 			{!waiting && !busy && (
-				<button
+				<Button
+					variant="ghost"
 					type="button"
-					className="quiet"
 					onClick={
 						connecting || status === "connected" ? manage : (newCode ?? manage)
 					}
@@ -335,7 +335,7 @@ export function PairingApproval({
 					{connecting || status === "connected"
 						? "Manage agent connection"
 						: "Enter another code"}
-				</button>
+				</Button>
 			)}
 		</>
 	);

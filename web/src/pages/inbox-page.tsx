@@ -1,3 +1,4 @@
+import { Button } from "../components/ui/button.tsx";
 import type { BrowserAlerts, InboxState } from "../features/inbox/index.ts";
 import type { WorkspaceDirectory } from "../lib/workspace/models.ts";
 export function InboxPage({
@@ -22,14 +23,16 @@ export function InboxPage({
 			</div>
 			<div className="pane-scroll">
 				<p className="hint">Replies and deliveries, newest first.</p>
-				<button
+				<Button
+					variant="outline"
 					type="button"
 					disabled={!alerts.available}
 					aria-pressed={alerts.enabled}
 					onClick={() => void alerts.toggle()}
 				>
 					{alertLabel}
-				</button>
+				</Button>
+				{events === null && <p role="status">Loading notifications…</p>}
 				{events?.length === 0 && <p className="empty">No replies yet.</p>}
 				<ul className="items">
 					{events?.map((e) => (

@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import {
 	type ReactNode,
 	type SubmitEventHandler,
@@ -103,9 +105,9 @@ export function HostedSignIn({
 		return children(
 			<div className="rename-actions hosted-sign-in-actions">
 				{!pairing && (
-					<button
+					<Button
+						variant="ghost"
 						type="button"
-						className="quiet"
 						disabled={signInBusy || busy}
 						onClick={() => {
 							report("");
@@ -113,7 +115,7 @@ export function HostedSignIn({
 						}}
 					>
 						Create account
-					</button>
+					</Button>
 				)}
 				{client.supportsGitHubSignIn && (
 					<form
@@ -134,13 +136,9 @@ export function HostedSignIn({
 							}
 						})}
 					>
-						<button
-							type="submit"
-							className="quiet"
-							disabled={signInBusy || busy}
-						>
+						<Button variant="ghost" type="submit" disabled={signInBusy || busy}>
 							Continue with GitHub
-						</button>
+						</Button>
 					</form>
 				)}
 			</div>,
@@ -256,7 +254,7 @@ export function HostedSignIn({
 			>
 				<div className="gate-field">
 					<label htmlFor="signup-username">Username</label>
-					<input
+					<Input
 						id="signup-username"
 						name="username"
 						autoComplete="username"
@@ -266,7 +264,7 @@ export function HostedSignIn({
 				</div>
 				<div className="gate-field">
 					<label htmlFor="signup-password">Password</label>
-					<input
+					<Input
 						id="signup-password"
 						name="password"
 						type="password"
@@ -277,7 +275,7 @@ export function HostedSignIn({
 				</div>
 				<div className="gate-field">
 					<label htmlFor="signup-email">Email address</label>
-					<input
+					<Input
 						id="signup-email"
 						name="email"
 						type="email"
@@ -287,17 +285,17 @@ export function HostedSignIn({
 					/>
 				</div>
 				<div className="rename-actions">
-					<button type="submit" className="primary-action" disabled={busy}>
+					<Button type="submit" disabled={busy}>
 						Send verification code
-					</button>
-					<button
+					</Button>
+					<Button
+						variant="ghost"
 						type="button"
-						className="quiet"
 						disabled={busy}
 						onClick={cancel}
 					>
 						Cancel
-					</button>
+					</Button>
 				</div>
 			</form>
 		</section>
@@ -328,7 +326,7 @@ function GitHubUsername({
 			<form method="post" onSubmit={submit}>
 				<div className="gate-field">
 					<label htmlFor="github-username">Workspace username</label>
-					<input
+					<Input
 						ref={username}
 						id="github-username"
 						name="username"
@@ -338,17 +336,17 @@ function GitHubUsername({
 					/>
 				</div>
 				<div className="rename-actions">
-					<button type="submit" className="primary-action" disabled={busy}>
+					<Button type="submit" disabled={busy}>
 						Open workspace
-					</button>
-					<button
+					</Button>
+					<Button
+						variant="ghost"
 						type="button"
-						className="quiet"
 						disabled={busy}
 						onClick={cancel}
 					>
 						Cancel
-					</button>
+					</Button>
 				</div>
 			</form>
 		</section>

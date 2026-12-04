@@ -1,3 +1,5 @@
+import { Button } from "../../../components/ui/button.tsx";
+import { Input } from "../../../components/ui/input.tsx";
 import {
 	type SubmitEventHandler,
 	type RefObject,
@@ -32,7 +34,7 @@ function RenameThreadForm({
 	return (
 		<form method="post" onSubmit={save}>
 			<label htmlFor="thread-title">Thread title (1–80 characters)</label>
-			<input
+			<Input
 				ref={input}
 				id="thread-title"
 				value={draft}
@@ -47,16 +49,15 @@ function RenameThreadForm({
 				}}
 			/>
 			<div className="rename-actions">
-				<button
-					className="primary-action"
+				<Button
 					type="submit"
 					disabled={busy || !value || [...value].length > 80}
 				>
 					Save title
-				</button>
-				<button type="button" className="quiet" disabled={busy} onClick={close}>
+				</Button>
+				<Button variant="ghost" type="button" disabled={busy} onClick={close}>
 					Cancel
-				</button>
+				</Button>
 			</div>
 		</form>
 	);
@@ -103,16 +104,12 @@ function MoveThreadForm({
 				))}
 			</select>
 			<div className="rename-actions">
-				<button
-					className="primary-action"
-					type="submit"
-					disabled={busy || destination === current}
-				>
+				<Button type="submit" disabled={busy || destination === current}>
 					<WorkspaceIcon name="send" /> Move
-				</button>
-				<button type="button" disabled={busy} onClick={close}>
+				</Button>
+				<Button variant="outline" type="button" disabled={busy} onClick={close}>
 					Cancel
-				</button>
+				</Button>
 			</div>
 		</form>
 	);
@@ -177,9 +174,10 @@ export function ThreadTitle({
 			<h1 id="thread-heading" tabIndex={-1}>
 				{title}
 			</h1>
-			<button
+			<Button
+				variant="ghost"
 				type="button"
-				className="pane-options quiet"
+				className="pane-options"
 				aria-haspopup="dialog"
 				aria-label="Thread controls"
 				onClick={() => {
@@ -188,7 +186,7 @@ export function ThreadTitle({
 				}}
 			>
 				<WorkspaceIcon name="more" />
-			</button>
+			</Button>
 			<div className="thread-bar">
 				<a
 					className="thread-back quiet"
@@ -222,18 +220,20 @@ export function ThreadTitle({
 			>
 				<div className="controls-head">
 					<span className="eyebrow">Thread / Controls</span>
-					<button
+					<Button
+						variant="ghost"
 						type="button"
-						className="icon-button quiet"
+						className="icon-button"
 						aria-label="Close controls"
 						onClick={() => controls.current?.close()}
 					>
 						<WorkspaceIcon name="close" />
-					</button>
+					</Button>
 				</div>
 				<h2>{title}</h2>
 				<div className="thread-tools">
-					<button
+					<Button
+						variant="ghost"
 						ref={trigger}
 						className="quiet thread-action"
 						type="button"
@@ -249,7 +249,7 @@ export function ThreadTitle({
 						}}
 					>
 						<WorkspaceIcon name="rename" /> Rename thread
-					</button>
+					</Button>
 					<form
 						className="thread-archive"
 						method="post"
@@ -258,17 +258,19 @@ export function ThreadTitle({
 							controls.current?.close();
 						})}
 					>
-						<button
-							className="quiet thread-action"
+						<Button
+							variant="ghost"
+							className="thread-action"
 							type="submit"
 							aria-disabled={busy}
 						>
 							<WorkspaceIcon name="archive" />
 							{archived ? "Restore thread" : "Archive thread"}
-						</button>
+						</Button>
 					</form>
 					{!archiveReason && (
-						<button
+						<Button
+							variant="ghost"
 							ref={moveTrigger}
 							className="quiet thread-action"
 							type="button"
@@ -284,16 +286,17 @@ export function ThreadTitle({
 							}}
 						>
 							<WorkspaceIcon name="send" /> Move thread
-						</button>
+						</Button>
 					)}
 					{markRead && (
-						<button
-							className="quiet thread-action"
+						<Button
+							variant="ghost"
+							className="thread-action"
 							type="button"
 							onClick={markRead}
 						>
 							Mark thread read
-						</button>
+						</Button>
 					)}
 				</div>
 				{draft !== null && (
