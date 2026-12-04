@@ -6,6 +6,8 @@ case $# in
     *) echo 'Usage: script/test-ios [--onboarding | disposable-simulator-UDID]' >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
+script/ui-theme --check
+python3 -B tests/ios_design.py
 export PATH="$(dirname "$(rustup which cargo)"):$PATH"
 onboarding=false
 if [ "${1-}" = --onboarding ]; then onboarding=true; shift; fi

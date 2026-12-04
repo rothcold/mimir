@@ -63,7 +63,7 @@ struct DirectoryView: View {
                 }
             }
             actions
-            Toggle("Show archived", isOn: $showArchived).frame(minHeight: 44)
+            MeridianSwitch(title: "Show archived", isOn: $showArchived, palette: palette)
             if showArchived {
                 ForEach(directory.categories.filter(\.archived)) { category in
                     WorkspaceCard(palette: palette) { categoryButton(category.name, id: category.id, detail: "Archived") }
@@ -97,17 +97,8 @@ struct DirectoryView: View {
 
     private func categoryButton(_ name: String, id: String, index: Int? = nil, detail: String? = nil) -> some View {
         Button { Task { await workspace.navigate(.category(id)) } } label: {
-            HStack {
-                if let index { InstrumentLabel(text: indexLabel(index), palette: palette).fixedSize() }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.headline).foregroundStyle(palette.foreground)
-                    if let detail { Text(detail).font(.caption).foregroundStyle(palette.mutedForeground) }
-                }.multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").accessibilityHidden(true)
-            }
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
+            MeridianListRow(index: index, title: name, detail: detail, palette: palette)
+                .frame(minHeight: 48)
         }
         .overlay(alignment: .top) { palette.border.frame(height: 1) }
         .accessibilityLabel(name)
@@ -226,7 +217,7 @@ struct CategoryView<Feedback: View>: View {
             Label("Restore this category before starting a thread.", systemImage: "archivebox")
                 .font(.callout).foregroundStyle(palette.mutedForeground)
         }
-        if !category.archived { Toggle("Show archived threads", isOn: $showArchived).frame(minHeight: 44) }
+        if !category.archived { MeridianSwitch(title: "Show archived threads", isOn: $showArchived, palette: palette) }
     }
 
     private func categoryActions(_ category: DirectoryCategory) -> some View {
@@ -242,7 +233,7 @@ struct CategoryView<Feedback: View>: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
+            MeridianIcon(systemName: "ellipsis")
         }
         .accessibilityLabel("Manage category")
         .editName($edit)
@@ -262,23 +253,10 @@ struct ThreadRow: View {
             onOpen()
             Task { await workspace.navigate(.thread(thread.id)) }
         } label: {
-            HStack(spacing: 8) {
-                if let index { InstrumentLabel(text: indexLabel(index), palette: palette).fixedSize() }
-                else { Image(systemName: "bubble.left").accessibilityHidden(true) }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(thread.title).multilineTextAlignment(.leading).font(.headline).foregroundStyle(palette.foreground)
-                    if let category = workspace.directory?.categories.first(where: { $0.id == thread.channel }) {
-                        Text(category.name).font(.caption).foregroundStyle(palette.mutedForeground)
-                    }
-                    if workspace.directory?.isArchived(thread) == true {
-                        Text("Archived").font(.caption).foregroundStyle(palette.mutedForeground)
-                    }
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").accessibilityHidden(true)
-            }
-            .padding(.horizontal, 12).frame(minHeight: 48)
-            .contentShape(Rectangle())
+            MeridianListRow(index: index, title: thread.title,
+                            detail: workspace.directory?.categories.first(where: { $0.id == thread.channel })?.name,
+                            palette: palette, archived: workspace.directory?.isArchived(thread) == true)
+                .padding(.horizontal, MeridianSize.space3).frame(minHeight: 48)
         }
         .overlay(alignment: .top) { palette.border.frame(height: 1) }
         .accessibilityLabel(thread.title)

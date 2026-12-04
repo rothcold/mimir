@@ -110,7 +110,7 @@ struct WorkspaceView: View {
 
     private func topButton(_ label: String, icon: String, panel: Workspace.Panel) -> some View {
         Button { Task { await workspace.navigate(panel) } } label: {
-            Image(systemName: icon).font(.title3).frame(minWidth: MeridianSize.touch, minHeight: MeridianSize.touch)
+            MeridianIcon(systemName: icon, font: .title3)
         }
         .foregroundStyle(workspace.panel == panel ? palette.accentForeground : palette.foreground)
         .background(workspace.panel == panel ? palette.accent : Color.clear,
@@ -129,12 +129,7 @@ struct WorkspaceView: View {
             ProgressView("Working…").foregroundStyle(palette.mutedForeground)
         }
         if let message = workspace.message {
-            Label(message, systemImage: "info.circle")
-                .foregroundStyle(workspace.screen == .reconnect ? palette.warning : palette.destructive)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(workspace.screen == .reconnect ? palette.warningSurface : palette.destructiveSurface,
-                            in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
+            MeridianAlert(text: message, tone: workspace.screen == .reconnect ? .warning : .error, palette: palette)
                 .accessibilityIdentifier("workspaceMessage")
         }
     }
@@ -187,23 +182,29 @@ private extension WorkspaceView {
             CategoryView(workspace: workspace, palette: palette, id: id, isCurrent: isCurrent,
                          returnPosition: categoryReturns[id], rememberPosition: { categoryReturns[id] = $0 },
                          back: { goBack(from: panel) }, edgeBack: { trackBack($0, from: panel) }) { feedback }
-        case .directory, .inbox, .settings:
+        case .settings:
+            ScrollViewReader { proxy in
+                scrollingPane {
+                    feedback
+                    SettingsView(workspace: workspace, palette: palette,
+                                 changeServer: ChangeServerButton(workspace: workspace, palette: palette, form: $access)) {
+                        proxy.scrollTo($0, anchor: .top)
+                    }
+                }
+            }
+        case .directory, .inbox:
             scrollingPane {
                 feedback
-                switch panel {
-                case .directory: DirectoryView(workspace: workspace, palette: palette, isCurrent: isCurrent)
-                case .inbox: InboxView(workspace: workspace, palette: palette)
-                case .settings: SettingsView(workspace: workspace, palette: palette, changeServer: ChangeServerButton(workspace: workspace, palette: palette, form: $access))
-                default: EmptyView()
-                }
+                if panel == .directory { DirectoryView(workspace: workspace, palette: palette, isCurrent: isCurrent) }
+                else { InboxView(workspace: workspace, palette: palette) }
             }
         }
     }
 
     private func scrollingPane<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16, content: content)
-                .padding()
+            VStack(alignment: .leading, spacing: MeridianSize.space4, content: content)
+                .padding(MeridianSize.space4)
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity)
         }

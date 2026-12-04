@@ -5,6 +5,7 @@ struct SettingsView<ChangeServer: View>: View {
     let workspace: Workspace
     let palette: Palette
     let changeServer: ChangeServer
+    let scrollTo: (SettingsDestination) -> Void
     @AppStorage("appearance") private var appearance = "System"
     @State private var edit: EditName?
     @State private var picking = false
@@ -25,27 +26,55 @@ struct SettingsView<ChangeServer: View>: View {
         var title: String { self == .rotate ? "Rotate integration token?" : "Revoke Hermes access?" }
     }
 
+    private var destinations: [SettingsDestination] {
+        SettingsDestination.allCases.filter { section in
+            switch section {
+            case .profile: workspace.profile != nil
+            case .pairing: workspace.isOfficialSession && workspace.supports(.hermesIntegrationV1)
+            case .email: workspace.isOfficialSession && (workspace.supports(.hostedAccountMetadataV1) || workspace.supports(.hostedRegistrationV1))
+            case .password: workspace.isOfficialSession && workspace.supports(.changePasswordV1) &&
+                (!workspace.supports(.hostedAccountMetadataV1) || workspace.onboarding.accountEmail?.hasPassword == true)
+            case .connection, .appearance, .devices: true
+            }
+        }
+    }
+
     var body: some View {
-        WorkspaceHeading("Settings", palette: palette, section: "Workspace / Configuration")
-        if let selection = workspace.selection {
-            Label(selection.address, systemImage: "checkmark.shield")
-                .font(.callout.monospaced()).foregroundStyle(palette.mutedForeground)
+        let visibleSections = destinations
+        HStack {
+            WorkspaceHeading("Settings", palette: palette, section: "Workspace / Configuration")
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(visibleSections) { section in
+                    Button(section.rawValue) { scrollTo(section) }
+                }
+            } label: { MeridianIcon(systemName: "list.bullet") }
+            .accessibilityLabel("Settings sections")
         }
-        appearanceMenu
-        if workspace.isOfficialSession && workspace.supports(.hermesIntegrationV1) { integrationSection }
-        if workspace.isOfficialSession && (workspace.supports(.hostedAccountMetadataV1) || workspace.supports(.hostedRegistrationV1)) {
-            AccountEmailForm(workspace: workspace, palette: palette)
+        ForEach(visibleSections) { section in
+            SettingsSection(destination: section, palette: palette) {
+                switch section {
+                case .connection:
+                    if let selection = workspace.selection {
+                        Label(selection.address, systemImage: "checkmark.shield")
+                            .font(.callout.monospaced()).foregroundStyle(palette.mutedForeground)
+                    }
+                    changeServer
+                case .appearance:
+                    MeridianPicker(title: "Appearance", options: ["System", "Light", "Dark"], selection: $appearance, palette: palette)
+                        .accessibilityIdentifier("appearancePicker")
+                case .profile: accountSection
+                case .pairing: integrationSection
+                case .email: AccountEmailForm(workspace: workspace, palette: palette)
+                case .password: passwordSection
+                case .devices: deviceSection
+                }
+            }
         }
-        if workspace.isOfficialSession && workspace.supports(.changePasswordV1) &&
-            (!workspace.supports(.hostedAccountMetadataV1) || workspace.onboarding.accountEmail?.hasPassword == true) { passwordSection }
-        accountSection
-        deviceSection
-        changeServer
     }
 
     private var integrationSection: some View {
-        WorkspaceCard(palette: palette) {
-            InstrumentLabel(text: "Hermes integration", palette: palette)
+        VStack(alignment: .leading, spacing: MeridianSize.space3) {
             Text(integrationSummary).font(.callout).foregroundStyle(palette.mutedForeground)
                 .accessibilityIdentifier("integrationStatus")
             if let token = workspace.revealedIntegrationToken {
@@ -75,7 +104,7 @@ struct SettingsView<ChangeServer: View>: View {
                         .buttonStyle(ActionStyle(palette: palette))
                 } else {
                     Button("Connect Hermes") { Task { await workspace.issueIntegration() } }
-                        .buttonStyle(ActionStyle(palette: palette, primary: true))
+                        .buttonStyle(ActionStyle(palette: palette, variant: .primary))
                 }
             }
         }
@@ -105,10 +134,7 @@ struct SettingsView<ChangeServer: View>: View {
     }
 
     private var passwordSection: some View {
-        WorkspaceCard(palette: palette) {
-            InstrumentLabel(text: "Password", palette: palette)
-            Text("Change password").font(.title3.bold()).foregroundStyle(palette.foreground)
-                .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: MeridianSize.space3) {
             Text("Changing your password signs out every device. Workspace data and Hermes authorization are unchanged.")
                 .font(.callout).foregroundStyle(palette.mutedForeground)
             passwordField("Current password", value: $currentPassword, field: .currentPassword)
@@ -116,9 +142,7 @@ struct SettingsView<ChangeServer: View>: View {
             passwordField("Confirm new password", value: $confirmPassword, field: .confirmPassword)
             Text("At least 12 characters and at most 512 bytes.").font(.caption).foregroundStyle(palette.mutedForeground)
             if let error = workspace.passwordChangeError {
-                Text(error).font(.callout).foregroundStyle(palette.destructive)
-                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.destructiveSurface, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
+                MeridianAlert(text: error, tone: .error, palette: palette)
                     .accessibilityIdentifier("passwordChangeError")
             }
             Button("Change password") {
@@ -127,7 +151,7 @@ struct SettingsView<ChangeServer: View>: View {
                 passwordFocus = nil
                 Task { await workspace.changePassword(currentPassword: current, newPassword: next, confirmPassword: confirm) }
             }
-            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
         }
         .disabled(workspace.busy)
         .onDisappear { clearPasswords() }
@@ -149,53 +173,13 @@ struct SettingsView<ChangeServer: View>: View {
         confirmPassword = ""
     }
 
-    private var appearanceMenu: some View {
-        Menu {
-            Picker("Appearance", selection: $appearance) {
-                ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    appearanceLabel.fixedSize()
-                    Spacer(minLength: 8)
-                    appearanceSelection.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    appearanceLabel
-                    appearanceSelection
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: MeridianSize.touch, alignment: .leading)
-            .padding(.horizontal, MeridianSize.space4)
-            .padding(.vertical, 6)
-            .background(palette.card, in: RoundedRectangle(cornerRadius: MeridianSize.radiusPanel))
-            .contentShape(Rectangle())
-        }
-        .accessibilityLabel("Appearance")
-        .accessibilityValue(appearance)
-        .accessibilityIdentifier("appearancePicker")
-    }
-
-    private var appearanceLabel: some View {
-        Text("Appearance").font(.headline).foregroundStyle(palette.foreground)
-    }
-
-    private var appearanceSelection: some View {
-        HStack(spacing: 6) {
-            Text(appearance)
-            Image(systemName: "chevron.up.chevron.down").font(.caption2)
-        }
-        .font(.callout)
-        .foregroundStyle(palette.accentForeground)
-    }
-
     private var accountSection: some View {
         Group {
             if let profile = workspace.profile {
                 identityCard(.owner, profile.owner)
+                Divider()
                 identityCard(.agent, profile.agent)
+                Divider()
                 backendActions
             }
         }
@@ -210,7 +194,7 @@ struct SettingsView<ChangeServer: View>: View {
     }
 
     private func identityCard(_ role: Workspace.IdentityRole, _ identity: Profile.Identity) -> some View {
-        WorkspaceCard(palette: palette) {
+        VStack(alignment: .leading, spacing: MeridianSize.space3) {
             HStack(spacing: 12) {
                 if let avatarID = identity.avatar {
                     Button { Task { await workspace.download(avatarID) } } label: {
@@ -249,18 +233,20 @@ struct SettingsView<ChangeServer: View>: View {
                 await workspace.settingsProfile(role, patch: IdentityPatch(name: name))
             }
         } label: {
-            Text("Edit \(role.rawValue) name").fixedSize(horizontal: singleLine, vertical: true)
+            Text("Edit name").fixedSize(horizontal: singleLine, vertical: true)
         }
+        .accessibilityLabel("Edit \(role.rawValue) name")
         Button {
             avatarRole = role
             picking = true
         } label: {
-            Text("Choose \(role.rawValue) avatar").fixedSize(horizontal: singleLine, vertical: true)
+            Text("Choose avatar").fixedSize(horizontal: singleLine, vertical: true)
         }
+        .accessibilityLabel("Choose \(role.rawValue) avatar")
     }
 
     private var backendActions: some View {
-        WorkspaceCard(palette: palette) {
+        VStack(alignment: .leading, spacing: MeridianSize.space3) {
             Text("Backend profiles").font(.headline).foregroundStyle(palette.foreground)
             Button("Sync agent profile", systemImage: "arrow.clockwise") { Task { await workspace.syncProfile(nil) } }
                 .buttonStyle(ActionStyle(palette: palette))
@@ -279,8 +265,7 @@ struct SettingsView<ChangeServer: View>: View {
     }
 
     private var deviceSection: some View {
-        WorkspaceCard(palette: palette) {
-            Text("Device sessions").font(.headline).foregroundStyle(palette.foreground)
+        VStack(alignment: .leading, spacing: MeridianSize.space3) {
             ForEach(workspace.devices) { device in
                 let current = device.id == workspace.device?.id
                 VStack(alignment: .leading, spacing: 4) {

@@ -29,8 +29,12 @@
 		5AD0AAB088B230C7433BD37A /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 424D84EAA492B2FE82BE021D /* InboxView.swift */; };
 		BA9D6C92182D901553FD5CD5 /* ProfileAvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45881CC54D3619663AE27056 /* ProfileAvatarView.swift */; };
 		101000000000000000000013 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000013 /* SettingsView.swift */; };
+		23A8AC8EBE95495E8D83178E /* SettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9865B625C66742FC8E797157 /* SettingsSection.swift */; };
 		101000000000000000000002 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000002 /* Workspace.swift */; };
 		F0977AF9D22AB8313DF0E142 /* ControlStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = C53259BA66B5061F656295E8 /* ControlStyles.swift */; };
+		D725C6A41E364C8E9EAF11A9 /* SelectionControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7033FD332698489C8EE0A12C /* SelectionControls.swift */; };
+		C8BD29A0C80B4C38B7B9A5CB /* FeedbackViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4197C2D05DB46B2943A34F9 /* FeedbackViews.swift */; };
+		84C15A102F264D5999036CB6 /* MeridianIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70C0D3ED1F5D4003A3316272 /* MeridianIcon.swift */; };
 		1320C52A52AF5C0B7925A83F /* EditName.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31E77CBF17D0F190040DCA9 /* EditName.swift */; };
 		101000000000000000000017 /* OrbitalInstruments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000017 /* OrbitalInstruments.swift */; };
 		4D52D7DB707169349D718839 /* WorkspaceCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B922618D77645E9D5AF54EC /* WorkspaceCard.swift */; };
@@ -78,6 +82,7 @@
 		424D84EAA492B2FE82BE021D /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "InboxView.swift"; sourceTree = "<group>"; };
 		45881CC54D3619663AE27056 /* ProfileAvatarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProfileAvatarView.swift"; sourceTree = "<group>"; };
 		102000000000000000000013 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
+		9865B625C66742FC8E797157 /* SettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsSection.swift"; sourceTree = "<group>"; };
 		102000000000000000000002 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace.swift"; sourceTree = "<group>"; };
 		102000000000000000000005 /* rothcold_mobile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "rothcold_mobile.swift"; sourceTree = "<group>"; };
 		58C6C4E16E60E8C4155E662B /* GitHub.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "GitHub.entitlements"; sourceTree = "<group>"; };
@@ -90,6 +95,9 @@
 		102000000000000000000015 /* ios-workspace-ui.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ios-workspace-ui.swift"; sourceTree = "<group>"; };
 		AE1B6F000400BC5ABB2168FC /* OnboardingVectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OnboardingVectorTests.swift"; sourceTree = "<group>"; };
 		C53259BA66B5061F656295E8 /* ControlStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControlStyles.swift"; sourceTree = "<group>"; };
+		7033FD332698489C8EE0A12C /* SelectionControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SelectionControls.swift"; sourceTree = "<group>"; };
+		F4197C2D05DB46B2943A34F9 /* FeedbackViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FeedbackViews.swift"; sourceTree = "<group>"; };
+		70C0D3ED1F5D4003A3316272 /* MeridianIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MeridianIcon.swift"; sourceTree = "<group>"; };
 		F31E77CBF17D0F190040DCA9 /* EditName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EditName.swift"; sourceTree = "<group>"; };
 		102000000000000000000017 /* OrbitalInstruments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OrbitalInstruments.swift"; sourceTree = "<group>"; };
 		6B922618D77645E9D5AF54EC /* WorkspaceCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceCard.swift"; sourceTree = "<group>"; };
@@ -311,6 +319,7 @@
 			isa = PBXGroup;
 			children = (
 				102000000000000000000013 /* SettingsView.swift */,
+				9865B625C66742FC8E797157 /* SettingsSection.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -405,6 +414,9 @@
 			isa = PBXGroup;
 			children = (
 				C53259BA66B5061F656295E8 /* ControlStyles.swift */,
+				7033FD332698489C8EE0A12C /* SelectionControls.swift */,
+				F4197C2D05DB46B2943A34F9 /* FeedbackViews.swift */,
+				70C0D3ED1F5D4003A3316272 /* MeridianIcon.swift */,
 				F31E77CBF17D0F190040DCA9 /* EditName.swift */,
 				102000000000000000000017 /* OrbitalInstruments.swift */,
 				6B922618D77645E9D5AF54EC /* WorkspaceCard.swift */,
@@ -526,8 +538,12 @@
 				5AD0AAB088B230C7433BD37A /* InboxView.swift in Sources */,
 				BA9D6C92182D901553FD5CD5 /* ProfileAvatarView.swift in Sources */,
 				101000000000000000000013 /* SettingsView.swift in Sources */,
+				23A8AC8EBE95495E8D83178E /* SettingsSection.swift in Sources */,
 				101000000000000000000002 /* Workspace.swift in Sources */,
 				F0977AF9D22AB8313DF0E142 /* ControlStyles.swift in Sources */,
+				D725C6A41E364C8E9EAF11A9 /* SelectionControls.swift in Sources */,
+				C8BD29A0C80B4C38B7B9A5CB /* FeedbackViews.swift in Sources */,
+				84C15A102F264D5999036CB6 /* MeridianIcon.swift in Sources */,
 				1320C52A52AF5C0B7925A83F /* EditName.swift in Sources */,
 				101000000000000000000017 /* OrbitalInstruments.swift in Sources */,
 				4D52D7DB707169349D718839 /* WorkspaceCard.swift in Sources */,

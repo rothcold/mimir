@@ -16,7 +16,7 @@ struct InboxView: View {
             } label: {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        InstrumentLabel(text: entry.unread ? "Unread" : "Read", palette: palette)
+                        MeridianBadge(text: entry.unread ? "Unread" : "Read", emphasized: entry.unread, palette: palette)
                         Text(entry.title).font(.headline).foregroundStyle(palette.foreground)
                         if !entry.preview.isEmpty { Text(entry.preview).font(.callout).foregroundStyle(palette.mutedForeground) }
                     }

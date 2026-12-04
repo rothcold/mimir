@@ -38,7 +38,7 @@ struct ServerAccessView<Feedback: View>: View {
 
     private var connectForm: some View {
         Group {
-            WorkspaceHeading("Connect to a server", palette: palette, section: "01 / Trusted server")
+            WorkspaceHeading("Connect to a server", palette: palette, section: "Trusted server")
             OrbitalPlate(palette: palette, label: "Meridian / Endpoint", count: 3)
             if workspace.officialSelection != nil {
                 Button("Open official workspace") {
@@ -46,7 +46,7 @@ struct ServerAccessView<Feedback: View>: View {
                     form.clearSignIn()
                     Task { await workspace.connectOfficial() }
                 }
-                .buttonStyle(ActionStyle(palette: palette, primary: true))
+                .buttonStyle(ActionStyle(palette: palette, variant: .primary))
             }
             Text("Use a private LAN or VPN address. Get the Noise public pin from your operator through a separate, trusted channel.")
                 .foregroundStyle(palette.mutedForeground)
@@ -81,7 +81,7 @@ struct ServerAccessView<Feedback: View>: View {
                 focus = nil
                 Task { await workspace.connect(address: form.address, pin: form.pin) }
             }
-            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
             .disabled(form.address.isEmpty || form.pin.isEmpty)
         }
         .disabled(workspace.busy)
@@ -90,7 +90,7 @@ struct ServerAccessView<Feedback: View>: View {
     private var signInForm: some View {
         Group {
             WorkspaceHeading(form.creatingAccount ? "Create an account" : "Sign in", palette: palette,
-                             section: workspace.isOfficialSession ? "02 / Official account" : "02 / Verified server")
+                             section: workspace.isOfficialSession ? "Official account" : "Verified server")
             selectionLabel(verified: true)
             if !workspace.isOfficialSession { selfHostedSignIn }
             else if let expiry = workspace.onboarding.usernameDeadline { GitHubUsernameForm(workspace: workspace, palette: palette, expiresAt: expiry) }
@@ -133,7 +133,7 @@ struct ServerAccessView<Feedback: View>: View {
                 form.password = ""
                 Task { await workspace.signInPassword(username: form.username, password: submitted, name: form.deviceName) }
             }
-            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
             .disabled(form.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || form.password.isEmpty ||
                       form.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -154,7 +154,7 @@ struct ServerAccessView<Feedback: View>: View {
                 form.owner = ""
                 Task { await workspace.signIn(owner: token, name: form.deviceName) }
             }
-            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
             .disabled(form.owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || form.deviceName.isEmpty)
         }
     }
@@ -176,7 +176,7 @@ struct ServerAccessView<Feedback: View>: View {
             Text("Reconnect with the same trusted pin. An interrupted send is never retried automatically.")
                 .foregroundStyle(palette.mutedForeground)
             Button("Verify and reconnect", systemImage: "checkmark.shield") { Task { await workspace.reconnect() } }
-                .buttonStyle(ActionStyle(palette: palette, primary: true))
+                .buttonStyle(ActionStyle(palette: palette, variant: .primary))
             changeServer
         }
         .disabled(workspace.busy)

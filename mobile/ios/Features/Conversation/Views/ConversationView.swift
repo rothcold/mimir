@@ -106,7 +106,7 @@ struct ConversationView<Feedback: View>: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            Button(action: back) { threadIcon("chevron.left") }
+            Button(action: back) { MeridianIcon(systemName: "chevron.left") }
                 .accessibilityLabel("Back")
                 .disabled(workspace.busy)
             VStack(alignment: .leading, spacing: 2) {
@@ -121,7 +121,7 @@ struct ConversationView<Feedback: View>: View {
                     .accessibilityIdentifier("threadHeading")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button { managesThread = true } label: { threadIcon("ellipsis") }
+            Button { managesThread = true } label: { MeridianIcon(systemName: "ellipsis") }
             .accessibilityLabel("Manage thread")
             .disabled(workspace.busy)
         }
@@ -247,7 +247,7 @@ struct ConversationView<Feedback: View>: View {
                             proxy.scrollTo(TimelineAnchor.latest, anchor: .bottom)
                         }
                     } label: {
-                        threadIcon("arrow.down")
+                        MeridianIcon(systemName: "arrow.down")
                             .background(palette.field, in: Circle())
                             .overlay { Circle().strokeBorder(palette.input).allowsHitTesting(false) }
                     }
@@ -360,10 +360,10 @@ private extension ConversationView {
                     }
                     if lazyActivity {
                         let opened = workspace.openedActivityTurns.contains(turn.id)
-                        Button("Activity", systemImage: opened ? "chevron.down" : "chevron.right") {
+                        Button {
                             Task { await workspace.toggleActivity(turnID: turn.id) }
-                        }
-                        .buttonStyle(ActionStyle(palette: palette))
+                        } label: { MeridianDisclosureLabel(title: "Activity", expanded: opened, palette: palette) }
+                        .buttonStyle(.plain)
                         .accessibilityValue(opened ? "Expanded" : "Collapsed")
                         .disabled(workspace.busy || !workspace.historyVerified)
                         if opened { ForEach(updates) { update in updateCard(update) } }
@@ -371,7 +371,7 @@ private extension ConversationView {
                         DisclosureGroup {
                             ForEach(activity) { update in updateCard(update) }
                         } label: {
-                            Text("Activity (\(activity.count))").font(.callout).frame(minHeight: 44)
+                            MeridianDisclosureLabel(title: "Activity (\(activity.count))", palette: palette)
                         }
                         ForEach(updates.filter { !$0.choices.isEmpty }) { update in updateCard(update) }
                     } else {
@@ -452,13 +452,6 @@ private extension ConversationView {
         case .answered: "Answered"
         }
     }
-}
-
-func threadIcon(_ name: String) -> some View {
-    Image(systemName: name).font(.body.weight(.medium))
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Rectangle())
-        .accessibilityHidden(true)
 }
 
 private struct MessageRow<Content: View>: View {

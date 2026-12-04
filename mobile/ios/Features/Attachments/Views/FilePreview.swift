@@ -18,7 +18,7 @@ struct FilePreview: View {
             Button("Save to Files", systemImage: "square.and.arrow.down") {
                 Task { if await authorizeExport() { exporting = true } }
             }
-            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
         }
         .presentationDetents([.fraction(0.82), .large])
         .sheet(isPresented: Binding(get: { exporting && scenePhase == .active }, set: { exporting = $0 })) {

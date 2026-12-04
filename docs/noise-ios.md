@@ -73,6 +73,8 @@ After an interrupted send, reconnect intentionally. The in-memory draft locks it
 - Native history displays independent server-recorded message, reply and activity times in the viewer’s locale and time zone, for both SQLite v8 and hosted PG 006 projections. Missing times are omitted, not fabricated. Late finals on released turns keep their own reply time. Times do not order history or acknowledge a read. Device expiry is a separate localized date.
 - Not implemented: full Web block Markdown rendering, automatic foreground alert banners, durable drafts across termination, APNs or Android. Native playback depends on system codecs.
 
+In Settings, open the sections menu beside the page heading to jump to Connection, Appearance, Profile or Device sessions. Connect agent, Email address and Password appear only when the current session supports them. Section numbers match Web and do not change when a section is absent. The Appearance picker uses the system menu and keeps the current choice on this iPhone. See the [component mapping](../COLORS.md) and [simulator captures](../designs/runtime/README.md).
+
 ## Source layout
 
 Start at `mobile/ios/App/RothcoldApp.swift` for app startup and `App/WorkspaceView.swift` for routing. Account entry and onboarding live in `Features/Auth/`; thread history and the composer live in `Features/Conversation/`. Shared Noise transport and Keychain storage are in `Core/Networking/` and `Core/Storage/`. The Xcode navigator follows the same directories as the filesystem. See the [project conventions](../AGENTS.md) when adding a feature or a test.

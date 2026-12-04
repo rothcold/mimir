@@ -118,16 +118,8 @@ struct WorkspaceSheet<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button(action: done) {
-                Text("Done")
-                    .font(.callout.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .background(palette.field, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
-                    .overlay { RoundedRectangle(cornerRadius: MeridianSize.radiusControl).strokeBorder(palette.input).allowsHitTesting(false) }
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            Button("Done", action: done)
+                .buttonStyle(ActionStyle(palette: palette, variant: .ghost, compact: true, fillsWidth: false))
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.horizontal, 16)
             .padding(.top, 22)
@@ -142,7 +134,7 @@ struct WorkspaceSheet<Content: View>: View {
         }
         .foregroundStyle(palette.body)
         .modifier(WorkspacePrivacyCover(palette: palette))
-        .presentationBackground(palette.background)
+        .presentationBackground(palette.popover)
         .presentationDragIndicator(.visible)
     }
 }

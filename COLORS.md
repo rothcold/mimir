@@ -33,13 +33,16 @@ Pencil 用 `Chart: Day/Night` 两种模式；Web 由 `color-scheme` 和 `light-d
 | :--------------------------------- | :---------------------------------------------- | :-------------------------------------- |
 | `Button/Primary, Outline, Destructive` | `components/ui/Button`，含 ghost 变体         | SwiftUI `Button` + `ActionStyle`        |
 | `Input/Default`、焦点和错误实例    | `components/ui/Input`，保留 HTML label、ref、约束 | `TextField` / `SecureField` + `InputStyle` |
-| `Card / Group`                     | `SettingsSection` 通过 `Card asChild` 输出 `section > h2`         | `WorkspaceCard`                         |
-| 目录行、未读数、当前项             | `CategoryPage`、`WorkspaceRail`、`InboxPage`   | `DirectoryView`、`CategoryView`、`InboxView` |
+| `Card / Group`、`Settings / Section` | `SettingsSection` 通过 `Card asChild` 输出 `section > h2` | `SettingsSection` 组合 `WorkspaceCard`，标题保留 VoiceOver heading 语义 |
+| `List / Indexed row`、`Command / Item`、`Badge / Status` | `CategoryPage`、shadcn Command、Badge | `MeridianListRow`、`MeridianBadge`，点击命令只更新草稿 |
 | 线程、命令、附件与审批             | `TurnArticle`、TipTap composer、附件预览        | `ConversationView`、`MessageComposer`、`FilePreview` |
 | 搜索、导航、管理与确认面板         | shadcn `Dialog` / `Sheet`、结果链接与焦点还原       | `WorkspaceSheet`、`Menu`、`confirmationDialog` |
-| 外观选择、身份与设备               | shadcn `RadioGroup`、`Select`；Settings 固定编号 01–07           | `Picker`、资料卡与设备操作              |
+| 选择、布尔开关与折叠项 | shadcn `RadioGroup`、`Select`、`Checkbox`、`Collapsible` | `MeridianPicker` 使用原生菜单列出选项；`MeridianSwitch` 保留系统开关；`MeridianDisclosureLabel` 标记活动展开状态 |
+| 图标、状态反馈与身份 | `Button`、`Alert`、`Avatar` | `MeridianIcon` 提供 44 pt 点击区；`MeridianAlert` 显示原因；`ProfileAvatarView` 保留角色裁切 |
 
 Settings 的目录和内容读取同一份分区定义，隐藏功能不重排编号。仅 Settings 分区使用 `编号 / 标题`；桌面和窄屏共用 `webTypography.section-heading`。Web 稿通过 `Settings / Section` 的标题和内容插槽、`Select / Trigger`、RadioGroup 选中/未选中和弹层实例复用控件。
+
+iPhone 的 `Components & states · iPhone` 放基础控件，`Native patterns` 放目录航图、导航、输入区和审批等组合件。业务画板只引用母组件，`Settings / Section` 的内容通过 slot 覆写。`SettingsDestination` 同时驱动原生菜单和分区：自托管使用 01、02、03、07，Hosted 按能力加入 04、05、06。设备撤销使用系统确认框，不仿制 Web 遮罩交互；触屏不引入仅靠 hover 才能发现的操作。
 
 接入和目录保留 [Meridian 品牌图形](assets/brand/)。用户头像使用圆角矩形，agent 使用六角裁切。Web 桌面侧栏在窄屏变成抽屉；iPhone 沿用逐层返回手势、安全区和系统键盘。系统 Files、GitHub 系统认证界面和 VoiceOver 保留平台语义，不制作 Web 仿件。
 

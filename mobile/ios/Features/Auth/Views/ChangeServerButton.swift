@@ -17,6 +17,6 @@ struct ChangeServerButton: View {
                 else { await workspace.changeServer() }
             }
         }
-        .buttonStyle(ActionStyle(palette: palette))
+        .buttonStyle(ActionStyle(palette: palette, variant: .ghost))
     }
 }

@@ -801,14 +801,27 @@ final class IOSWorkspaceUITests: XCTestCase {
         tap(app.buttons["Settings"], in: app)
         XCTAssertTrue(app.staticTexts["Settings"].waitForExistence(timeout: 10))
         let appearance = app.buttons["appearancePicker"]
+        XCTAssertTrue(app.staticTexts["01 / Connection"].exists)
+        XCTAssertTrue(app.staticTexts["02 / Appearance"].exists)
+        tap(app.buttons["Settings sections"], in: app)
+        XCTAssertFalse(app.buttons["04 / Connect agent"].exists)
+        XCTAssertTrue(app.buttons["07 / Device sessions"].exists)
+        tap(app.buttons["03 / Profile"], in: app)
         verifyIdentityImages(app, agent: "Kite Fixture", customOwner: true)
+        jumpToSection("01 / Connection", in: app)
+        app.swipeDown(velocity: .fast)
         capture("35-settings", app: app)
         tap(app.buttons["View owner avatar"], in: app)
         XCTAssertTrue(app.images["Image preview"].waitForExistence(timeout: 10))
         tap(app.buttons["Done"], in: app)
+        jumpToSection("02 / Appearance", in: app)
         tap(appearance, in: app)
+        capture("38-appearance-options", app: app)
         tap(app.buttons["Dark"], in: app)
+        jumpToSection("03 / Profile", in: app)
         verifyIdentityImages(app, agent: "Kite Fixture", customOwner: true)
+        jumpToSection("01 / Connection", in: app)
+        app.swipeDown(velocity: .fast)
         capture("36-settings-dark", app: app)
         tap(appearance, in: app)
         tap(app.buttons["System"], in: app)
@@ -823,6 +836,14 @@ final class IOSWorkspaceUITests: XCTestCase {
         tap(app.buttons.containing(.staticText, identifier: "Received files").firstMatch, in: app)
         verifyIdentityImages(app, agent: "Kite Renamed", customOwner: false)
         capture("08-conversation-avatar-fallback", app: app)
+    }
+
+    private func jumpToSection(_ title: String, in app: XCUIApplication) {
+        let index = app.buttons["Settings sections"]
+        for _ in 0..<8 where !index.isHittable { app.swipeDown(velocity: .fast) }
+        tap(index, in: app)
+        tap(app.buttons[title], in: app)
+        XCTAssertTrue(app.staticTexts[title].isHittable)
     }
 
     private func verifyIdentityImages(_ app: XCUIApplication, agent: String, customOwner: Bool,
@@ -911,6 +932,7 @@ private extension IOSWorkspaceUITests {
     }
     func hostedIntegration(_ app: XCUIApplication, control: URL) async throws {
         tap(app.buttons["Settings"], in: app)
+        jumpToSection("04 / Connect agent", in: app)
         let status = app.staticTexts["integrationStatus"]
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertEqual(status.label, "Not authorized.")
@@ -929,6 +951,7 @@ private extension IOSWorkspaceUITests {
         capture("41-hosted-settings-light", app: app)
         setHostedAppearance("Dark", in: app)
         XCTAssertFalse(token.exists)
+        jumpToSection("04 / Connect agent", in: app)
         capture("42-hosted-settings-dark", app: app)
         tap(app.buttons["Reconnect Hermes"], in: app)
         XCTAssertTrue(app.staticTexts["Rotate integration token?"].exists)
@@ -945,6 +968,7 @@ private extension IOSWorkspaceUITests {
         XCTAssertTrue(app.buttons["Workspace directory"].exists)
     }
     func setHostedAppearance(_ theme: String, in app: XCUIApplication) {
+        jumpToSection("02 / Appearance", in: app)
         tap(app.buttons["appearancePicker"], in: app)
         tap(app.buttons[theme], in: app)
         XCTAssertTrue(waitUntil { app.buttons["appearancePicker"].value as? String == theme })
@@ -1079,6 +1103,7 @@ private extension IOSWorkspaceUITests {
     func hostedPasswordChanges(_ app: XCUIApplication, control: URL, peerID: String, username: String,
                                password: String, newPassword: String, finalPassword: String) async throws {
         tap(app.buttons["Settings"], in: app)
+        jumpToSection("06 / Password", in: app)
         let before = try await hostedStats(control)
         let peerBefore = try await fixture(control, "device-live/\(peerID)")
         XCTAssertEqual(try JSONDecoder().decode([String: Bool].self, from: peerBefore)["live"], true)
@@ -1099,6 +1124,7 @@ private extension IOSWorkspaceUITests {
         XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10))
 
         tap(app.buttons["Settings"], in: app)
+        jumpToSection("06 / Password", in: app)
         let beforeDrop = try await hostedStats(control)
         _ = try await fixture(control, "drop-password")
         enterPasswordChange(app, current: newPassword, new: finalPassword, confirm: finalPassword)

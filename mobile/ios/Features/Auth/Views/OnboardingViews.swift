@@ -24,7 +24,7 @@ struct HostedSignup: View {
                 password = ""
                 Task { await workspace.beginSignup(username: username, password: submitted, email: email) }
             }
-            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
             .disabled(email.isEmpty || username.isEmpty || password.isEmpty)
         }
         Button("Back to sign in") { workspace.cancelOnboarding(); close() }.buttonStyle(ActionStyle(palette: palette))
@@ -72,7 +72,7 @@ struct GitHubUsernameForm: View {
         Text("Your workspace uses this name. No email address is required.").foregroundStyle(palette.mutedForeground)
         OnboardingField(label: "Site username", value: $username, palette: palette)
         Button("Create workspace") { Task { await workspace.finishGitHub(username: username) } }
-            .buttonStyle(ActionStyle(palette: palette, primary: true)).disabled(username.isEmpty)
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary)).disabled(username.isEmpty)
         Button("Cancel") { workspace.cancelOnboarding() }.buttonStyle(ActionStyle(palette: palette))
             .task(id: expiresAt) {
                 do { try await Task.sleep(for: .seconds(max(0, Double(expiresAt) - Date().timeIntervalSince1970))) }
@@ -88,8 +88,7 @@ struct AccountEmailForm: View {
     @State private var email = ""
 
     var body: some View {
-        WorkspaceCard(palette: palette) {
-            InstrumentLabel(text: "Account email", palette: palette)
+        VStack(alignment: .leading, spacing: MeridianSize.space3) {
             if let account = workspace.onboarding.accountEmail {
                 Text(verbatim: account.email ?? "No verified email").foregroundStyle(palette.body)
             }
@@ -149,7 +148,7 @@ private struct VerificationForm: View {
                 code = ""
                 Task { await verify(submitted) }
             }
-            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
             .disabled(now >= challenge.expiresAt || code.utf8.count != 8 || !code.utf8.allSatisfy { (48...57).contains($0) })
             Button(now < challenge.resendAt ? "Resend in \(challenge.resendAt - now)s" : "Resend code") {
                 code = ""

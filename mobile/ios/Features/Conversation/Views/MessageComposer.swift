@@ -128,10 +128,10 @@ struct MessageComposer: View {
 
     private var composerTools: some View {
         HStack(spacing: 0) {
-            Button { focused = false; picker = true } label: { threadIcon("paperclip") }
+            Button { focused = false; picker = true } label: { MeridianIcon(systemName: "paperclip") }
                 .accessibilityLabel("Attach files")
                 .disabled(!editable || draft.attachments.count >= 8)
-            Button { focused = false; commands = true } label: { threadIcon("command") }
+            Button { focused = false; commands = true } label: { MeridianIcon(systemName: "command") }
                 .accessibilityLabel("Slash commands")
                 .disabled(!editable)
             if scenePhase == .active && !draft.attachments.isEmpty { attachmentMenu }
@@ -141,7 +141,7 @@ struct MessageComposer: View {
 
     @ViewBuilder private var keyboardDismiss: some View {
         if focused {
-            Button { focused = false } label: { threadIcon("keyboard.chevron.compact.down") }
+            Button { focused = false } label: { MeridianIcon(systemName: "keyboard.chevron.compact.down") }
                 .foregroundStyle(palette.accentForeground)
                 .accessibilityLabel("Dismiss keyboard")
         }
@@ -149,14 +149,9 @@ struct MessageComposer: View {
 
     private func sendButton(singleLine: Bool) -> some View {
         Button(action: send) {
-            Text(sendTitle).font(.callout.weight(.semibold))
-                .fixedSize(horizontal: singleLine, vertical: true)
-                .padding(.horizontal, 10)
-                .frame(minWidth: 44, minHeight: 44)
-                .foregroundStyle(canSend ? palette.primaryForeground : palette.mutedForeground)
-                .background(canSend ? palette.primary : palette.card, in: RoundedRectangle(cornerRadius: 7))
-                .contentShape(Rectangle())
+            Text(sendTitle).fixedSize(horizontal: singleLine, vertical: true)
         }
+        .buttonStyle(ActionStyle(palette: palette, variant: .primary, compact: true, fillsWidth: false))
         .disabled(!canSend)
     }
 
@@ -175,7 +170,7 @@ struct MessageComposer: View {
 
     private var retryButton: some View {
         Button("Retry same send", action: send)
-            .buttonStyle(ActionStyle(palette: palette, primary: true))
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
             .disabled(!canSend)
     }
 
@@ -235,15 +230,7 @@ struct MessageComposer: View {
                     workspace.setText("/\(item) ", scope: scope)
                     commands = false
                 } label: {
-                    HStack(spacing: 10) {
-                        InstrumentLabel(text: indexLabel(startingAt + index), palette: palette)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("/\(item)").font(.headline.monospaced()).foregroundStyle(palette.foreground)
-                            Text(kind).font(.caption).foregroundStyle(palette.mutedForeground)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").accessibilityHidden(true)
-                    }
+                    MeridianListRow(index: startingAt + index, title: "/\(item)", detail: kind, palette: palette, command: true)
                 }
                 .accessibilityLabel("/\(item)")
                 .accessibilityValue(kind)

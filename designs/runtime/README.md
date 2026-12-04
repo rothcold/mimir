@@ -10,7 +10,7 @@
 | 分类目录   | S.01 / [I.02](../previews/meridian/ios-category.webp) | [目录](web/directory-light.webp)、[导航抽屉](web/drawer-light.webp) | [工作区](ios/directory.webp)、[分类](ios/category.webp)、[键盘](ios/category-keyboard.webp) |
 | 会话与恢复 | S.02、S.10–12 / I.03–05、I.13–16 | [桌面](web/thread-dark.webp)、[窄屏](web/thread-narrow.webp)、[命令](web/commands-light.webp) | [会话](ios/thread.webp)、[键盘](ios/thread-keyboard.webp)、[重连](ios/reconnect.webp)、[命令](ios/commands.webp) |
 | 通知与归档 | S.05、S.07 / I.06     | [收件箱](web/inbox-light.webp)、[归档](web/archive-light.webp) | [收件箱](ios/inbox.webp) |
-| 设置与身份 | [Web 稿 S.06](../web.pen)、[iOS 设计](../previews/meridian/ios-settings.webp) | [桌面设置](web/settings-light.webp)、[窄屏设置](web/settings-narrow-dark.webp) | [Light](ios/settings-light.webp)、[Dark](ios/settings-dark.webp)、[Hosted 设置](ios/hosted-settings.webp) |
+| 设置与身份 | [Web 稿 S.06](../web.pen)、[iOS 设计](../previews/meridian/ios-settings.webp) | [桌面设置](web/settings-light.webp)、[窄屏设置](web/settings-narrow-dark.webp) | [Light](ios/settings-light.webp)、[Dark](ios/settings-dark.webp)、[外观菜单](ios/appearance-options.webp)、[Hosted 设置](ios/hosted-settings.webp) |
 | 弹层与文件 | S.08、S.11 / I.11、I.15 | [搜索](web/search-dark.webp)、[管理](web/controls-dark.webp)、[附件](web/attachment-dark.webp) | [管理](ios/thread-controls.webp)、[文件](ios/file-preview.webp) |
 
 Web Hermes 的[三步配对弹层](../previews/meridian/web-pairing.webp)是 Pencil 导出，不是连接了真实 Hermes 的运行证据。原生 Hosted 的授权管理沿用服务器支持的原生路径，不新增 Web 专用的配对码流程。
@@ -20,6 +20,15 @@ Web Hermes 的[三步配对弹层](../previews/meridian/web-pairing.webp)是 Pen
 ## Web 控件迁移复查
 
 本次 Linux 复查刷新了设置、命令列表、管理弹层和默认连接页的运行图。[窄屏下拉框](web/backend-select-narrow.webp) 来自 `script/pnpm start` 的默认 `Local server` 配置和全新浏览器上下文。Settings 的真实自托管工作区显示 `01`、`02`、`03`、`07`，目录与正文一致。`SCREENSHOTS=1 script/test`、`script/test-gateway` 和 `SCREENSHOTS=1 script/test-host-onboarding-web` 已在隔离环境通过。Pencil 的检查验证了文件结构、组件引用和主题变量，未在本机编辑器中重新导出画板。
+
+## iPhone 组件对齐复查
+
+以 Web 提交 `8b1f0a1` 为参照。打开 [iPhone 稿](../mobile.pen) 的 `Components & states · iPhone` 查看基础实例，`Native patterns` 查看组合件。`I.09` 是设置首屏；`I.18` 展示外观菜单，`I.19` 展示设备撤销确认，`I.20` 展示自托管分区索引，`I.21` 展示归档开关的打开状态。Pencil 导出和上表的模拟器截图独立获取。
+
+- `script/ui-theme --check` 和 `python3 -B tests/ios_design.py` 通过。后者检查两份设计稿的七个分区标题与内容插槽，并拒绝把母组件放回 iPhone 业务页面。
+- Xcode Debug 模拟器构建及 `script/test-ios-packaging` 通过，包括设备与模拟器 Release 构建和两种部署模式的无启动参数冷启动。
+- `script/test-ios <UDID>` 仍在基线 `OnboardingVectorTests.swift` 的 `outcomes[7]` 失败。单独运行其 `tests/ios_ingress.py` 通过五个 XCTest 场景：工作区/文件、撤销/重连、时间线、分类/键盘、Hosted 设置/密码。自托管索引的缺项、跳转与外观选择也在实际应用内验证。没有改测试向量或生产配置来绕过总入口。
+- SwiftUI 公共控件继续使用系统字体样式和原生选择语义。最大辅助字号与真机 VoiceOver 未手测；上述图片是 iPhone 17e 模拟器，不是物理设备验收。
 
 ## 先前基线执行结果
 
