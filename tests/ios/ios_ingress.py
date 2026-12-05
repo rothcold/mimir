@@ -314,7 +314,7 @@ def check_category(binary, driver, simulator, output, payload):
 
 def check_hosted(harness, driver, simulator, output):
     output.mkdir()
-    fixture = Path(harness).parent / "debug" / "examples" / "hosted-ios-fixture"
+    fixture = Path(harness).parent / "debug" / "examples" / "host-ios-fixture"
     with subprocess.Popen([fixture], stdout=subprocess.PIPE, text=True) as process:
         try:
             assert process.stdout is not None and select.select([process.stdout], [], [], 5)[0], "hosted fixture did not start"

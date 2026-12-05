@@ -131,10 +131,10 @@ def main():
         scratch = Path(directory)
         check_rejected(scratch, build_env)
         subprocess.run(["cargo", "build", "--locked", "--manifest-path", "mobile/core/Cargo.toml", "--target-dir", TARGET,
-                        "--example", "hosted-ios-fixture"], env=build_env, check=True, timeout=300)
+                        "--example", "host-ios-fixture"], env=build_env, check=True, timeout=300)
         ocr = scratch / "ocr"
         subprocess.run(["xcrun", "swiftc", "-warnings-as-errors", "mobile/ios/Tests/Support/ios_packaging_ocr.swift", "-o", ocr], check=True)
-        with subprocess.Popen([TARGET / "debug/examples/hosted-ios-fixture"], env=build_env,
+        with subprocess.Popen([TARGET / "debug/examples/host-ios-fixture"], env=build_env,
                               stdout=subprocess.PIPE, text=True) as peer:
             try:
                 assert peer.stdout is not None and select.select([peer.stdout], [], [], 5)[0], "hosted fixture did not start"

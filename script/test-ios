@@ -13,7 +13,7 @@ onboarding=false
 if [ "${1-}" = --onboarding ]; then onboarding=true; shift; fi
 if [ "$#" -eq 0 ]; then script/ios-core --host-only; else script/ios-core; fi
 cargo test --locked --manifest-path mobile/core/Cargo.toml --target-dir mobile/core/target
-cargo build --locked --manifest-path mobile/core/Cargo.toml --target-dir mobile/core/target --example hosted-ios-fixture
+cargo build --locked --manifest-path mobile/core/Cargo.toml --target-dir mobile/core/target --example host-ios-fixture
 cargo build --locked --manifest-path server/Cargo.toml --target-dir server/target --bin rothcold-agent --example noise-fixture
 out="$PWD/mobile/core/target/ios-native-tests"
 generated="$PWD/mobile/ios/Generated"
@@ -23,7 +23,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D DEBUG \
     mobile/ios/Features/*/Models/*.swift mobile/ios/Features/*/ViewModels/*.swift \
     mobile/ios/Tests/UnitTests/*.swift mobile/ios/Tests/IntegrationTests/*.swift \
     mobile/core/target/debug/librothcold_mobile.a -o "$out"
-"$out" --hosted "$PWD/mobile/core/target/debug/examples/hosted-ios-fixture"
+"$out" --hosted "$PWD/mobile/core/target/debug/examples/host-ios-fixture"
 if "$onboarding"; then python3 -B tests/ios/ios_onboarding.py; fi
 artifacts="$PWD/mobile/core/target/ios-evidence-$(date +%Y%m%d-%H%M%S)-$$"
 python3 -B tests/ios/ios_ingress.py "$PWD/server/target/debug/rothcold-agent" "$out" \
