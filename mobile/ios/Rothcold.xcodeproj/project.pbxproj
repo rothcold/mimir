@@ -31,6 +31,13 @@
 		101000000000000000000013 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000013 /* SettingsView.swift */; };
 		23A8AC8EBE95495E8D83178E /* SettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9865B625C66742FC8E797157 /* SettingsSection.swift */; };
 		101000000000000000000002 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000002 /* Workspace.swift */; };
+		101000000000000000000101 /* Workspace+Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000101 /* Workspace+Account.swift */; };
+		101000000000000000000102 /* Workspace+Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000102 /* Workspace+Composer.swift */; };
+		101000000000000000000103 /* Workspace+Files.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000103 /* Workspace+Files.swift */; };
+		101000000000000000000104 /* Workspace+History.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000104 /* Workspace+History.swift */; };
+		101000000000000000000105 /* Workspace+Profile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000105 /* Workspace+Profile.swift */; };
+		101000000000000000000106 /* Workspace+Requests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000106 /* Workspace+Requests.swift */; };
+		101000000000000000000107 /* Workspace+Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000107 /* Workspace+Session.swift */; };
 		F0977AF9D22AB8313DF0E142 /* ControlStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = C53259BA66B5061F656295E8 /* ControlStyles.swift */; };
 		D725C6A41E364C8E9EAF11A9 /* SelectionControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7033FD332698489C8EE0A12C /* SelectionControls.swift */; };
 		C8BD29A0C80B4C38B7B9A5CB /* FeedbackViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4197C2D05DB46B2943A34F9 /* FeedbackViews.swift */; };
@@ -84,6 +91,13 @@
 		102000000000000000000013 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
 		9865B625C66742FC8E797157 /* SettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsSection.swift"; sourceTree = "<group>"; };
 		102000000000000000000002 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace.swift"; sourceTree = "<group>"; };
+		102000000000000000000101 /* Workspace+Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+Account.swift"; sourceTree = "<group>"; };
+		102000000000000000000102 /* Workspace+Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+Composer.swift"; sourceTree = "<group>"; };
+		102000000000000000000103 /* Workspace+Files.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+Files.swift"; sourceTree = "<group>"; };
+		102000000000000000000104 /* Workspace+History.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+History.swift"; sourceTree = "<group>"; };
+		102000000000000000000105 /* Workspace+Profile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+Profile.swift"; sourceTree = "<group>"; };
+		102000000000000000000106 /* Workspace+Requests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+Requests.swift"; sourceTree = "<group>"; };
+		102000000000000000000107 /* Workspace+Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+Session.swift"; sourceTree = "<group>"; };
 		102000000000000000000005 /* rothcold_mobile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "rothcold_mobile.swift"; sourceTree = "<group>"; };
 		58C6C4E16E60E8C4155E662B /* GitHub.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "GitHub.entitlements"; sourceTree = "<group>"; };
 		2FAD566AB97C9CDEF9AAE9BD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
@@ -336,6 +350,13 @@
 			isa = PBXGroup;
 			children = (
 				102000000000000000000002 /* Workspace.swift */,
+				102000000000000000000101 /* Workspace+Account.swift */,
+				102000000000000000000102 /* Workspace+Composer.swift */,
+				102000000000000000000103 /* Workspace+Files.swift */,
+				102000000000000000000104 /* Workspace+History.swift */,
+				102000000000000000000105 /* Workspace+Profile.swift */,
+				102000000000000000000106 /* Workspace+Requests.swift */,
+				102000000000000000000107 /* Workspace+Session.swift */,
 			);
 			path = ViewModels;
 			sourceTree = "<group>";
@@ -540,6 +561,13 @@
 				101000000000000000000013 /* SettingsView.swift in Sources */,
 				23A8AC8EBE95495E8D83178E /* SettingsSection.swift in Sources */,
 				101000000000000000000002 /* Workspace.swift in Sources */,
+				101000000000000000000101 /* Workspace+Account.swift in Sources */,
+				101000000000000000000102 /* Workspace+Composer.swift in Sources */,
+				101000000000000000000103 /* Workspace+Files.swift in Sources */,
+				101000000000000000000104 /* Workspace+History.swift in Sources */,
+				101000000000000000000105 /* Workspace+Profile.swift in Sources */,
+				101000000000000000000106 /* Workspace+Requests.swift in Sources */,
+				101000000000000000000107 /* Workspace+Session.swift in Sources */,
 				F0977AF9D22AB8313DF0E142 /* ControlStyles.swift in Sources */,
 				D725C6A41E364C8E9EAF11A9 /* SelectionControls.swift in Sources */,
 				C8BD29A0C80B4C38B7B9A5CB /* FeedbackViews.swift in Sources */,
