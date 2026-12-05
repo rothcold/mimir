@@ -20,9 +20,7 @@
 /mobile/ios/Generated/
 /.build/
 xcuserdata/
-/server/static/
 /web/dist/
-/web/rothcold-web.json
 node_modules/
 .venv/
 __pycache__/
