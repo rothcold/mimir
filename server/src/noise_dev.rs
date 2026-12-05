@@ -374,5 +374,5 @@ async fn download(
     link.control(Server::DownloadComplete).await
 }
 
-#[path = "../../tests/noise_dev.rs"]
+#[path = "../../tests/noise/noise_dev.rs"]
 mod tests;

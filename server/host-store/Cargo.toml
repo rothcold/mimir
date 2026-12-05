@@ -21,4 +21,4 @@ zeroize = "1"
 
 [[test]]
 name = "host-store-pg"
-path = "../../tests/host_store_pg.rs"
+path = "../../tests/host/host_store_pg.rs"

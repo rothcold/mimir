@@ -1,7 +1,7 @@
 mod approvals;
 mod attachments;
-mod hosted_onboarding;
-mod hosted_runtime;
+mod host_onboarding;
+mod host_runtime;
 mod noise;
 #[cfg(all(test, feature = "noise-dev"))]
 mod noise_dev;
@@ -341,7 +341,7 @@ async fn main() -> std::io::Result<()> {
     match env::var("ROTHCOLD_AGENT_MODE") {
         Err(env::VarError::NotPresent) => run_selfhost().await,
         Ok(mode) if mode == "selfhost" => run_selfhost().await,
-        Ok(mode) if mode == "hosted" => hosted_runtime::run().await,
+        Ok(mode) if mode == "hosted" => host_runtime::run().await,
         _ => Err(std::io::Error::other(
             "Set ROTHCOLD_AGENT_MODE to selfhost or hosted",
         )),

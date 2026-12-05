@@ -3,4 +3,4 @@
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="$(dirname "$(rustup which cargo)"):$PATH"
-exec python3 -B tests/ios_packaging.py "$@"
+exec python3 -B tests/ios/ios_packaging.py "$@"

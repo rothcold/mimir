@@ -12,7 +12,7 @@ script/pnpm typecheck
 script/pnpm test
 script/pnpm test:noise-codec
 script/pnpm build
-node --test tests/web-remote.mjs
+node --test tests/browser/web-remote.mjs
 cargo fmt --check --manifest-path web/noise-codec/Cargo.toml
 RUSTFLAGS='--cfg getrandom_backend="custom"' cargo clippy --locked --manifest-path web/noise-codec/Cargo.toml \
   --target wasm32-unknown-unknown --target-dir "$root/.tools/web-codec" -- -D warnings
@@ -21,11 +21,11 @@ cargo build --locked --manifest-path server/Cargo.toml --bin rothcold-agent --ex
 if [ "${SCREENSHOTS:-0}" = 1 ]; then
   export SHOTS="$root/.screenshots/web-noise"
 fi
-node tests/browser-noise.cjs
-node tests/browser-switch.cjs
+node tests/browser/browser-noise.cjs
+node tests/browser/browser-switch.cjs
 if [ "$(uname -s)" = Linux ]; then
   command -v bwrap >/dev/null || { echo 'Parallel Linux workspace coverage requires bwrap' >&2; exit 1; }
-  node tests/browser-switch.cjs --parallel-linux
+  node tests/browser/browser-switch.cjs --parallel-linux
 else
   echo 'Parallel workspace regression requires Linux network namespaces (serial A/B passed above).'
 fi

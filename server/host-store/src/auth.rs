@@ -561,5 +561,5 @@ pub(crate) fn constant_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/host_store_onboarding_transactions.rs"]
+#[path = "../../../tests/host/host_store_onboarding_transactions.rs"]
 mod onboarding_transactions_tests;

@@ -27,7 +27,7 @@ from pathlib import Path
 LOOPBACK = "127.0.0.1"
 PORT_NAMES = ("web_tls", "integration_tls", "native", "web", "integration", "ws", "native_backend")
 STAGE_REQUIRED = {
-    "rothcold-agent", "LICENSE", "adapter/stage-wheel.py", "web/server.mjs", "web/deployment.mjs", "web/default-web-config.json",
+    "rothcold-agent", "LICENSE", "adapter/stage_wheel.py", "web/server.mjs", "web/deployment.mjs", "web/default-web-config.json",
     "web/dist/index.html", "web/dist/app.js", "web/dist/app.css", "web/dist/theme.js",
     "web/dist/brand/icon-dark.svg", "web/dist/brand/icon-light.svg", "web/dist/licenses.md",
 }

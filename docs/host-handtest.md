@@ -16,7 +16,7 @@ web/deployment.mjs
 web/default-web-config.json
 web/dist/                     # built assets, LICENSE/notices as produced by the Web build
 adapter/hermes_rothcold_agent-….whl
-adapter/stage-wheel.py         # verified wheel stager from that same integrated commit
+adapter/stage_wheel.py         # verified wheel stager from that same integrated commit
 ```
 
 Only the gate owner should run `script/host-handtest manifest "$APPROVED_SHA" "$BUNDLE" "$MANIFEST"` **after** verifying the provenance and testing the binary, Web stage and wheel. The manifest is a digest record, not a signature or test. Obtain it and the commit from the owner over a trusted channel. Do not overwrite it to make a mismatched bundle pass. The harness checks every file before copying and checks the staged copies again before start; it rejects missing files, symlinks and other bundle layouts. Set `APPROVED_SHA`, `BUNDLE`, `MANIFEST`, `NODE` (absolute path) and `WORKSPACE` from those approved paths; they contain no credentials.
@@ -58,7 +58,7 @@ On a candidate with the hosted password-change capability, **Settings → Passwo
 Use the independently verified Hermes source and its existing venv; do not inspect the live profile or install to the venv. Create `hermes/home`, `hermes/profile`, `hermes/profile/plugins`, `hermes/run`, and `hermes/tmp` under the private workspace with mode `0700`. Stage the single approved wheel with the staged verifier:
 
 ```sh
-"$HERMES_SOURCE/venv/bin/python" -B -I -S "$WORKSPACE/stage/adapter/stage-wheel.py" \
+"$HERMES_SOURCE/venv/bin/python" -B -I -S "$WORKSPACE/stage/adapter/stage_wheel.py" \
     "$WORKSPACE"/stage/adapter/hermes_rothcold_agent-*.whl "$WORKSPACE/hermes/profile/plugins"
 ```
 

@@ -7,7 +7,7 @@ case $# in
 esac
 cd "$(dirname "$0")/.."
 script/ui-theme --check
-python3 -B tests/ios_design.py
+python3 -B tests/ios/ios_design.py
 export PATH="$(dirname "$(rustup which cargo)"):$PATH"
 onboarding=false
 if [ "${1-}" = --onboarding ]; then onboarding=true; shift; fi
@@ -24,7 +24,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D DEBUG \
     mobile/ios/Tests/UnitTests/*.swift mobile/ios/Tests/IntegrationTests/*.swift \
     mobile/core/target/debug/librothcold_mobile.a -o "$out"
 "$out" --hosted "$PWD/mobile/core/target/debug/examples/hosted-ios-fixture"
-if "$onboarding"; then python3 -B tests/ios_onboarding.py; fi
+if "$onboarding"; then python3 -B tests/ios/ios_onboarding.py; fi
 artifacts="$PWD/mobile/core/target/ios-evidence-$(date +%Y%m%d-%H%M%S)-$$"
-python3 -B tests/ios_ingress.py "$PWD/server/target/debug/rothcold-agent" "$out" \
+python3 -B tests/ios/ios_ingress.py "$PWD/server/target/debug/rothcold-agent" "$out" \
     "$PWD/server/target/debug/examples/noise-fixture" "$artifacts" "$@"

@@ -1,16 +1,16 @@
 //! Production Noise v1: native TCP and a loopback-only browser connector.
 mod auth;
-mod hosted;
-mod hosted_transfer;
+mod host;
+mod host_transfer;
 pub mod identity;
 mod transfer;
 mod workspace;
 
 #[cfg(all(test, target_os = "linux"))]
-#[path = "../../tests/host_m0.rs"]
+#[path = "../../tests/host/host_m0.rs"]
 mod host_m0;
 
-use crate::hosted_onboarding::HostedOnboarding;
+use crate::host_onboarding::HostedOnboarding;
 use crate::{App, Error, S, lock, only};
 use axum::{
     Router,
@@ -150,7 +150,7 @@ impl Config {
     }
 }
 
-pub(super) use hosted_transfer::recover as recover_hosted_paths;
+pub(super) use host_transfer::recover as recover_hosted_paths;
 
 pub struct Service {
     workspace: Workspace,
@@ -163,7 +163,7 @@ enum Workspace {
     Selfhost(App),
     Hosted {
         state: HostedState,
-        transfers: hosted_transfer::Transfers,
+        transfers: host_transfer::Transfers,
         onboarding: Option<Box<HostedOnboarding>>,
     },
 }
@@ -211,7 +211,7 @@ impl Service {
         Self::with_workspace(
             Workspace::Hosted {
                 state,
-                transfers: hosted_transfer::Transfers::default(),
+                transfers: host_transfer::Transfers::default(),
                 onboarding: onboarding.map(Box::new),
             },
             identity,
@@ -283,7 +283,7 @@ impl Service {
                     transfers,
                     onboarding,
                 } => {
-                    hosted::serve(
+                    host::serve(
                         state,
                         transfers,
                         onboarding.as_deref(),

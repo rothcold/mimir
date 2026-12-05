@@ -25,4 +25,4 @@ zeroize = "1"
 
 [[example]]
 name = "hosted-ios-fixture"
-path = "../../tests/hosted_ios_fixture.rs"
+path = "../../tests/host/host_ios_fixture.rs"

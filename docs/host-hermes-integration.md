@@ -1,6 +1,6 @@
 # Official Host: outbound Hermes integration v1
 
-For a new Hosted connection, see the [pairing contract](host-agent-pairing-contract.md), [release prerequisites](../hermes-adapter/connector-release.md) and [isolated acceptance test](host-agent-connect-test.md). The following environment settings are for existing manual installations; the new Web Settings panel does not display credentials.
+For a new Hosted connection, see the [pairing contract](host-agent-pairing-contract.md), [release prerequisites](../hermes-adapter/connector-release.md) and [isolated acceptance test](host-connect-test.md). The following environment settings are for existing manual installations; the new Web Settings panel does not display credentials.
 
 The `rothcold_agent` Gateway plugin runs in one of two modes. Unset `ROTHCOLD_AGENT_MODE`, or set it to `selfhost`, to keep the literal `http://127.0.0.1:8766/adapter/*` listener, exact Origin/Host, and `ROTHCOLD_AGENT_ADAPTER_TOKEN`. To select the official Host explicitly, use these settings in the intended Hermes Gateway's scoped configuration:
 

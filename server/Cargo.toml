@@ -13,15 +13,15 @@ noise-dev = []
 
 [[example]]
 name = "noise-fixture"
-path = "../tests/noise_fixture.rs"
+path = "../tests/noise/noise_fixture.rs"
 
 [[test]]
 name = "noise-v1"
-path = "../tests/noise_v1.rs"
+path = "../tests/noise/noise_v1.rs"
 
 [[test]]
-name = "hosted-bridge"
-path = "../tests/hosted_bridge.rs"
+name = "host-bridge"
+path = "../tests/host/host_bridge.rs"
 
 [dependencies]
 rothcold-host-store = { path = "host-store" }

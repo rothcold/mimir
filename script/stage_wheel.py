@@ -1,10 +1,14 @@
-"""Verify the adapter wheel allowlist and RECORD before staging (never pip-install)."""
+"""Verify the adapter wheel allowlist and RECORD before staging (never pip-install).
+
+Import `wheel_files` and `stage`, or run `python -I -S script/stage_wheel.py WHEEL PLUGINS_DIR`.
+"""
 
 import base64
 import csv
 import hashlib
 import io
 import re
+import sys
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -49,3 +53,8 @@ def stage(wheel, plugins):
     for name, body in files.items():
         (target / name).write_bytes(body)
     return len(files)
+
+
+if __name__ == '__main__':
+    wheel, plugins = map(Path, sys.argv[1:])
+    print(f'Staged {stage(wheel, plugins)} verified files from {wheel.name}')

@@ -8,7 +8,7 @@
 
 ## 这条路径验证了什么
 
-- [Rust 参考客户端](../tests/noise_dev_client.rs) 使用真实二进制 WebSocket 连接 [Axum 端点](../server/src/noise_dev.rs)。HTTP 仅用于 `/noise` 升级：精确校验本地 Host；拒绝 Origin、Cookie、Authorization、查询与文本载荷。这个无 Origin 的本地端点**故意不支持浏览器**，不存在业务 HTTP 请求、HTTP 封装或 HTTP 回退。
+- [Rust 参考客户端](../tests/noise/noise_dev_client.rs) 使用真实二进制 WebSocket 连接 [Axum 端点](../server/src/noise_dev.rs)。HTTP 仅用于 `/noise` 升级：精确校验本地 Host；拒绝 Origin、Cookie、Authorization、查询与文本载荷。这个无 Origin 的本地端点**故意不支持浏览器**，不存在业务 HTTP 请求、HTTP 封装或 HTTP 回退。
 - [共享 Rust 协议](../server/noise-protocol/src/lib.rs) 不依赖 WS、SQLite 或文件系统。锁定 Snow 0.10.0 的 RustCrypto resolver，套件为 `Noise_NK_25519_ChaChaPoly_BLAKE2s`；固定 `rothcold-agent/noise-dev/1` prologue 隔离这个实验的版本，无协商或降级。Cacophony 向量验证套件握手和首条密文，真实连接另外验证本实验的 prologue 和记录。夹具用系统随机源生成一次性服务端密钥，独立于 WS 把公开 pin 直接交给客户端；握手验证失败不发送凭据。
 - 夹具为目标 pin 单独签发随机的 32 字节设备能力。参考客户端在握手后、序列化之前核对凭据绑定的 pin 与已验证的服务端身份，即便到另一台服务端的握手本身成功，也不向它提交凭据。SQLite 只保存与 HTTP 进行域隔离、绑定该 pin 的校验值，复用现有会话过期和删除撤销机制，没有运行时签发接口或 HTTP 登录引导。未认证时不得调用业务；继续使用已打开的连接仍须在每次业务请求和每个文件块上重新检查，上传提交前在持有数据库锁时复核。这个夹具不决定以后怎样签发、配对、保存、轮换或恢复密钥与凭据。
 - 目录读取实际工作区中完整的分类／线程投影，保留归档状态；超过单条响应预算直接拒绝，不截断、不分页。记录含有版本隔离、带类型的控制字段及固定顺序的原始文件块。一条连接串行处理请求（最多 32 个）；最多 12 个已升级连接，每次收发最多等待 3 秒，连接最多 90 秒。文件块最多 32 KiB，带序号及认证标签的最大密文为 32,789 字节。

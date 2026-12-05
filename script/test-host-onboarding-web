@@ -6,7 +6,7 @@ root=$(pwd)
 [ "$#" -eq 0 ] || { echo 'Usage: script/test-host-onboarding-web' >&2; exit 1; }
 [ "$(uname -s)" = Linux ] || { echo 'Requires Linux user, mount and network namespaces.' >&2; exit 1; }
 for command in cargo certutil docker git ip mount openssl python3 tar timeout unshare; do command -v "$command" >/dev/null; done
-for file in server/src/hosted_onboarding/providers.rs tests/browser-hosted-account-switch.cjs; do
+for file in server/src/host_onboarding/providers.rs tests/browser/browser-host-account-switch.cjs; do
     test -f "$file" || { echo "Requires the integrated M3 server and Web: missing $file" >&2; exit 1; }
 done
 : "${PLAYWRIGHT_DIR:?Set PLAYWRIGHT_DIR to the installed Playwright package directory}"
@@ -46,7 +46,7 @@ build_host() {
 }
 build_host
 install -m700 "$scratch/target/debug/rothcold-agent" "$scratch/host-normal"
-python3 -B tests/host_onboarding_web.py prepare "$scratch"
+python3 -B tests/host/host_onboarding_web.py prepare "$scratch"
 build_host
 script/pnpm install --frozen-lockfile --ignore-scripts --offline
 unshare -Urn script/pnpm build  # Missing build dependencies must fail, not hit the network.
@@ -77,4 +77,4 @@ fi
 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$scratch/home" TMPDIR="$scratch/tmp" \
     PLAYWRIGHT_DIR="$playwright" CHROMIUM="$chromium" \
     timeout --kill-after=10s 4m unshare -Urnm --propagation private \
-    python3 -B "$root/tests/host_onboarding_web.py" run "$scratch" "$node" "$shots"
+    python3 -B "$root/tests/host/host_onboarding_web.py" run "$scratch" "$node" "$shots"

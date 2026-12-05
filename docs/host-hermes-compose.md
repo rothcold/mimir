@@ -1,6 +1,6 @@
 # 用 Docker Compose 启动 Hosted Hermes 测试实例
 
-这是保留给手测和已有授权的手动模式，不是普通用户的[一句话接入入口](host-agent-connect-plan.md)。每个实例只连接一个独立测试工作区，使用该工作区有权的设备通过兼容接口签发的集成令牌。新版 Web 设置页不再显示令牌。不要使用网站密码、Noise 设备凭据或个人 Hermes profile。同一 workspace 的新 Gateway 可能接管连接，使旧 Gateway 失效；不要对同一项目使用 `--scale`，也不要让两个项目使用同一个 workspace。
+这是保留给手测和已有授权的手动模式，不是普通用户的[一句话接入入口](host-connect-plan.md)。每个实例只连接一个独立测试工作区，使用该工作区有权的设备通过兼容接口签发的集成令牌。新版 Web 设置页不再显示令牌。不要使用网站密码、Noise 设备凭据或个人 Hermes profile。同一 workspace 的新 Gateway 可能接管连接，使旧 Gateway 失效；不要对同一项目使用 `--scale`，也不要让两个项目使用同一个 workspace。
 
 ## 1. 单独测试原生安装
 

@@ -158,5 +158,5 @@ fn open_bounded<T: DeserializeOwned>(
 }
 
 #[cfg(test)]
-#[path = "../../../tests/noise_dev_cacophony.rs"]
+#[path = "../../../tests/noise/noise_dev_cacophony.rs"]
 mod cacophony;

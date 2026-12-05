@@ -27,4 +27,4 @@ PY
 )
 "$test_binary" --exact noise::host_m0::official_bind_policy_does_not_change_selfhost_policy
 unshare --user --map-root-user --mount --net \
-    python3 -I tests/host_m0_netns.py "$test_binary" "$scratch"
+    python3 -I tests/host/host_m0_netns.py "$test_binary" "$scratch"

@@ -2,7 +2,7 @@
 # Run PostgreSQL tests with a disposable database, Unix socket, and no container network.
 set -eu
 cd "$(dirname "$0")/.."
-cargo test --locked --manifest-path server/Cargo.toml --test hosted-bridge --no-run
+cargo test --locked --manifest-path server/Cargo.toml --test host-bridge --no-run
 scratch=$(mktemp -d /tmp/rothcold-pg.XXXXXXXX)
 name=rothcold-host-bridge-${scratch##*.}
 container=''
@@ -27,4 +27,4 @@ for attempt in $(seq 1 60); do
     sleep 1
 done
 ROTHCOLD_HOST_TEST_PG_SOCKET="$scratch/socket" \
-    cargo test --locked --manifest-path server/Cargo.toml --test hosted-bridge
+    cargo test --locked --manifest-path server/Cargo.toml --test host-bridge

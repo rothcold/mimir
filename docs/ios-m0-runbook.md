@@ -51,7 +51,7 @@ Confirm `kill -0 "$api_pid"` succeeds and the new log says `Rothcold Agent liste
 ```sh
 python3 - <<'PY'
 import os, runpy
-runpy.run_path('tests/ios_ingress.py')['seed_workspace'](os.environ['ROTHCOLD_AGENT_OWNER_TOKEN'])
+runpy.run_path('tests/ios/ios_ingress.py')['seed_workspace'](os.environ['ROTHCOLD_AGENT_OWNER_TOKEN'])
 PY
 ```
 

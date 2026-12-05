@@ -12,7 +12,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 mkdir -m 700 "$scratch/home" "$scratch/profile" "$scratch/run" "$scratch/tmp"
 script/uv lock --check --offline --no-build
 script/uv build --offline --wheel --no-sources --out-dir "$scratch"
-"$core/venv/bin/python" -B -I -S script/stage-wheel.py "$scratch"/*.whl "$scratch/profile/plugins"
+"$core/venv/bin/python" -B -I -S script/stage_wheel.py "$scratch"/*.whl "$scratch/profile/plugins"
 cat > "$scratch/profile/config.yaml" <<'YAML'
 plugins:
   isolation: in_process
@@ -47,4 +47,4 @@ bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --tmpfs "$HOME
   --setenv TMPDIR "$scratch/tmp" --setenv CORE "$core" --setenv PYTHONPATH "$core" \
   --setenv PYTHONDONTWRITEBYTECODE 1 --setenv HF_HUB_OFFLINE 1 \
   --setenv UV_OFFLINE 1 --setenv HERMES_DISABLE_LAZY_INSTALLS 1 \
-  "$core/venv/bin/python" -B "$root/tests/hosted_real_gateway.py"
+  "$core/venv/bin/python" -B "$root/tests/host/host_real_gateway.py"

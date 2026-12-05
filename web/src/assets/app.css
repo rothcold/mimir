@@ -213,12 +213,12 @@ header {
 :where(#gate) .rename-actions {
 	margin-top: 8px;
 }
-#gate .hosted-sign-in-actions {
+#gate .host-sign-in-actions {
 	margin-top: 18px;
 	padding-top: 12px;
 	border-top: 1px solid var(--border);
 }
-.hosted-sign-in-actions > form {
+.host-sign-in-actions > form {
 	margin-top: 0;
 }
 :where(.email-code) form[hidden] {
@@ -2665,7 +2665,7 @@ header {
 		margin-top: 10px;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
-	#gate .hosted-sign-in-actions > form {
+	#gate .host-sign-in-actions > form {
 		margin-top: 0;
 	}
 	#gate .gate-field {

@@ -17,13 +17,13 @@ script/build
 (cd server && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings && cargo test --locked --bin rothcold-agent)
 script/test-noise
 cargo build --locked --manifest-path server/Cargo.toml --target-dir server/target --release --example noise-fixture
-"$py" -I -S -X pycache_prefix="$tmp/bytecode" -m compileall -q -f -o 0 hermes-adapter/rothcold_agent tests script/stage-wheel.py
-"$py" -I -S -B script/stage-wheel.py dist/*.whl "$tmp/profile/plugins"
+"$py" -I -S -X pycache_prefix="$tmp/bytecode" -m compileall -q -f -o 0 hermes-adapter/rothcold_agent tests script/stage_wheel.py
+"$py" -I -S -B script/stage_wheel.py dist/*.whl "$tmp/profile/plugins"
 install -m755 dist/rothcold-agent "$tmp/rothcold-agent"
 install -m755 server/target/release/examples/noise-fixture "$tmp/noise-fixture"
 env -i PATH=/usr/bin:/bin HOME="$tmp/home" HERMES_HOME="$tmp/profile" TMPDIR="$tmp/tmp" \
     HERMES_GATEWAY_LOCK_DIR="$tmp/run" HERMES_DISABLE_LAZY_INSTALLS=1 UV_OFFLINE=1 \
-    PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 PYTHONPATH="$tmp/profile/plugins:$core" "$py" -P -B -m unittest discover -s tests -p test_chat.py -v
+    PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 PYTHONPATH="$tmp/profile/plugins:$core" "$py" -P -B -m unittest discover -s tests/hermes -p test_chat.py -v
 
 # Web owns browser/TLS/second-workspace fixtures; no client HTTP test routes are staged here.
 if [ -z "${PLAYWRIGHT_DIR:-}" ] && command -v playwright >/dev/null; then

@@ -1,4 +1,4 @@
-export { HostedSignIn } from "./components/hosted-sign-in.tsx";
+export { HostedSignIn } from "./components/host-sign-in.tsx";
 export {
 	type GitHubCallback,
 	takeGitHubCallback,

@@ -5,7 +5,7 @@ The normal server executable implements this contract. It does not serve client 
 ## Authoritative implementation
 
 - [Shared Rust crate](../server/noise-protocol/Cargo.toml), [`v1.rs`](../server/noise-protocol/src/v1.rs): requests, replies, typed results, client handshake, proof bytes and result reader. [`lib.rs`](../server/noise-protocol/src/lib.rs) implements the common record codec. Dev exports outside `v1` are **not** production protocol.
-- [Service/connector](../server/src/noise.rs), [identity](../server/src/noise/identity.rs), [device authorization](../server/src/noise/auth.rs), [workspace](../server/src/noise/workspace.rs), [files](../server/src/noise/transfer.rs). The [fixture client](../tests/noise_fixture_client.rs) is a minimal reference for native framing and reply sequencing, not a UI/product client.
+- [Service/connector](../server/src/noise.rs), [identity](../server/src/noise/identity.rs), [device authorization](../server/src/noise/auth.rs), [workspace](../server/src/noise/workspace.rs), [files](../server/src/noise/transfer.rs). The [fixture client](../tests/noise/noise_fixture_client.rs) is a minimal reference for native framing and reply sequencing, not a UI/product client.
 - The crate can be built for `wasm32-unknown-unknown` with `getrandom`'s `wasm_js` backend (`wasm-bindgen`, Web Crypto secure randomness) and `aarch64-apple-ios`. The Web and iPhone clients provide their own thin browser and Swift/UniFFI bindings and network I/O. No fallback RNG and no old `noise-dev` or HTTP fallback.
 
 ## Connect and verify
@@ -67,5 +67,5 @@ To exercise just the Gateway's typed fixture driver with the release executable 
 
 ```sh
 cargo build --locked --release --manifest-path server/Cargo.toml --bin rothcold-agent --example noise-fixture
-python3 -B tests/noise_fixture_smoke.py server/target/release/rothcold-agent server/target/release/examples/noise-fixture
+python3 -B tests/noise/noise_fixture_smoke.py server/target/release/rothcold-agent server/target/release/examples/noise-fixture
 ```

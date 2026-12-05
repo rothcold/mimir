@@ -69,7 +69,7 @@ script/test-gateway
 After building, stage into a fresh release directory you own. `py` is a Python interpreter for staging the adapter only. The platform binary links system SQLite. Keep `LICENSE` alongside the binary. Separately stage `web/server.mjs`, `web/deployment.mjs`, and `web/default-web-config.json` together alongside a copy of the complete `web/dist/` as its `dist/` directory (including `licenses.md`). Run Node 24.13.0 on that `server.mjs` with only web settings; no Node dependencies or build are needed after staging.
 
 ```sh
-"$py" -I -S script/stage-wheel.py dist/*.whl "$release/plugins"
+"$py" -I -S script/stage_wheel.py dist/*.whl "$release/plugins"
 install -m755 dist/rothcold-agent "$release/rothcold-agent"
 install -m644 dist/LICENSE "$release/"
 "$release/rothcold-agent"
@@ -83,7 +83,7 @@ Type `/` in an empty new-thread or reply editor for the current Gateway’s **Co
 
 For the private Hosted handtest, [install the `-handtest` Hermes package](docs/hermes-native-plugin.md#private-handtest-install-the-plugin). It includes the site's and connector's public HTTPS origins; no manual profile provisioning is needed. `/connect.md` is for agents.
 
-For Hosted agent pairing, see the [connection flow (中文)](docs/host-agent-connect-plan.md) and the [isolated acceptance test](docs/host-agent-connect-test.md). Pairing is off by default. Operator installation and approval can be tested locally; installation from an ordinary chat on the pinned Hermes release has not passed. No public connector release is implied.
+For Hosted agent pairing, see the [connection flow (中文)](docs/host-connect-plan.md) and the [isolated acceptance test](docs/host-connect-test.md). Pairing is off by default. Operator installation and approval can be tested locally; installation from an ordinary chat on the pinned Hermes release has not passed. No public connector release is implied.
 
 For isolated Hosted LAN hand-tests with a manual grant, see the [Hermes Gateway Compose quickstart (中文)](docs/host-hermes-compose.md).
 

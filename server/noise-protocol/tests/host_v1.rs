@@ -262,7 +262,7 @@ fn message_times_are_optional_v1_epoch_seconds() -> TestResult {
 }
 
 #[test]
-fn hosted_onboarding_vectors_round_trip_and_prevent_pin_drift() -> TestResult {
+fn host_onboarding_vectors_round_trip_and_prevent_pin_drift() -> TestResult {
     let samples: Value = serde_json::from_str(include_str!("../vectors/host-onboarding-v1.json"))?;
     for sample in array(&samples["outcomes"])? {
         let decoded: Outcome = serde_json::from_value(sample.clone())?;

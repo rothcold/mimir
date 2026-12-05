@@ -8,7 +8,7 @@
 #     (`pm.extras.pre_pm_baseline(core)`). Do not run either sync against CORE's venv.
 #   - Warm the build metadata via `uv pip compile --no-build` on CORE's exact build-system.requires,
 #     and the wheels via `uv pip install --no-build --no-deps --require-hashes` in a scratch venv
-#     using tests/hermes_connect_pm_build_requirements.txt. Verify the release inputs before use.
+#     using tests/connect/hermes_connect_pm_build_requirements.txt. Verify the release inputs before use.
 set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
@@ -46,4 +46,4 @@ bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --tmpfs "$HOME
   --setenv TMPDIR "$scratch/tmp" --setenv CORE "$core" --setenv CONNECT_SOURCE "$root" \
   --setenv PYTHONPATH "$core" --setenv PYTHONDONTWRITEBYTECODE 1 --setenv HF_HUB_OFFLINE 1 \
   --setenv UV_OFFLINE 1 --setenv HERMES_DISABLE_LAZY_INSTALLS 1 \
-  "$core/venv/bin/python" -B "$root/tests/$driver"
+  "$core/venv/bin/python" -B "$root/tests/connect/$driver"
