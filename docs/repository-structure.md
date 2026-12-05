@@ -70,7 +70,7 @@ Browser code follows the layer rules in [AGENTS.md](../AGENTS.md).
 | `App/` | Entry point, lifecycle and root navigation. |
 | `Core/Networking/` | Noise socket, message and file transport, and onboarding responses. |
 | `Core/Storage/` | Device-only Keychain storage. |
-| `Features/<Feature>/{Views,ViewModels,Models}/` | Feature screens and state. Features are Attachments, Auth, Conversation, Directory, Inbox, Profile, Settings and Workspace. The workspace view model is split into `Workspace.swift` (state and connection) and `Workspace+<Area>.swift` extensions for session, requests, history, account, files, composer and profile. |
+| `Features/<Feature>/{Views,ViewModels,Models}/` | Feature screens and state. Features are AgentPairing, Attachments, Auth, Conversation, Directory, Inbox, Profile, Settings and Workspace. The workspace view model is split into `Workspace.swift` (state and connection) and `Workspace+<Area>.swift` extensions for session, requests, history, account, agent connection, files, composer and profile. |
 | `UI/Components/` | Reusable views and control styles. |
 | `UI/Theme/` | Palette and theme roles. |
 | `Resources/Assets.xcassets/` | Bundled artwork, linked to `assets/brand/`. |

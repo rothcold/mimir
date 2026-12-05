@@ -48,8 +48,10 @@ final class Workspace {
     var loadingEarlierHistory = false
     var historyVerified = false
     var openedActivityTurns: Set<String> = []
-    var integrationStatus: IntegrationStatus?
-    var revealedIntegrationToken: String?
+    var agentConnection: AgentConnection?
+    var agentConnectionFailed = false
+    var agentNotice: String?
+    var agentDisconnecting = false
     var passwordChangeError: String?
     var capabilities: Set<Capability> = []
     let onboarding = HostedOnboarding()
@@ -76,7 +78,6 @@ final class Workspace {
     var historyWindow: HistoryWindowState?
     var historyGeneration = 0
     var historySuspended = false
-    var integrationRevealGeneration = 0
 
     init(store: any SessionStore = SessionKeychain(), preferences: UserDefaults = .standard,
          officialConfig: OfficialServerConfig = OfficialServerConfig()) {

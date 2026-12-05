@@ -7,6 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		101000000000000000000201 /* AgentPairingMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000201 /* AgentPairingMessages.swift */; };
+		101000000000000000000202 /* AgentPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000202 /* AgentPairing.swift */; };
+		101000000000000000000203 /* HermesPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000203 /* HermesPairing.swift */; };
+		101000000000000000000204 /* AgentConnectionPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000204 /* AgentConnectionPanel.swift */; };
+		101000000000000000000205 /* HermesConnectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000205 /* HermesConnectSheet.swift */; };
+		101000000000000000000206 /* Workspace+AgentConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000206 /* Workspace+AgentConnection.swift */; };
 		101000000000000000000001 /* RothcoldApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000001 /* RothcoldApp.swift */; };
 		7E07D58430A033B8A8F9D323 /* WorkspaceBackNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B52AE0538CC920A3B12FBBBB /* WorkspaceBackNavigation.swift */; };
 		0F0F407F411CC52F163BB295 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E64D9A68FCCCE82CD5FC3D3 /* WorkspaceView.swift */; };
@@ -65,6 +71,12 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		102000000000000000000201 /* AgentPairingMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentPairingMessages.swift"; sourceTree = "<group>"; };
+		102000000000000000000202 /* AgentPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentPairing.swift"; sourceTree = "<group>"; };
+		102000000000000000000203 /* HermesPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HermesPairing.swift"; sourceTree = "<group>"; };
+		102000000000000000000204 /* AgentConnectionPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentConnectionPanel.swift"; sourceTree = "<group>"; };
+		102000000000000000000205 /* HermesConnectSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HermesConnectSheet.swift"; sourceTree = "<group>"; };
+		102000000000000000000206 /* Workspace+AgentConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+AgentConnection.swift"; sourceTree = "<group>"; };
 		102000000000000000000001 /* RothcoldApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RothcoldApp.swift"; sourceTree = "<group>"; };
 		B52AE0538CC920A3B12FBBBB /* WorkspaceBackNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceBackNavigation.swift"; sourceTree = "<group>"; };
 		7E64D9A68FCCCE82CD5FC3D3 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceView.swift"; sourceTree = "<group>"; };
@@ -123,6 +135,41 @@
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
+		103000000000000000000201 /* AgentPairing */ = {
+			isa = PBXGroup;
+			children = (
+				103000000000000000000202 /* Models */,
+				103000000000000000000203 /* ViewModels */,
+				103000000000000000000204 /* Views */,
+			);
+			path = AgentPairing;
+			sourceTree = "<group>";
+		};
+		103000000000000000000202 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000202 /* AgentPairing.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		103000000000000000000203 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000203 /* HermesPairing.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		103000000000000000000204 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000204 /* AgentConnectionPanel.swift */,
+				102000000000000000000205 /* HermesConnectSheet.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
 		103000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
@@ -163,6 +210,7 @@
 		A97F2F7AF44E31EF9CEEE362 /* Networking */ = {
 			isa = PBXGroup;
 			children = (
+				102000000000000000000201 /* AgentPairingMessages.swift */,
 				102000000000000000000003 /* NativeAPI.swift */,
 				102000000000000000000010 /* NoiseFiles.swift */,
 				102000000000000000000009 /* NoiseMessages.swift */,
@@ -183,6 +231,7 @@
 		6211FDF60122E2507D956B77 /* Features */ = {
 			isa = PBXGroup;
 			children = (
+				103000000000000000000201 /* AgentPairing */,
 				BB30E72FB3BEEC4A13B8B9FE /* Attachments */,
 				2DBFA07E633D6F5338CF866B /* Auth */,
 				B5425F076594E129406EDE70 /* Conversation */,
@@ -351,6 +400,7 @@
 			children = (
 				102000000000000000000002 /* Workspace.swift */,
 				102000000000000000000101 /* Workspace+Account.swift */,
+				102000000000000000000206 /* Workspace+AgentConnection.swift */,
 				102000000000000000000102 /* Workspace+Composer.swift */,
 				102000000000000000000103 /* Workspace+Files.swift */,
 				102000000000000000000104 /* Workspace+History.swift */,
@@ -561,6 +611,12 @@
 				101000000000000000000013 /* SettingsView.swift in Sources */,
 				23A8AC8EBE95495E8D83178E /* SettingsSection.swift in Sources */,
 				101000000000000000000002 /* Workspace.swift in Sources */,
+				101000000000000000000201 /* AgentPairingMessages.swift in Sources */,
+				101000000000000000000202 /* AgentPairing.swift in Sources */,
+				101000000000000000000203 /* HermesPairing.swift in Sources */,
+				101000000000000000000204 /* AgentConnectionPanel.swift in Sources */,
+				101000000000000000000205 /* HermesConnectSheet.swift in Sources */,
+				101000000000000000000206 /* Workspace+AgentConnection.swift in Sources */,
 				101000000000000000000101 /* Workspace+Account.swift in Sources */,
 				101000000000000000000102 /* Workspace+Composer.swift in Sources */,
 				101000000000000000000103 /* Workspace+Files.swift in Sources */,

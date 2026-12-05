@@ -12,7 +12,7 @@ struct SettingsView<ChangeServer: View>: View {
     @State private var avatarRole = Workspace.IdentityRole.owner
     @State private var revoke: Device?
     @State private var signingOut = false
-    @State private var integrationAction: IntegrationAction?
+    @State private var connectingAgent = false
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var passwordFocus: PasswordField?
     @State private var currentPassword = ""
@@ -21,16 +21,11 @@ struct SettingsView<ChangeServer: View>: View {
 
     private enum PasswordField: String { case currentPassword, newPassword, confirmPassword }
 
-    private enum IntegrationAction {
-        case rotate, revoke
-        var title: String { self == .rotate ? "Rotate integration token?" : "Revoke Hermes access?" }
-    }
-
     private var destinations: [SettingsDestination] {
         SettingsDestination.allCases.filter { section in
             switch section {
             case .profile: workspace.profile != nil
-            case .pairing: workspace.isOfficialSession && workspace.supports(.hermesIntegrationV1)
+            case .pairing: workspace.agentPairingAvailable
             case .email: workspace.isOfficialSession && (workspace.supports(.hostedAccountMetadataV1) || workspace.supports(.hostedRegistrationV1))
             case .password: workspace.isOfficialSession && workspace.supports(.changePasswordV1) &&
                 (!workspace.supports(.hostedAccountMetadataV1) || workspace.onboarding.accountEmail?.hasPassword == true)
@@ -51,6 +46,10 @@ struct SettingsView<ChangeServer: View>: View {
             } label: { MeridianIcon(systemName: "list.bullet") }
             .accessibilityLabel("Settings sections")
         }
+        // Present from the stable header so connection updates in section 04 do not dismiss the sheet.
+        .sheet(isPresented: $connectingAgent) {
+            HermesConnectSheet(workspace: workspace, palette: palette) { connectingAgent = false }
+        }
         ForEach(visibleSections) { section in
             SettingsSection(destination: section, palette: palette) {
                 switch section {
@@ -64,7 +63,7 @@ struct SettingsView<ChangeServer: View>: View {
                     MeridianPicker(title: "Appearance", options: ["System", "Light", "Dark"], selection: $appearance, palette: palette)
                         .accessibilityIdentifier("appearancePicker")
                 case .profile: accountSection
-                case .pairing: integrationSection
+                case .pairing: pairingSection
                 case .email: AccountEmailForm(workspace: workspace, palette: palette)
                 case .password: passwordSection
                 case .devices: deviceSection
@@ -73,64 +72,13 @@ struct SettingsView<ChangeServer: View>: View {
         }
     }
 
-    private var integrationSection: some View {
-        VStack(alignment: .leading, spacing: MeridianSize.space3) {
-            Text(integrationSummary).font(.callout).foregroundStyle(palette.mutedForeground)
-                .accessibilityIdentifier("integrationStatus")
-            if let token = workspace.revealedIntegrationToken {
-                Text("Copy this token to your Hermes configuration. It will not be shown again.")
-                    .font(.callout).foregroundStyle(palette.warning)
-                    .padding(10)
-                    .background(palette.warningSurface, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
-                Text(verbatim: token).font(.callout.monospaced())
-                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.field, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
-                    .accessibilityIdentifier("integrationToken")
-                Button("Copy token") {
-                    UIPasteboard.general.setItems(
-                        [[UTType.plainText.identifier: token]],
-                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
-                    )
-                }
-                .buttonStyle(ActionStyle(palette: palette))
-                Button("Hide token") { workspace.hideIntegrationToken() }
+    private var pairingSection: some View {
+        AgentConnectionPanel(workspace: workspace, palette: palette) { connection, _ in
+            if let connection, !connection.bound {
+                Button("Connect Hermes") { connectingAgent = true }
                     .buttonStyle(ActionStyle(palette: palette))
             }
-            if let status = workspace.integrationStatus {
-                if status.bound {
-                    Button("Reconnect Hermes") { integrationAction = .rotate }
-                        .buttonStyle(ActionStyle(palette: palette))
-                    Button("Revoke", role: .destructive) { integrationAction = .revoke }
-                        .buttonStyle(ActionStyle(palette: palette))
-                } else {
-                    Button("Connect Hermes") { Task { await workspace.issueIntegration() } }
-                        .buttonStyle(ActionStyle(palette: palette, variant: .primary))
-                }
-            }
         }
-        .confirmationDialog(integrationAction?.title ?? "Hermes integration", isPresented: Binding(
-            get: { integrationAction != nil }, set: { if !$0 { integrationAction = nil } }
-        ), titleVisibility: .visible, presenting: integrationAction) { action in
-            switch action {
-            case .rotate:
-                Button("Rotate integration token", role: .destructive) { Task { await workspace.issueIntegration() } }
-            case .revoke:
-                Button("Revoke Hermes access", role: .destructive) { Task { await workspace.revokeIntegration() } }
-            }
-        } message: { _ in
-            Text("The old authorization stops working. An uncertain turn is not automatically sent again.")
-        }
-        .onDisappear { workspace.hideIntegrationToken() }
-        .disabled(workspace.busy)
-    }
-
-    private var integrationSummary: String {
-        guard let status = workspace.integrationStatus else { return "Checking authorization…" }
-        guard status.bound else { return "Not authorized." }
-        guard let contact = formattedWorkspaceTime(status.lastSeen) else {
-            return "Authorized. Hermes has not contacted Host yet."
-        }
-        return "Authorized. Last contact \(contact)."
     }
 
     private var passwordSection: some View {

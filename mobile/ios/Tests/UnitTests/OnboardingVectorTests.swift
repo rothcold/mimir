@@ -23,7 +23,10 @@ extension IOSNoiseHarness {
         }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let auth = try decoder.decode(GitHubAuthorize.self, from: JSONSerialization.data(withJSONObject: outcomes[7]))
+        guard let authorize = outcomes.first(where: { $0["type"] as? String == "github_authorize" }) else {
+            throw CheckFailed(description: "Missing GitHub authorize vector")
+        }
+        let auth = try decoder.decode(GitHubAuthorize.self, from: JSONSerialization.data(withJSONObject: authorize))
         let host = "host.example.test", now = Date(timeIntervalSince1970: 1700000000)
         let intent = try GitHubIntent(auth, callbackHost: host, now: now)
         try verify((try? GitHubIntent(auth, callbackHost: "other.example.test", now: now)) == nil, "reject untrusted redirect")

@@ -33,7 +33,6 @@ extension Workspace {
     }
 
     func signOut() async {
-        hideIntegrationToken()
         await use { api in
             try await api.perform(.logout)
             await clearAuthorization(api)
@@ -89,7 +88,7 @@ extension Workspace {
         if case .thread = next {
             if case .thread = panel {} else { threadBack = panel }
         }
-        if panel == .settings && next != .settings { hideIntegrationToken(); passwordChangeError = nil; onboarding.bindingChallenge = nil }
+        if panel == .settings && next != .settings { resetAgentConnection(); passwordChangeError = nil; onboarding.bindingChallenge = nil }
         panel = next
         seen.removeAll()
         clearThreadHistory()
@@ -132,7 +131,7 @@ extension Workspace {
         switch panel {
         case .thread, .inbox:
             await use(quiet: true) { try await refreshWorkspace($0) }
-        case .settings where supports(.hermesIntegrationV1):
+        case .settings where agentPairingAvailable && !agentConnectionFailed:
             await use(quiet: true) { try await refreshWorkspace($0) }
         default:
             guard lastRefresh.duration(to: .now) >= .seconds(18) else { return }
@@ -155,7 +154,6 @@ extension Workspace {
         inbox = []
         clearThreadHistory()
         historyCache.clear()
-        hideIntegrationToken()
         discardProfileAvatars()
         suspendReadReceipts()
         dismissFile()
@@ -198,7 +196,7 @@ extension Workspace {
             backends = try await api.backends()
             devices = try await api.devices()
             if isOfficialSession && supports(.hostedAccountMetadataV1) { onboarding.accountEmail = try await api.accountEmail() }
-            if supports(.hermesIntegrationV1) { try await loadIntegrationStatus(api) }
+            if agentPairingAvailable && !agentConnectionFailed { try await loadAgentConnection(api) }
             try await loadProfileAvatars(api)
         case .directory, .category: break
         }

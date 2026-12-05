@@ -330,10 +330,10 @@ extension IOSNoiseHarness {
         try await hostedHistory(peer, workspace: workspace, api: observer)
         try await hostedHistoryRevisionPages(peer, workspace: workspace, api: observer)
         try await hostedInboxSuspension(workspace)
-        let grant = try await hostedIntegration(peer, workspace: workspace, api: observer)
+        try await hostedAgentConnection(peer, workspace: workspace)
         try await hostedPasswordChanges(peer, workspace: workspace, selection: selection, store: store,
-                                        old: original, observer: observer, grant: grant)
-        print("Hosted iOS Noise checks passed: verified account, devices, Hermes grant, history/cache/timestamps and password receipts")
+                                        old: original, observer: observer)
+        print("Hosted iOS Noise checks passed: verified account, devices, Hermes pairing, history/cache/timestamps and password receipts")
     }
 
     private static func officialAddresses(_ peer: HostedPeer) throws {
@@ -780,47 +780,89 @@ extension IOSNoiseHarness {
 }
 
 extension IOSNoiseHarness {
-    @MainActor private static func hostedIntegration(_ peer: HostedPeer, workspace: Workspace, api: NativeAPI) async throws -> String {
+    @MainActor private static func hostedAgentConnection(_ peer: HostedPeer, workspace: Workspace) async throws {
         await workspace.navigate(.settings)
-        try verify(workspace.integrationStatus?.bound == false && workspace.integrationStatus?.lastSeen == nil, "unbound Hermes status")
-        await workspace.issueIntegration()
-        guard let first = workspace.revealedIntegrationToken else { throw CheckFailed(description: "No one-time Hermes grant") }
-        try verify(workspace.integrationStatus?.bound == true && workspace.integrationStatus?.lastSeen == nil, "new grant does not imply contact")
-        try await peer.command("contact/\(first)")
-        await workspace.refreshIntegration()
-        try verify(workspace.integrationStatus?.lastSeen != nil, "verified Hermes contact updates last_seen")
-        await workspace.issueIntegration()
-        guard let rotated = workspace.revealedIntegrationToken else { throw CheckFailed(description: "No rotated grant") }
-        try verify(first != rotated && workspace.integrationStatus?.lastSeen == nil, "rotation replaces grant and clears last_seen")
-        try verify((try? await peer.command("contact/\(first)")) == nil, "old grant no longer authorizes Hermes contact")
-        workspace.hideIntegrationToken()
-        try verify(workspace.revealedIntegrationToken == nil, "hide discards one-time token")
-        await workspace.issueIntegration()
-        try verify(workspace.revealedIntegrationToken != nil, "rotating reveals only the new token")
-        await workspace.navigate(.directory)
-        try verify(workspace.revealedIntegrationToken == nil, "leaving Settings hides token")
-        await workspace.navigate(.settings)
-        await workspace.issueIntegration()
-        workspace.suspendForBackground()
-        try verify(workspace.revealedIntegrationToken == nil, "background hides token")
-        await workspace.refreshForeground()
-        await workspace.issueIntegration()
-        try await api.revokeIntegration()
+        try verify(workspace.agentPairingAvailable, "official session advertises agent pairing")
+        try verify(workspace.agentConnection?.bound == false && workspace.agentConnection?.presence == .disconnected,
+                   "unbound agent connection")
+        try verify(PairingCode.normalize(" qrst6789 ") == "QRST-6789" && !PairingCode.isValid("QRST-678O"),
+                   "connection codes normalize and reject ambiguous characters")
+
+        let unknown = HermesPairing(workspace: workspace, code: "ABCD-EFGH")
+        try await settle(unknown) { $0.phase == .unavailable }
+        try verify(unknown.phase == .unavailable && unknown.heading == "Connect Hermes", "unknown code cannot be reviewed")
+
+        try await peer.command("pair-code/WXYZ-2345/fixture-host")
+        let denied = HermesPairing(workspace: workspace, code: "WXYZ-2345")
+        try await settle(denied) { $0.preview != nil }
+        guard let first = denied.preview else { throw CheckFailed(description: "No pairing preview") }
+        try verify(first.instanceName == "Hermes · fixture-host" && first.workspace == "Fixture workspace" && !first.replacing,
+                   "preview names the agent and workspace")
+        await denied.act(.deny)
+        try verify(denied.status == .denied && denied.heading == "Pairing cancelled", "deny settles the request")
+
+        try await peer.command("pair-code/QRST-6789/fixture-host")
+        let pairing = HermesPairing(workspace: workspace, code: "QRST-6789")
+        try await settle(pairing) { $0.preview != nil }
+        await pairing.act(.allow)
+        try verify(pairing.phase == .checking && pairing.approvalAcknowledged, "allow waits for a progress receipt")
+        try await settle(pairing) { $0.status != nil }
+        try verify(pairing.status == .waiting && pairing.heading == "Allowed. Waiting for Hermes to connect…",
+                   "allowed request waits for Hermes")
         await workspace.refresh()
-        try verify(workspace.revealedIntegrationToken == nil && workspace.integrationStatus?.bound == false,
-                   "externally revoked grant is hidden on status refresh")
-        await workspace.issueIntegration()
-        await workspace.revokeIntegration()
-        try verify(workspace.revealedIntegrationToken == nil && workspace.integrationStatus?.bound == false, "revoke clears token and grant")
-        try verify(try await api.devices().count == 1, "revoking Hermes leaves device authorized")
-        await workspace.issueIntegration()
-        guard let issued = workspace.revealedIntegrationToken else { throw CheckFailed(description: "No grant for password-change proof") }
-        try await peer.command("contact/\(issued)")
-        return issued
+        try verify(workspace.agentConnection?.presence == .waiting && workspace.agentConnection?.bound == false,
+                   "workspace reports a waiting agent")
+        try await peer.command("pair-activate")
+        try await settle(pairing) { $0.status == .connected }
+        try verify(pairing.status == .connected && pairing.heading == "Hermes connected", "activated grant reports connected")
+
+        await workspace.refresh()
+        guard let bound = workspace.agentConnection, bound.bound else { throw CheckFailed(description: "No bound agent") }
+        try verify(bound.presence == .connecting && bound.lastSeen == nil && bound.reportedHostname == "fixture-host",
+                   "a new grant does not imply contact")
+        try await peer.command("contact")
+        await workspace.refresh()
+        try verify(workspace.agentConnection?.presence == .connected && workspace.agentConnection?.lastSeen != nil &&
+                   workspace.agentConnection?.sourceIp == "127.0.0.1", "verified contact updates presence and source")
+
+        await workspace.disconnectAgent(generation: "stale")
+        try verify(workspace.agentConnection?.bound == true && workspace.agentNotice == nil, "stale generation is not sent")
+        try await peer.command("pair-code/JKLM-NPQR/second-host")
+        let replacing = HermesPairing(workspace: workspace, code: "JKLM-NPQR")
+        try await settle(replacing) { $0.preview != nil }
+        try verify(replacing.preview?.replacing == true, "a second agent is shown as a replacement")
+        await replacing.act(.deny)
+
+        await workspace.disconnectAgent(generation: bound.generation)
+        try verify(workspace.agentNotice == "Agent disconnected." && workspace.agentConnection?.bound == false,
+                   "confirmed disconnect clears the agent")
+        await workspace.navigate(.directory)
+        try verify(workspace.agentConnection == nil && workspace.agentNotice == nil, "leaving Settings resets the panel")
+
+        await workspace.navigate(.settings)
+        try await peer.command("pair-code/HJKL-MNPQ/fixture-host")
+        let again = HermesPairing(workspace: workspace, code: "HJKL-MNPQ")
+        try await settle(again) { $0.preview != nil }
+        await again.act(.allow)
+        try await settle(again) { $0.status == .waiting }
+        try await peer.command("pair-activate")
+        try await peer.command("contact")
+        await workspace.refresh()
+        try verify(workspace.agentConnection?.bound == true, "agent reconnects for the password-change check")
+    }
+
+    /// Drives the pairing loop the way the sheet does, until the condition holds.
+    @MainActor private static func settle(_ pairing: HermesPairing, _ done: (HermesPairing) -> Bool) async throws {
+        for _ in 0..<60 {
+            await pairing.advance()
+            if done(pairing) { return }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw CheckFailed(description: "Pairing did not reach the expected state: \(pairing.phase)")
     }
 
     @MainActor private static func hostedPasswordChanges(_ peer: HostedPeer, workspace: Workspace, selection: ServerSelection,
-                                                       store: FixtureCredentialStore, old: String, observer: NativeAPI, grant: String) async throws {
+                                                       store: FixtureCredentialStore, old: String, observer: NativeAPI) async throws {
         let initial = try await peer.stats()["password_changes", default: 0]
         let next = " new fixture пароль ", final = " after a missing receipt ", last = " after storage uncertainty "
         try await peer.command("capabilities/account-only")
@@ -856,17 +898,19 @@ extension IOSNoiseHarness {
         try verify(independent.device.id != workspace.device?.id && authorizedDevices.count == 2, "two active device credentials before change")
         await workspace.changePassword(currentPassword: old, newPassword: next, confirmPassword: next)
         try verify(workspace.screen == .signIn && workspace.message == "Password changed. Sign in with your new password." &&
-                   workspace.device == nil && workspace.turns.isEmpty && workspace.revealedIntegrationToken == nil &&
-                   store.read(for: selection) == nil, "confirmed change clears Keychain, private state and one-time token")
+                   workspace.device == nil && workspace.turns.isEmpty && workspace.agentConnection == nil &&
+                   store.read(for: selection) == nil, "confirmed change clears Keychain, private state and agent connection")
         try await denied { _ = try await observer.devices() }
         try await denied { _ = try await other.devices() }
         await workspace.signInPassword(username: "fixture-owner", password: old, name: "Denied old")
         try verify(workspace.screen == .signIn, "old password denied after change")
         await workspace.signInPassword(username: "fixture-owner", password: next, name: "New credential")
         try verify(workspace.screen == .workspace && store.read(for: selection)?.count == 32, "new password enrolls a fresh device")
-        try await peer.command("contact/\(grant)")
+        try await peer.command("contact")
         await workspace.navigate(.settings)
-        try verify(workspace.integrationStatus?.bound == true && workspace.integrationStatus?.lastSeen != nil, "password change preserved Hermes grant")
+        await workspace.refresh()
+        try verify(workspace.agentConnection?.bound == true && workspace.agentConnection?.lastSeen != nil,
+                   "password change preserved the Hermes connection")
 
         try await peer.command("drop-password")
         let beforeLost = try await peer.stats()["password_changes", default: 0]

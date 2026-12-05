@@ -100,8 +100,7 @@ extension Workspace {
         directory = nil
         historyCache.clear()
         clearThreadHistory()
-        hideIntegrationToken()
-        integrationStatus = nil
+        resetAgentConnection()
         passwordChangeError = nil
         inboxGeneration += 1
         inbox = []

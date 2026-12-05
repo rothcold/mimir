@@ -129,6 +129,43 @@ actor NativeAPI {
         try await perform(.revokeIntegration)
     }
 
+    func agentConnection() async throws -> AgentConnection {
+        guard supports(.agentPairingV1) else { throw APIError.unsupportedCapability }
+        let connection: AgentConnection = try await call(.agentConnection, .agentConnection)
+        guard !connection.generation.isEmpty else { throw APIError.incompatible }
+        return connection
+    }
+
+    func agentDisconnect(generation: String) async throws {
+        guard supports(.agentPairingV1) else { throw APIError.unsupportedCapability }
+        try await perform(.agentDisconnect(generation: generation))
+    }
+
+    func agentPairPreview(code: String) async throws -> AgentPairPreview {
+        guard supports(.agentPairingV1) else { throw APIError.unsupportedCapability }
+        let preview: AgentPairPreview = try await call(.agentPairPreview(code: code), .agentPairPreview)
+        guard preview.userCode == code, preview.platform == "hermes", !preview.generation.isEmpty else {
+            throw APIError.incompatible
+        }
+        return preview
+    }
+
+    func agentPairDecide(code: String, generation: String, decision: AgentPairDecision) async throws {
+        guard supports(.agentPairingV1) else { throw APIError.unsupportedCapability }
+        try await perform(.agentPairDecide(code: code, generation: generation, decision: decision))
+    }
+
+    func agentPairProgress(code: String) async throws -> AgentPairStatus {
+        guard supports(.agentPairingV1) else { throw APIError.unsupportedCapability }
+        let reply: AgentPairProgressReply = try await call(.agentPairProgress(code: code), .agentPairProgress)
+        return reply.status
+    }
+
+    func agentPairCancel(code: String) async throws {
+        guard supports(.agentPairingV1) else { throw APIError.unsupportedCapability }
+        try await perform(.agentPairCancel(code: code))
+    }
+
     func call<T: Decodable & Sendable>(_ request: NativeRequest, _ kind: OutcomeKind) async throws -> T {
         try await transaction { try await $0.call(request, kind) }
     }

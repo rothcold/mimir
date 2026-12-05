@@ -4,13 +4,14 @@ struct MeridianBadge: View {
     let text: String
     let emphasized: Bool
     let palette: Palette
+    var success = false
 
     var body: some View {
         Text(verbatim: text).font(.caption.weight(.semibold))
             .padding(.horizontal, MeridianSize.space2)
             .padding(.vertical, 2)
-            .foregroundStyle(emphasized ? palette.badgeForeground : palette.mutedForeground)
-            .background(emphasized ? palette.badge : palette.muted, in: Capsule())
+            .foregroundStyle(success ? palette.success : emphasized ? palette.badgeForeground : palette.mutedForeground)
+            .background(success ? palette.successSurface : emphasized ? palette.badge : palette.muted, in: Capsule())
     }
 }
 

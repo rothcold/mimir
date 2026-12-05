@@ -1,43 +1,6 @@
 import Foundation
 
 extension Workspace {
-    func hideIntegrationToken() {
-        integrationRevealGeneration += 1
-        revealedIntegrationToken = nil
-    }
-
-    func refreshIntegration() async {
-        guard supports(.hermesIntegrationV1) else { return }
-        await use { try await loadIntegrationStatus($0) }
-    }
-
-    func loadIntegrationStatus(_ api: NativeAPI) async throws {
-        let status = try await api.integrationStatus()
-        integrationStatus = status
-        if !status.bound { hideIntegrationToken() }
-    }
-
-    func issueIntegration() async {
-        guard supports(.hermesIntegrationV1), panel == .settings, !busy else { return }
-        hideIntegrationToken()
-        await use { api in
-            let generation = integrationRevealGeneration
-            guard !historySuspended else { return }
-            let token = try await api.issueIntegration()
-            integrationStatus = IntegrationStatus(bound: true, lastSeen: nil)
-            if generation == integrationRevealGeneration, panel == .settings { revealedIntegrationToken = token }
-        }
-    }
-
-    func revokeIntegration() async {
-        guard supports(.hermesIntegrationV1), !busy else { return }
-        hideIntegrationToken()
-        await use { api in
-            try await api.revokeIntegration()
-            integrationStatus = IntegrationStatus(bound: false, lastSeen: nil)
-        }
-    }
-
     func changePassword(currentPassword: String, newPassword: String, confirmPassword: String) async {
         guard screen == .workspace, isOfficialSession, supports(.changePasswordV1), !busy else { return }
         passwordChangeError = nil

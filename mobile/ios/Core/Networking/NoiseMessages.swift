@@ -81,6 +81,9 @@ struct NativeRequest: Encodable, Sendable {
         case integrationStatus = "integration_status"
         case issueIntegration = "issue_integration"
         case revokeIntegration = "revoke_integration"
+        case agentPairPreview = "agent_pair_preview", agentPairDecide = "agent_pair_decide"
+        case agentPairProgress = "agent_pair_progress", agentPairCancel = "agent_pair_cancel"
+        case agentConnection = "agent_connection", agentDisconnect = "agent_disconnect"
         case me, logout
         case devices
         case revokeDevice = "revoke_device"
@@ -152,6 +155,9 @@ struct NativeRequest: Encodable, Sendable {
     private var filename: String?
     private var size: UInt64?
     private var mime: String?
+    private var userCode: String?
+    private var generation: String?
+    private var decision: AgentPairDecision?
 
     static var status: Self { Self(type: .status) }
     static func login(owner: String, name: String) -> Self { Self(type: .login, ownerToken: owner, name: name) }
@@ -188,6 +194,14 @@ struct NativeRequest: Encodable, Sendable {
     static var integrationStatus: Self { Self(type: .integrationStatus) }
     static var issueIntegration: Self { Self(type: .issueIntegration) }
     static var revokeIntegration: Self { Self(type: .revokeIntegration) }
+    static func agentPairPreview(code: String) -> Self { Self(type: .agentPairPreview, userCode: code) }
+    static func agentPairDecide(code: String, generation: String, decision: AgentPairDecision) -> Self {
+        Self(type: .agentPairDecide, userCode: code, generation: generation, decision: decision)
+    }
+    static func agentPairProgress(code: String) -> Self { Self(type: .agentPairProgress, userCode: code) }
+    static func agentPairCancel(code: String) -> Self { Self(type: .agentPairCancel, userCode: code) }
+    static var agentConnection: Self { Self(type: .agentConnection) }
+    static func agentDisconnect(generation: String) -> Self { Self(type: .agentDisconnect, generation: generation) }
     static func resume(pin: Data, credential: Data) -> Self {
         Self(type: .resume, pin: Array(pin), credential: Array(credential))
     }
@@ -251,6 +265,7 @@ enum OutcomeKind: String, Decodable, Sendable {
     case accountEmail = "account_email", githubAuthorize = "github_authorize", githubVerified = "github_verified"
     case passwordChanged = "password_changed", integrationStatus = "integration_status", integrationIssued = "integration_issued"
     case latestHistory = "latest_history", historyChanges = "history_changes", historyReset = "history_reset"
+    case agentPairPreview = "agent_pair_preview", agentPairProgress = "agent_pair_progress", agentConnection = "agent_connection"
 }
 
 struct Outcome<Payload: Decodable>: Decodable {
@@ -274,6 +289,7 @@ enum Capability: String, Codable, Sendable, Hashable {
     case hostedAccountV1 = "hosted_account_v1"
     case hostedRegistrationV1 = "hosted_registration_v1", hostedAccountMetadataV1 = "hosted_account_metadata_v1"
     case hermesIntegrationV1 = "hermes_integration_v1"
+    case agentPairingV1 = "agent_pairing_v1"
     case historyWindowV1 = "history_window_v1"
     case changePasswordV1 = "change_password_v1"
     case unknown

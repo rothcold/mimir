@@ -17,7 +17,7 @@ use std::{
 
 const CAPABILITIES: [Capability; 4] = [
     Capability::HostedAccountV1,
-    Capability::HermesIntegrationV1,
+    Capability::AgentPairingV1,
     Capability::HistoryWindowV1,
     Capability::ChangePasswordV1,
 ];
@@ -230,13 +230,23 @@ enum PasswordReceipt {
     Storage,
 }
 
+struct Pairing {
+    code: String,
+    instance_name: String,
+    generation: String,
+    expires_at: i64,
+    status: Option<v1::AgentPairProgress>,
+}
+
 struct Fixture {
     pin: Key,
     capabilities: Vec<Capability>,
     password: String,
     attempts: VecDeque<Instant>,
     devices: BTreeMap<Key, Device>,
-    integration: Option<String>,
+    agent: Option<String>,
+    agent_generation: u64,
+    pairing: Option<Pairing>,
     last_seen: Option<i64>,
     threads: BTreeMap<String, History>,
     inbox: Vec<Notification>,
@@ -286,7 +296,9 @@ impl Fixture {
             password: INITIAL_PASSWORD.into(),
             attempts: VecDeque::new(),
             devices: BTreeMap::new(),
-            integration: None,
+            agent: None,
+            agent_generation: 1,
+            pairing: None,
             last_seen: None,
             threads: BTreeMap::new(),
             inbox: Vec::new(),
@@ -402,9 +414,12 @@ impl Fixture {
     ) -> Result<Dispatch, AnyError> {
         let capability = match &request {
             Request::ChangePassword { .. } => Some(Capability::ChangePasswordV1),
-            Request::IntegrationStatus | Request::IssueIntegration | Request::RevokeIntegration => {
-                Some(Capability::HermesIntegrationV1)
-            }
+            Request::AgentPairPreview { .. }
+            | Request::AgentPairDecide { .. }
+            | Request::AgentPairProgress { .. }
+            | Request::AgentPairCancel { .. }
+            | Request::AgentConnection {}
+            | Request::AgentDisconnect { .. } => Some(Capability::AgentPairingV1),
             Request::LatestHistory { .. } | Request::HistoryChanges { .. } => {
                 Some(Capability::HistoryWindowV1)
             }
@@ -466,21 +481,88 @@ impl Fixture {
                     }
                 }
             }
-            Request::IntegrationStatus => Outcome::IntegrationStatus {
-                bound: self.integration.is_some(),
-                last_seen: self.last_seen,
-            },
-            Request::IssueIntegration => {
-                let token = hex(&v1::generate_keypair()?.private);
-                self.integration = Some(token.clone());
-                self.last_seen = None;
-                Outcome::IntegrationIssued { token }
+            Request::AgentConnection {} => {
+                let bound = self.agent.is_some();
+                let waiting = self.pairing.as_ref().is_some_and(|pairing| {
+                    pairing.status == Some(v1::AgentPairProgress::Waiting)
+                });
+                let presence = match (bound, self.last_seen) {
+                    (true, Some(_)) => v1::AgentPresence::Connected,
+                    (true, None) => v1::AgentPresence::Connecting,
+                    (false, _) if waiting => v1::AgentPresence::Waiting,
+                    (false, _) => v1::AgentPresence::Disconnected,
+                };
+                Outcome::AgentConnection {
+                    generation: format!("g{}", self.agent_generation),
+                    bound,
+                    instance_name: self.agent.clone(),
+                    last_seen: self.last_seen.filter(|_| bound),
+                    presence: Some(presence),
+                    source_ip: self
+                        .last_seen
+                        .filter(|_| bound)
+                        .map(|_| std::net::IpAddr::from([127, 0, 0, 1])),
+                }
             }
-            Request::RevokeIntegration => {
-                self.integration = None;
+            Request::AgentDisconnect { generation } => {
+                if self.agent.is_none() || generation != format!("g{}", self.agent_generation) {
+                    return Ok(Dispatch::Error(ErrorCode::Conflict, "Connection changed"));
+                }
+                self.agent = None;
                 self.last_seen = None;
+                self.agent_generation += 1;
                 Outcome::Ok
             }
+            Request::AgentPairPreview { user_code } => match &self.pairing {
+                Some(pairing) if pairing.code == user_code && pairing.status.is_none() => {
+                    Outcome::AgentPairPreview {
+                        instance_name: pairing.instance_name.clone(),
+                        platform: v1::AgentPairPlatform::Hermes,
+                        user_code,
+                        expires_at: pairing.expires_at,
+                        workspace: "Fixture workspace".into(),
+                        replacing: self.agent.is_some(),
+                        generation: pairing.generation.clone(),
+                    }
+                }
+                _ => return Ok(Dispatch::missing()),
+            },
+            Request::AgentPairDecide {
+                user_code,
+                generation,
+                decision,
+            } => match &mut self.pairing {
+                Some(pairing)
+                    if pairing.code == user_code
+                        && pairing.generation == generation
+                        && pairing.status.is_none() =>
+                {
+                    pairing.status = Some(match decision {
+                        v1::AgentPairDecision::Allow => v1::AgentPairProgress::Waiting,
+                        v1::AgentPairDecision::Deny => v1::AgentPairProgress::Denied,
+                    });
+                    Outcome::Ok
+                }
+                _ => return Ok(Dispatch::Error(ErrorCode::Conflict, "Pairing request changed")),
+            },
+            Request::AgentPairProgress { user_code } => match &self.pairing {
+                Some(Pairing {
+                    code,
+                    status: Some(status),
+                    ..
+                }) if *code == user_code => Outcome::AgentPairProgress { status: *status },
+                _ => return Ok(Dispatch::missing()),
+            },
+            Request::AgentPairCancel { user_code } => match &mut self.pairing {
+                Some(pairing)
+                    if pairing.code == user_code
+                        && pairing.status == Some(v1::AgentPairProgress::Waiting) =>
+                {
+                    pairing.status = Some(v1::AgentPairProgress::Denied);
+                    Outcome::Ok
+                }
+                _ => return Ok(Dispatch::Error(ErrorCode::Conflict, "Pairing already settled")),
+            },
             Request::Categories { .. } => Outcome::Categories {
                 page: page(vec![Category {
                     id: "general".into(),
@@ -719,9 +801,33 @@ impl Fixture {
             ["storage-password"] => self.password_receipt = PasswordReceipt::Storage,
             ["drop-send"] => self.drop_send_receipt = true,
             ["storage-history-changes"] => self.fail_history_changes = true,
-            ["contact", token] => {
-                if self.integration.as_deref() != Some(token) {
-                    return Err("inactive grant".into());
+            ["pair-code", code, host] => {
+                self.pairing = Some(Pairing {
+                    code: (*code).into(),
+                    instance_name: format!("Hermes · {host}"),
+                    generation: format!("p{}", self.agent_generation),
+                    // Clients compare pairing expiry with the real clock, unlike the synthetic message times.
+                    expires_at: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_secs()
+                        .try_into()
+                        .map(|now: i64| now + 600)?,
+                    status: None,
+                });
+            }
+            ["pair-activate"] => {
+                let pairing = self.pairing.as_mut().ok_or("no pairing request")?;
+                if pairing.status != Some(v1::AgentPairProgress::Waiting) {
+                    return Err("pairing is not approved".into());
+                }
+                pairing.status = Some(v1::AgentPairProgress::Connected);
+                self.agent = Some(pairing.instance_name.clone());
+                self.agent_generation += 1;
+                self.last_seen = None;
+            }
+            ["contact"] => {
+                if self.agent.is_none() {
+                    return Err("no connected agent".into());
                 }
                 self.last_seen = Some(self.time());
             }
