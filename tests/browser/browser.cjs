@@ -256,7 +256,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   }
   await page.reload();
   await page.getByRole('heading', {name:'General',exact:true}).waitFor();
-  const video = path.join(__dirname, 'fixtures', 'video.webm');
+  const video = path.join(__dirname, '..', 'fixtures', 'video.webm');
   const markup = Buffer.from('<!doctype html><h1>Download only</h1>');
   const tray = page.getByRole('list', {name:'Pending attachments'});
   const sent = page.getByRole('list', {name:'Message attachments'});
@@ -351,8 +351,8 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await post('connect', {});
   await complete(original, 'The attachments reached the gateway.', 'Fixture commentary');
   await page.getByText('The attachments reached the gateway.', {exact:true}).waitFor();
-  const ownerPortrait = path.join(__dirname, 'fixtures', 'owner-avatar.png');
-  const agentPortrait = path.join(__dirname, 'fixtures', 'agent-avatar.png');
+  const ownerPortrait = path.join(__dirname, '..', 'fixtures', 'owner-avatar.png');
+  const agentPortrait = path.join(__dirname, '..', 'fixtures', 'agent-avatar.png');
   const backendAvatar = await fixture.avatar(await readFile(agentPortrait));
   await post('profile', {backend:'hermes',kind:'hermes',name:'Passive fixture Hermes',avatar:backendAvatar.id});
   await page.getByRole('link', {name:'Settings',exact:true}).click();

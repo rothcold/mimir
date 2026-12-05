@@ -4,7 +4,7 @@ const { mkdir, readFile } = require('node:fs/promises');
 const path = require('node:path');
 const { test } = require('node:test');
 
-const root = path.join(__dirname, '..');
+const root = path.join(__dirname, '..', '..');
 const fromWeb = createRequire(path.join(root, 'web', 'package.json'));
 const fromVite = createRequire(fromWeb.resolve('vite/package.json'));
 const { build } = fromVite('esbuild');

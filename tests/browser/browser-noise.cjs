@@ -13,7 +13,7 @@ const { createInterface } = require("node:readline");
 const { chromium } = require(process.env.PLAYWRIGHT_DIR || "playwright");
 const { checkAppearanceSettings, themeScreens } = require("./browser-theme.cjs");
 
-const root = path.resolve(__dirname, "..");
+const root = path.resolve(__dirname, "..", "..");
 const adapter = "http://127.0.0.1:8766";
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const token = () => randomBytes(32).toString("hex");

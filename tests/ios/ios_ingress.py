@@ -132,7 +132,7 @@ def seed_simulator(driver, env, adapter, artifacts, manifest=None):
     client = fixture_client(driver, env, "Simulator seeder")
     try:
         identities = {}
-        fixtures = Path(__file__).with_name("fixtures")
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
         for role, name in (("owner", "Mira Fixture"), ("agent", "Kite Fixture")):
             data = (fixtures / f"{role}-avatar.png").read_bytes()
             avatar = client.call("fixture_upload", purpose="avatar", filename=f"fixture-{role}.png", bytes=list(data))["attachment"]

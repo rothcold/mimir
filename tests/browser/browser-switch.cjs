@@ -12,7 +12,7 @@ const { choose, freePort, listen, publicIngress, ready, signIn } = require('./br
 const { chromium } = require(process.env.PLAYWRIGHT_DIR || 'playwright');
 const { themeScreens } = require('./browser-theme.cjs');
 
-const root = path.resolve(__dirname, '..');
+const root = path.resolve(__dirname, '..', '..');
 const token = () => randomBytes(32).toString('hex');
 const stop = async (child) => {
   if (!child || child.exitCode !== null || child.signalCode) return;

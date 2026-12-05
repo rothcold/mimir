@@ -44,7 +44,7 @@ async function run() {
       await page.getByRole('button', {name:`Save ${role} name`}).click();
       // Saving a name remounts the identity editor. Wait for the committed name before uploading.
       const card = page.locator('.profile-identity').filter({has:page.getByRole('button',{name:`Save ${role} name`})});
-      await card.locator('input[type=file]:enabled').setInputFiles(path.join(__dirname, 'fixtures', `${role.toLowerCase()}-avatar.png`));
+      await card.locator('input[type=file]:enabled').setInputFiles(path.join(__dirname, '..', 'fixtures', `${role.toLowerCase()}-avatar.png`));
       await page.getByRole('button', {name:`Remove ${role} avatar`}).waitFor();
     }
     await page.goto(`${origin}/#channel/general`);
