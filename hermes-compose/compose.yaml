@@ -1,15 +1,11 @@
 services:
   gateway:
-    image: "nousresearch/hermes-agent:v0.23.3@\
-      sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355"
-    # Use the image's wrapped-runtime bootstrap, not s6 profile reconciliation.
-    # The image still initializes /opt/data and drops this command to hermes.
-    init: true
+    extends:
+      file: compose.runtime.yaml
+      service: hermes
     command: ["python", "/opt/rothcold/start-gateway.py"]
     restart: unless-stopped
     environment:
-      HERMES_DASHBOARD: "0"
-      API_SERVER_ENABLED: "false"
       ROTHCOLD_AGENT_MODE: hosted
       ROTHCOLD_AGENT_ALLOWED_USERS: owner
       ROTHCOLD_AGENT_INTEGRATION_ENDPOINT: >-
@@ -18,25 +14,6 @@ services:
         ${ROTHCOLD_AGENT_INTEGRATION_TOKEN:?Set the workspace integration token}
       MINIMAX_API_KEY: ${MINIMAX_API_KEY:?Set the MiniMax global API key}
     volumes:
-      - profile:/opt/data
-      - type: bind
-        source: ./.staged/plugins/rothcold_agent
-        target: /opt/data/plugins/rothcold_agent
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${ROTHCOLD_CA_FILE:?Set the path to the public CA certificate}
-        target: /opt/rothcold/ca.crt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./config.yaml
-        target: /opt/rothcold/config.yaml
-        read_only: true
-        bind:
-          create_host_path: false
       - type: bind
         source: ./start-gateway.py
         target: /opt/rothcold/start-gateway.py

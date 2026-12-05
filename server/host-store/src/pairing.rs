@@ -9,7 +9,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use postgres::Transaction;
 use rothcold_noise_protocol::{
     Key,
-    v1::{AgentPairDecision, AgentPairProgress},
+    v1::{AgentPairDecision, AgentPairProgress, AgentPresence},
 };
 use std::net::IpAddr;
 use uuid::Uuid;
@@ -46,6 +46,8 @@ pub struct AgentConnection {
     pub bound: bool,
     pub instance_name: Option<String>,
     pub last_seen: Option<i64>,
+    pub presence: AgentPresence,
+    pub source_ip: Option<IpAddr>,
 }
 
 impl Store {
@@ -66,6 +68,7 @@ impl Store {
             } else {
                 tx.batch_execute(include_str!("../pairing/001.sql"))?;
             }
+            tx.batch_execute(include_str!("../pairing/002.sql"))?;
             Ok(())
         })?;
         self.pairing = true;
@@ -114,7 +117,18 @@ impl Store {
     }
 
     pub fn start_pair(&mut self, name: &str) -> Result<PairStart> {
+        self.start_or_replace_pair(name, None)
+    }
+
+    pub fn start_or_replace_pair(
+        &mut self,
+        name: &str,
+        previous_device: Option<&str>,
+    ) -> Result<PairStart> {
         self.pairing_enabled()?;
+        let previous = previous_device
+            .map(|v| verifier(b"pairing-device", v))
+            .transpose()?;
         let name = name.trim();
         if name.is_empty()
             || name.chars().count() > 80
@@ -129,6 +143,16 @@ impl Store {
             tx.query_one("SELECT pg_advisory_xact_lock(41351329266232510)", &[])?;
             let time = now();
             tx.execute("DELETE FROM rothcold_host.agent_pairs WHERE expires_at<=$1", &[&(time - 3600)])?;
+            if let Some(previous) = previous {
+                // Serialize with poll/approval/activation. Never rotate an activated grant, even
+                // if the activation response has not yet reached Hermes. A retained expired row
+                // lets a later deliberate retry recover from a lost replacement response.
+                let row = tx.query_opt("SELECT id,status FROM rothcold_host.agent_pairs WHERE device_verifier=$1 FOR UPDATE", &[&&previous[..]])?.ok_or(Error::Unauthorized)?;
+                if row.get::<_, &str>(1) == "activated" { return Err(CHANGED); }
+                let id: Uuid = row.get(0);
+                tx.execute("DELETE FROM rothcold_host.agent_pair_previews WHERE pair=$1", &[&id])?;
+                tx.execute("UPDATE rothcold_host.agent_pairs SET expires_at=LEAST(expires_at,$2), status=CASE WHEN account IS NULL THEN 'pending' ELSE 'superseded' END, candidate_verifier=NULL WHERE id=$1", &[&id,&time])?;
+            }
             let count: i64 = tx.query_one("SELECT count(*) FROM rothcold_host.agent_pairs WHERE expires_at>$1 AND status IN ('pending','approved','claimed')", &[&time])?.get(0);
             if count >= 512 { return Err(Error::RateLimited); }
             for _ in 0..4 {
@@ -248,9 +272,30 @@ impl Store {
     pub fn agent_connection(&mut self, scope: &DeviceScope) -> Result<AgentConnection> {
         self.pairing_enabled()?;
         self.with_device(scope, |tx| {
-            let (generation, bound, last_seen) = grant_state(tx)?;
-            let instance_name = tx.query_opt("SELECT instance_name FROM rothcold_host.agent_pair_connections WHERE account=$1 AND generation=$2", &[&scope.account().as_uuid(), &generation])?.map(|r| r.get(0));
-            Ok(AgentConnection { generation: management_generation(scope, generation), bound, instance_name, last_seen })
+            let time = now();
+            let row = tx.query_one(
+                "SELECT i.generation, i.verifier IS NOT NULL AS bound, i.last_seen, i.consumer_seen,
+                        NULLIF(c.instance_name,'') AS name, c.polled_at, i.connection IS NOT NULL AS consumer,
+                        COALESCE(c.ready_epoch=i.epoch,false) AS ready,
+                        CASE WHEN c.ready_epoch=i.epoch THEN c.source_ip END AS ip,
+                        EXISTS (SELECT 1 FROM rothcold_host.agent_pairs p JOIN host_devices d ON d.id=p.approving_device
+                                WHERE p.account=$1 AND p.observed_generation=i.generation AND d.expires_at>$2
+                                  AND p.status IN ('approved','claimed') AND p.expires_at>$2) AS waiting
+                   FROM host_integration i LEFT JOIN rothcold_host.agent_pair_connections c
+                     ON c.account=$1 AND c.generation=i.generation WHERE i.singleton",
+                &[&scope.account().as_uuid(), &time],
+            )?;
+            let bound = row.get("bound");
+            let recent = |key| row.get::<_, Option<i64>>(key).is_some_and(|at| at >= time - 30);
+            let presence = match (bound, row.get("consumer"), row.get("ready")) {
+                (false, _, _) if row.get("waiting") => AgentPresence::Waiting,
+                (false, _, _) => AgentPresence::Disconnected,
+                (true, true, true) if recent("polled_at") => AgentPresence::Connected,
+                (true, true, false) if recent("consumer_seen") => AgentPresence::Connecting,
+                _ => AgentPresence::Offline,
+            };
+            Ok(AgentConnection { generation: management_generation(scope, row.get("generation")), bound,
+                instance_name: row.get("name"), last_seen: row.get("last_seen"), presence, source_ip: row.get("ip") })
         })
     }
 
@@ -362,6 +407,15 @@ pub(crate) fn activate_candidate(
 }
 
 pub(crate) fn ready(tx: &mut Transaction<'_>, integration: &Integration) -> Result<()> {
-    tx.execute("UPDATE rothcold_host.agent_pair_connections SET ready_epoch=$3 WHERE account=$1 AND generation=$2 AND ready_epoch IS DISTINCT FROM $3", &[&integration.account().as_uuid(), &integration.generation, &integration.epoch])?;
+    // Only the successful normal claim transaction can publish presence. A manual grant has no pairing label.
+    tx.execute(
+        "INSERT INTO rothcold_host.agent_pair_connections AS c
+             (account,generation,instance_name,ready_epoch,polled_at,source_ip) VALUES ($1,$2,'',$3,$4,$5)
+         ON CONFLICT (account) DO UPDATE SET ready_epoch=EXCLUDED.ready_epoch,
+             polled_at=EXCLUDED.polled_at, source_ip=EXCLUDED.source_ip
+         WHERE c.generation=EXCLUDED.generation AND (c.ready_epoch,c.polled_at,c.source_ip)
+             IS DISTINCT FROM (EXCLUDED.ready_epoch,EXCLUDED.polled_at,EXCLUDED.source_ip)",
+        &[&integration.account().as_uuid(), &integration.generation, &integration.epoch, &now(), &integration.source_ip],
+    )?;
     Ok(())
 }

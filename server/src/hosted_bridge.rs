@@ -6,7 +6,7 @@ use crate::host_state::{ApprovalCard, DeliveryPoll, HostedError, HostedState, Ho
 use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderMap, HeaderName, StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -16,7 +16,11 @@ use rothcold_host_store::{DirectoryCommand, DirectoryResult, Integration, Integr
 use rothcold_noise_protocol::v1::{SlashCatalog, UpdateKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -30,6 +34,7 @@ const INVALID: HostedError = HostedError::Invalid("Invalid integration request")
 struct Bridge {
     host: HostedState,
     authority: Authority,
+    trusted_peer_header: bool,
     bodies: Arc<Semaphore>,
     pairing_bodies: Arc<Semaphore>,
     uploads: Arc<Semaphore>,
@@ -37,10 +42,11 @@ struct Bridge {
 }
 
 /// Serve only on its dedicated private listener, behind the configured HTTPS ingress.
-pub fn router(host: HostedState, authority: Authority) -> Router {
+pub fn router(host: HostedState, authority: Authority, trusted_peer_header: bool) -> Router {
     let bridge = Bridge {
         host,
         authority,
+        trusted_peer_header,
         bodies: Arc::new(Semaphore::new(8)),
         pairing_bodies: Arc::new(Semaphore::new(2)),
         uploads: Arc::new(Semaphore::new(2)),
@@ -185,6 +191,11 @@ async fn command(State(state): State<Bridge>, req: Request) -> Result<Json<Value
         .bodies
         .try_acquire()
         .map_err(|_| Failure(StatusCode::TOO_MANY_REQUESTS))?;
+    let peer = if path == "/integration/v1/claim" && state.host.pairing_origin().is_some() {
+        observed_peer(&req, state.trusted_peer_header)
+    } else {
+        None
+    };
     let body = read_body(req.into_body(), JSON_LIMIT).await?;
     if let Some(token) = token {
         let input: Connect = decode(&body)?;
@@ -201,9 +212,30 @@ async fn command(State(state): State<Bridge>, req: Request) -> Result<Json<Value
     let input = Command::decode(&path, &body)?;
     let value = state
         .host
-        .run(move |host| input.run(host, credentials))
+        .run(move |host| input.run(host, credentials, peer))
         .await?;
     Ok(Json(value))
+}
+
+// Never display the loopback proxy as the agent, or trust an arbitrary forwarding header.
+fn observed_peer(req: &Request, trusted_header: bool) -> Option<IpAddr> {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()?
+        .0
+        .ip()
+        .to_canonical();
+    if !peer.is_loopback() {
+        return Some(peer);
+    }
+    if !trusted_header {
+        return None;
+    }
+    let header = HeaderName::from_static("x-rothcold-connector-ip");
+    one(req.headers(), &header)?
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| ip.to_canonical())
 }
 
 fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, HostedError> {
@@ -359,7 +391,12 @@ impl Command {
         })
     }
 
-    fn run(self, host: &mut HostedStore, credentials: Credentials) -> Result<Value, HostedError> {
+    fn run(
+        self,
+        host: &mut HostedStore,
+        credentials: Credentials,
+        peer: Option<IpAddr>,
+    ) -> Result<Value, HostedError> {
         // Unlike every other operation, a final is checked against the original stored claim
         // rather than the current consumer. A same-generation reconnect must not take it over.
         if let Self::Final(v) = self {
@@ -378,6 +415,7 @@ impl Command {
                 backend: Hermes::Hermes,
                 approvals,
             }) => {
+                let integration = integration.with_observed_ip(peer);
                 return Ok(match host.poll_delivery(&integration, approvals)? {
                     DeliveryPoll::Approval(decision) => {
                         json!({"approval": decision.id, "chat": decision.chat, "choice": decision.choice})
@@ -454,5 +492,35 @@ fn workspace_result(result: DirectoryResult) -> Value {
         }),
         DirectoryResult::Category(item) => json!({"id": item.id}),
         DirectoryResult::Thread(item) => json!({"id": item.id}),
+    }
+}
+
+#[cfg(test)]
+mod peer_tests {
+    use super::*;
+
+    #[test]
+    fn display_ip_requires_one_attested_address_from_the_trusted_proxy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut req = Request::builder()
+            .header("x-forwarded-for", "192.0.2.10")
+            .body(Body::empty())?;
+        req.extensions_mut()
+            .insert(ConnectInfo("127.0.0.1:4211".parse::<SocketAddr>()?));
+        assert_eq!(observed_peer(&req, true), None);
+        req.headers_mut()
+            .insert("x-rothcold-connector-ip", "2001:db8::a".parse()?);
+        assert_eq!(observed_peer(&req, false), None);
+        assert_eq!(observed_peer(&req, true), Some("2001:db8::a".parse()?));
+        req.headers_mut()
+            .append("x-rothcold-connector-ip", "192.0.2.1".parse()?);
+        assert_eq!(observed_peer(&req, true), None);
+        req.headers_mut()
+            .insert("x-rothcold-connector-ip", "not-an-IP".parse()?);
+        assert_eq!(observed_peer(&req, true), None);
+        req.extensions_mut()
+            .insert(ConnectInfo("192.0.2.11:4211".parse::<SocketAddr>()?));
+        assert_eq!(observed_peer(&req, true), Some("192.0.2.11".parse()?));
+        Ok(())
     }
 }

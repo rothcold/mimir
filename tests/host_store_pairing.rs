@@ -4,7 +4,9 @@ use rothcold_host_store::{
     pairing::PairPoll,
     postgres::{Config, NoTls},
 };
-use rothcold_noise_protocol::v1::{AgentPairDecision as Decision, AgentPairProgress as Progress};
+use rothcold_noise_protocol::v1::{
+    AgentPairDecision as Decision, AgentPairProgress as Progress, AgentPresence,
+};
 use std::sync::{Arc, Barrier};
 use uuid::Uuid;
 
@@ -148,6 +150,8 @@ fn agent_pairing_candidate_replaces_only_on_normal_connect_and_fences_current_cl
     assert_ne!(old_generation, activation.generation);
     assert_eq!(activation.instance_name.as_deref(), Some("New laptop"));
     assert!(activation.last_seen.is_some());
+    assert_eq!(activation.presence, AgentPresence::Connecting);
+    assert!(activation.source_ip.is_none());
     assert_eq!(
         store.pair_progress(&owner.scope, &pair.user_code)?,
         Progress::Connecting
@@ -179,7 +183,10 @@ fn agent_pairing_candidate_replaces_only_on_normal_connect_and_fences_current_cl
         store.poll_integration(&push_lease),
         Err(Error::Unauthorized)
     ));
-    let current_lease = store.authenticate_integration(&token, &current)?;
+    let ip = "2001:db8::17".parse()?;
+    let current_lease = store
+        .authenticate_integration(&token, &current)?
+        .with_observed_ip(Some(ip));
     assert!(
         matches!(
             store.poll_integration(&current_lease)?,
@@ -191,7 +198,26 @@ fn agent_pairing_candidate_replaces_only_on_normal_connect_and_fences_current_cl
         store.pair_progress(&owner.scope, &pair.user_code)?,
         Progress::Connected
     );
+    let live = store.agent_connection(&owner.scope)?;
+    assert_eq!(
+        (live.presence, live.source_ip),
+        (AgentPresence::Connected, Some(ip))
+    );
+    assert!(store.agent_connection(&other.scope)?.source_ip.is_none());
+    config.connect(NoTls)?.execute(
+        "UPDATE rothcold_host.agent_pair_connections SET polled_at=polled_at-31 WHERE account=$1",
+        &[&owner.scope.account().as_uuid()],
+    )?;
+    assert_eq!(
+        store.agent_connection(&owner.scope)?.presence,
+        AgentPresence::Offline
+    );
     store.agent_disconnect(&owner.scope, &activation.generation)?;
+    let removed = store.agent_connection(&owner.scope)?;
+    assert_eq!(
+        (removed.presence, removed.source_ip),
+        (AgentPresence::Disconnected, None)
+    );
     assert_eq!(
         store.pair_progress(&owner.scope, &pair.user_code)?,
         Progress::Superseded
@@ -201,6 +227,69 @@ fn agent_pairing_candidate_replaces_only_on_normal_connect_and_fences_current_cl
         Err(Error::Unauthorized)
     ));
     store.check_integration(&other_lease)?;
+    Ok(())
+}
+
+#[test]
+fn connector_refresh_invalidates_wrong_account_request_and_requires_fresh_approval() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account(USER, PASSWORD)?;
+    let wrong = store.login_native(&PIN, USER, PASSWORD, "first device")?;
+    second_account(&config, &wrong.scope)?;
+    let right = store.login_native(&PIN, SECOND, PASSWORD, "second device")?;
+    store.install_pairing_schema()?;
+    let original = store.start_pair("Same laptop")?;
+    let independent = store.start_pair("Same laptop")?;
+    let preview = store.pair_preview(&wrong.scope, &original.user_code)?;
+    let second = store.start_or_replace_pair("Same laptop", Some(&original.device_code))?;
+    assert_ne!(second.user_code, original.user_code);
+    assert!(matches!(
+        store.pair_decide(
+            &wrong.scope,
+            &original.user_code,
+            &preview.generation,
+            Decision::Allow
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        store.poll_pair(&original.device_code)?,
+        PairPoll::Expired
+    ));
+    store.pair_preview(&wrong.scope, &independent.user_code)?;
+    approve(&mut store, &wrong.scope, &second.user_code)?;
+    let third = store.start_or_replace_pair("Same laptop", Some(&second.device_code))?;
+    assert!(matches!(
+        store.pair_progress(&wrong.scope, &second.user_code)?,
+        Progress::Superseded
+    ));
+    assert!(matches!(
+        store.poll_pair(&second.device_code)?,
+        PairPoll::Expired
+    ));
+    approve(&mut store, &wrong.scope, &third.user_code)?;
+    let stale = candidate(&mut store, &config, &third.device_code)?;
+    let fresh = store.start_or_replace_pair("Same laptop", Some(&third.device_code))?;
+    assert!(matches!(
+        store.connect_integration(&stale, false),
+        Err(Error::Unauthorized)
+    ));
+    assert!(!store.agent_connection(&wrong.scope)?.bound);
+    assert!(matches!(
+        store.pair_preview(&right.scope, &third.user_code),
+        Err(Error::Missing)
+    ));
+    approve(&mut store, &right.scope, &fresh.user_code)?;
+    let token = candidate(&mut store, &config, &fresh.device_code)?;
+    let handle = store.connect_integration(&token, false)?;
+    assert!(matches!(
+        store.start_or_replace_pair("Same laptop", Some(&fresh.device_code)),
+        Err(Error::Conflict(_))
+    ));
+    store.authenticate_integration(&token, &handle)?;
+    assert!(
+        store.agent_connection(&right.scope)?.bound && !store.agent_connection(&wrong.scope)?.bound
+    );
     Ok(())
 }
 
@@ -314,6 +403,40 @@ fn agent_pairing_denial_cancel_expiry_and_unbound_rotation_never_activate_candid
         Err(Error::Unauthorized)
     ));
     assert!(!store.agent_connection(&owner.scope)?.bound);
+    Ok(())
+}
+
+#[test]
+fn connector_refresh_and_activation_cannot_both_win() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account(USER, PASSWORD)?;
+    let owner = store.login_native(&PIN, USER, PASSWORD, "owner")?;
+    store.install_pairing_schema()?;
+    let pair = store.start_pair("Racing laptop")?;
+    approve(&mut store, &owner.scope, &pair.user_code)?;
+    let token = candidate(&mut store, &config, &pair.device_code)?;
+    let mut competing = Store::new(config.connect(NoTls)?);
+    competing.install_pairing_schema()?;
+    let barrier = Arc::new(Barrier::new(2));
+    let peer = Arc::clone(&barrier);
+    let worker = std::thread::spawn(move || {
+        peer.wait();
+        competing.start_or_replace_pair("Racing laptop", Some(&pair.device_code))
+    });
+    barrier.wait();
+    let activation = store.connect_integration(&token, false);
+    let replacement = worker.join().map_err(|_| "rotation worker panicked")?;
+    match (activation, replacement) {
+        (Ok(handle), Err(Error::Conflict(_))) => {
+            store.authenticate_integration(&token, &handle)?;
+            assert!(store.agent_connection(&owner.scope)?.bound);
+        }
+        (Err(Error::Unauthorized), Ok(new)) => {
+            store.pair_preview(&owner.scope, &new.user_code)?;
+            assert!(!store.agent_connection(&owner.scope)?.bound);
+        }
+        _ => return Err("Expected exactly one of rotation or activation to commit".into()),
+    }
     Ok(())
 }
 

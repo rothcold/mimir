@@ -124,6 +124,43 @@ async fn agent_pairing_ingress_is_disabled_by_default_and_bounds_connector_reque
     );
 }
 
+#[tokio::test]
+async fn repeat_start_requires_the_old_private_device_code_not_the_display_code() {
+    let (_temp, _state, app, _) = hosted_with_pairing(Some(ORIGIN.into())).await;
+    let path = "/pair/v1/start";
+    let first = send(&app, start(path, AUTHORITY, &[]), StatusCode::OK).await;
+    for invalid in [
+        first["user_code"]
+            .as_str()
+            .expect("fixture display code")
+            .to_owned(),
+        "A".repeat(43),
+    ] {
+        send(
+            &app,
+            start(
+                path,
+                AUTHORITY,
+                &[("authorization", &format!("Bearer {invalid}"))],
+            ),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    }
+    let bearer = format!(
+        "Bearer {}",
+        first["device_code"].as_str().expect("fixture device code")
+    );
+    let next = send(
+        &app,
+        start(path, AUTHORITY, &[("authorization", &bearer)]),
+        StatusCode::OK,
+    )
+    .await;
+    assert_ne!(first["user_code"], next["user_code"]);
+    assert_ne!(first["device_code"], next["device_code"]);
+}
+
 async fn sql<T: Send + 'static>(
     dsn: &str,
     f: impl FnOnce(&mut super::postgres::Client) -> T + Send + 'static,

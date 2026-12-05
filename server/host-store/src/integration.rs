@@ -18,9 +18,15 @@ pub struct Integration {
     token: Key,
     pub(crate) connection: Key,
     push_only: bool,
+    pub(crate) source_ip: Option<std::net::IpAddr>,
 }
 
 impl Integration {
+    pub fn with_observed_ip(mut self, peer: Option<std::net::IpAddr>) -> Self {
+        self.source_ip = peer;
+        self
+    }
+
     pub fn account(&self) -> AccountId {
         self.account
     }
@@ -148,6 +154,7 @@ impl Store {
                 token,
                 connection,
                 push_only,
+                source_ip: None,
             })
         })
     }

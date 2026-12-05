@@ -27,7 +27,15 @@ export type AgentPairStatus =
 	| "denied"
 	| "expired"
 	| "superseded";
+export type AgentPresence =
+	| "disconnected"
+	| "waiting"
+	| "connecting"
+	| "connected"
+	| "offline";
 export type AgentConnection = {
+	presence?: AgentPresence;
+	source_ip?: string;
 	generation: string;
 	bound: boolean;
 	instance_name: string | null;

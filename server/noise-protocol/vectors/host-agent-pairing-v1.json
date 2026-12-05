@@ -19,6 +19,7 @@
     {"type":"agent_pair_progress","status":"superseded"},
     {"type":"agent_connection","generation":"synthetic-management-generation","bound":false,"instance_name":null,"last_seen":null},
     {"type":"agent_connection","generation":"synthetic-management-generation","bound":true,"instance_name":"Fixture Gateway","last_seen":1800000100},
+    {"type":"agent_connection","generation":"synthetic-management-generation","bound":true,"instance_name":"Hermes · fixture","last_seen":1800000100,"presence":"connected","source_ip":"2001:db8::7"},
     {"type":"ok"}
   ],
   "rejected_requests": [

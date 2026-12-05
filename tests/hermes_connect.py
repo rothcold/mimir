@@ -53,11 +53,11 @@ def openssl(*args):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def tls_context():
+def tls_context(san='DNS:localhost'):
     openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=Pair Fixture CA',
             '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', 'ca.key', '-out', 'ca.pem')
     openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost', '-keyout', 'server.key', '-out', 'server.csr')
-    (TMP / 'leaf.ext').write_text('subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n'
+    (TMP / 'leaf.ext').write_text(f'subjectAltName={san}\nextendedKeyUsage=serverAuth\n'
                                   'basicConstraints=critical,CA:FALSE\n'
                                   'keyUsage=critical,digitalSignature,keyEncipherment\n'
                                   'authorityKeyIdentifier=keyid,issuer\n')
@@ -88,6 +88,9 @@ class Authority(BaseHTTPRequestHandler):
     ingress_denials = 0
     revoked = False
     endpoint = ''
+    site = SITE
+    public_codes = (CODE, 'JKLM-NPQR', 'STUV-WXYZ')
+    device_codes = (SECRET, secrets.token_urlsafe(32), secrets.token_urlsafe(32))
 
     def log_message(self, format, *args):
         pass
@@ -97,15 +100,17 @@ class Authority(BaseHTTPRequestHandler):
         auth = self.headers.get('Authorization')
         connection = self.headers.get('X-Rothcold-Connection')
         if self.path == '/pair/v1/start':
-            assert set(body) == {'platform', 'instance_name'} and body['platform'] == 'hermes' and auth is None
+            assert set(body) == {'platform', 'instance_name'} and body['platform'] == 'hermes'
+            assert auth == ('Bearer ' + cls.device_codes[0] if cls.start == 1 else None)
             cls.start += 1
+            code = cls.public_codes[cls.start - 1]
             if cls.mode == 'redirect':
                 return 307, {}
-            expected = LINK if cls.mode == 'normal' else SITE + '/connect#pair=ZZZZ-ZZZZ'
-            return 200, {'device_code': SECRET, 'user_code': CODE, 'verification_uri_complete': expected,
+            expected = cls.site + '/connect#pair=' + (code if cls.mode == 'normal' else 'ZZZZ-ZZZZ')
+            return 200, {'device_code': cls.device_codes[cls.start - 1], 'user_code': code, 'verification_uri_complete': expected,
                          'expires_in': 600, 'interval': 1}
         if self.path == '/pair/v1/poll':
-            assert auth == 'Bearer ' + SECRET and connection is None and body == {}
+            assert auth == 'Bearer ' + cls.device_codes[cls.start - 1] and connection is None and body == {}
             cls.polls += 1
             if not cls.approved:
                 return 200, {'status': 'pending'}
@@ -350,8 +355,27 @@ async def storage_failures():
     ):
         throttled = await store._poll(pairing._https_origin(Authority.endpoint), dict(pending))
     assert throttled['phase'] == 'pending' and throttled['next_poll'] >= now + 60
+    # Replacement is explicit, never falls back to an anonymous start on rate limiting.
+    store._write(store.state, pending)
+    with patch.object(pairing, 'timestamp_seconds', return_value=now), patch.object(
+        pairing, 'pair_request', AsyncMock(return_value=(None, 60)),
+    ) as limited:
+        try:
+            await store.begin('fixture')
+        except pairing.PairStartLimited as exc:
+            assert exc.args == (60,)
+        else:
+            raise AssertionError('Rate-limited start returned a code')
+        limited.assert_awaited_once_with(pairing._https_origin(Authority.endpoint), 'start',
+                                        {'platform': 'hermes', 'instance_name': 'fixture'}, SECRET)
+        assert store.snapshot() == pending
     candidate = {**pending, 'phase': 'candidate', 'token': TOKEN}
-    del candidate['device_code']
+    legacy = dict(candidate)
+    del legacy['device_code']
+    store._write(store.state, legacy)
+    with patch.object(pairing, 'pair_request', AsyncMock(side_effect=AssertionError('Uncertain activation was overwritten'))):
+        assert await store.begin('fixture') == (SITE + '/connect', None)
+        assert store.snapshot() == legacy
     with patch.object(pairing, 'sync_directory', side_effect=OSError('synthetic directory sync failure')):
         try:
             store._write(store.state, candidate)
@@ -453,6 +477,9 @@ model:
   default: local-fixture
   api_mode: chat_completions
   base_url: http://127.0.0.1:8767/v1
+  context_length: 65536
+auxiliary:
+  title_generation: {enabled: false}
 tools:
   tool_search: {enabled: 'off'}
 ''')
@@ -526,8 +553,8 @@ tools:
         def command():
             return displayed_code(CORE / 'venv/bin/hermes', '/rothcold-connect', env=options)
         with gateway(options, supervised=True):
-            assert command() == CODE and command() == CODE
-            assert Authority.start == 1 and Authority.connects == 0 and Model.calls == 0
+            assert command() == CODE and command() == Authority.public_codes[1]
+            assert Authority.start == 2 and Authority.connects == 0 and Model.calls == 0
             assert json.loads(STATE.read_text())['phase'] == 'pending'
             assert stat.S_IMODE(STATE.stat().st_mode) == 0o600
             Authority.lost_approval = Authority.approved = True
@@ -535,7 +562,7 @@ tools:
             assert Authority.receipts == 1 and Authority.connects == 0
             Authority.receipts = 0
             Authority.lost_approval = Authority.approved = False
-            assert command() == CODE and Authority.start == 2
+            assert command() == Authority.public_codes[2] and Authority.start == 3
             Authority.approved = True
             wait_for(lambda: Authority.claims > 0)
             assert Authority.activated == Authority.receipts == 1 and Authority.connects >= 2

@@ -1,7 +1,6 @@
 _config_version: 54
 plugins:
   isolation: in_process
-  enabled: [rothcold_agent]
 gateway:
   multiplex_profiles: false
 webapp:

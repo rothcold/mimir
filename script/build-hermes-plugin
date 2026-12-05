@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Package the reviewed adapter as a portable Git repository for hermes plugins install."""
+
+import argparse
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from runpy import run_path
+from zipfile import BadZipFile
+
+from hermes_connect_contract import RELEASE_WHEEL
+from stage_wheel import PACKAGE, wheel_files
+
+HERE = Path(__file__).resolve().parent
+ADAPTER = HERE.parent / 'hermes-adapter'
+
+
+def build(wheel, output, *, handtest=False):
+    if output.name.endswith('-handtest.bundle') != handtest:
+        raise ValueError('The --handtest variant requires a -handtest.bundle output name')
+    if wheel.name != RELEASE_WHEEL:
+        raise ValueError('Unexpected adapter release wheel')
+    files = wheel_files(wheel)
+    for name, body in files.items():
+        source = ADAPTER / name if name == 'LICENSE' else ADAPTER / PACKAGE / name
+        if source.read_bytes() != body:
+            raise ValueError(f'Adapter wheel differs from reviewed source: {name}')
+
+    if handtest:
+        # Keep all verified adapter bytes; only the environment-specific entry point is new.
+        files['_adapter_plugin.py'] = files.pop('__init__.py')
+        files['__init__.py'] = (ADAPTER / 'handtest/entrypoint.py.in').read_bytes()
+
+    git = shutil.which('git')
+    if not git:
+        raise ValueError('Building a native plugin requires Git')
+    # The generic tree retains the verified wheel's commit; the variant has its own pin.
+    seed = run_path(str(HERE / 'install-hermes-connect.py'))['local_git_source']
+    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+        stage = Path(temp).resolve()
+        _, revision = seed(stage, files, git)
+        env = {'PATH': os.defpath, 'HOME': str(stage), 'GIT_CONFIG_NOSYSTEM': '1',
+               'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ATTR_NOSYSTEM': '1'}
+        bundle = stage / 'plugin.bundle'
+        # Name a stable default branch regardless of the build host's init.defaultBranch.
+        def run(*args):
+            return subprocess.run([git, '-C', str(stage / PACKAGE), *args], env=env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=30)
+        run('branch', '-M', 'plugin')
+        run('bundle', 'create', str(bundle), 'HEAD', 'refs/heads/plugin')
+        run('bundle', 'verify', str(bundle))
+        # Keep a directly cloneable, durable source beside the transport file. Never
+        # repoint an older source recorded by Hermes in a profile's install metadata.
+        suffix = '-handtest' if handtest else ''
+        repository = output.parent / f'{PACKAGE}-{revision}{suffix}.git'
+        if not repository.exists():
+            bare = stage / 'source.git'
+            run('init', '--bare', '--template=', '--object-format=sha1', '--initial-branch=plugin', str(bare))
+            run('--git-dir', str(bare), 'bundle', 'unbundle', str(bundle))
+            run('--git-dir', str(bare), 'update-ref', 'refs/heads/plugin', revision)
+            bare.rename(repository)
+        if repository.is_symlink() or not repository.is_dir():
+            raise ValueError('Expected a local bare plugin repository')
+        def inspect(*args):
+            return run('--git-dir', str(repository.resolve()), *args).stdout.strip().decode()
+        if (inspect('rev-parse', '--is-bare-repository') != 'true'
+                or inspect('symbolic-ref', 'HEAD') != 'refs/heads/plugin'
+                or inspect('show-ref') != f'{revision} refs/heads/plugin'):
+            raise ValueError('Existing native plugin repository does not match its expected revision')
+        inspect('fsck', '--strict', '--no-reflogs')
+        bundle.replace(output)
+    return revision
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--handtest', action='store_true', help='embed the reviewed private handtest origins')
+    parser.add_argument('wheel', type=Path)
+    parser.add_argument('bundle', type=Path)
+    args = parser.parse_args()
+    if args.bundle.suffix != '.bundle':
+        parser.error('Use a .bundle output file')
+    try:
+        print(build(args.wheel, args.bundle, handtest=args.handtest))
+    except (BadZipFile, KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f'Native plugin build failed: {exc}\n')

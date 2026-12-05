@@ -86,7 +86,8 @@ test('Settings launcher opens an in-place Hermes dialog and reviews a typed code
     '2. Send this to your Hermes',
     '3. Hermes connection code',
   ]);
-  const guide = dialog.getByRole('link', { name: 'Open the Hermes installation guide' });
+  await dialog.getByText('Install the Hermes plugin package for this environment.', { exact: true }).waitFor();
+  const guide = dialog.getByRole('link', { name: 'Setup reference for your agent' });
   assert.equal(await guide.getAttribute('href'), 'https://pairing.example.test/connect.md');
   const message = await page.locator('#hermes-connect-message').innerText();
   assert.equal(message, '/rothcold-connect');
@@ -182,6 +183,24 @@ test('the visible consent expires and removes the approval actions', async (t) =
   assert.deepEqual((await calls(page)).map((call) => call.name), ['agent_pair_preview']);
 });
 
+test('a spent code explains how to get a fresh one without approving either request', async (t) => {
+  const { page } = await browserPage(t);
+  await page.goto(`${origin}/connect#pair=ABCD-7777`);
+  await page.getByText('For a new code, send /rothcold-connect in Hermes', { exact: false }).waitFor();
+  if (process.env.SHOTS) {
+    for (const width of [1100, 375]) {
+      await page.setViewportSize({ width, height: 820 });
+      await page.screenshot({ path: path.join(process.env.SHOTS, `spent-code-${width}.png`) });
+    }
+  }
+  await page.getByRole('button', { name: 'Enter another code' }).click();
+  await page.getByLabel('Hermes connection code').fill('ABCD2345');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByRole('button', { name: 'Replace and connect' }).waitFor();
+  assert.deepEqual((await calls(page)).filter(call => call.name === 'agent_pair_preview').map(call => call.fields.user_code), ['ABCD-7777', 'ABCD-2345']);
+  assert(!(await calls(page)).some(call => call.name === 'agent_pair_decide'));
+});
+
 test('an uncertain approval never retries and waiting alone does not confirm it', async (t) => {
   const { page } = await browserPage(t);
   await page.goto(`${origin}/connect#pair=ABCD-8888`);
@@ -209,16 +228,16 @@ test('cancel racing activation checks the result without retrying and offers man
   ]);
   await page.getByRole('button', { name: 'Manage agent connection' }).click();
   await page.getByRole('heading', { name: 'Agent connection' }).waitFor();
-  await page.getByText('Test laptop is authorized', { exact: false }).waitFor();
+  await page.getByText('Connected', { exact: true }).waitFor();
   assert.equal((await calls(page)).at(-1).name, 'agent_connection');
 });
 
 test('plain connect confirms disconnection of only the displayed connection generation', async (t) => {
   const { page } = await browserPage(t);
   await page.goto(`${origin}/connect`);
-  await page.getByText('Test laptop is authorized', { exact: false }).waitFor();
+  await page.getByText('Connected', { exact: true }).waitFor();
   assert.deepEqual(await calls(page), [{ name: 'agent_connection', fields: {} }]);
-  const disconnect = page.getByRole('button', { name: 'Disconnect agent' });
+  const disconnect = page.getByRole('button', { name: 'Disconnect', exact:true });
   await disconnect.click();
   const confirm = page.getByRole('button', { name: 'Confirm disconnect' });
   await confirm.waitFor();
@@ -234,6 +253,28 @@ test('plain connect confirms disconnection of only the displayed connection gene
     { name: 'agent_disconnect', fields: { generation: 'fixture-grant' } },
     { name: 'agent_connection', fields: {} },
   ]);
+});
+
+test('Settings reflects the live instance, invalidates stale confirmation, and returns to setup after disconnect', async (t) => {
+  const { page } = await browserPage(t);
+  await page.clock.install();
+  await page.goto(`${origin}/settings`);
+  const disconnect = page.getByRole('button',{name:'Disconnect',exact:true});
+  await page.getByText('Connected',{exact:true}).waitFor();
+  await page.getByText('atlas-test',{exact:true}).waitFor();
+  await page.getByText('2001:db8:1234:5678:9abc:def0:1234:5678',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Connect Hermes',exact:true}).count(),0);
+  await disconnect.click();
+  await page.getByRole('button',{name:'Confirm disconnect'}).waitFor();
+  await page.evaluate(() => {window.pairingFixture.generation='replacement';window.pairingFixture.presence='offline';});
+  await page.clock.runFor(5100);
+  await page.getByText('Offline',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Confirm disconnect'}).count(),0);
+  assert.equal((await calls(page)).filter(call=>call.name==='agent_disconnect').length,0);
+  await disconnect.click();await page.getByRole('button',{name:'Confirm disconnect'}).click();
+  await page.getByRole('button',{name:'Connect Hermes',exact:true}).waitFor();
+  assert.deepEqual((await calls(page)).filter(call=>call.name==='agent_disconnect'),[{name:'agent_disconnect',fields:{generation:'replacement'}}]);
+  assert.equal(await page.getByText('atlas-test',{exact:true}).count(),0);
 });
 
 test('typed code entry rejects malformed input and reviews pasted code before approval', async (t) => {

@@ -229,7 +229,7 @@ async function main() {
 			"2. Send this to your Hermes",
 			"3. Hermes connection code",
 		]);
-		const guide = dialog.getByRole("link", { name: "Open the Hermes installation guide" });
+		const guide = dialog.getByRole("link", { name: "Setup reference for your agent" });
 		assert.equal(await guide.getAttribute("href"), `${origin}/connect.md`);
 		const command = await dialog.locator("#hermes-connect-message").innerText();
 		assert.equal(command, "/rothcold-connect");
@@ -289,17 +289,32 @@ async function main() {
 		assert.equal(await event.count(), 1);
 		await publish(directory, "first-turn.json", { chat, id });
 
-		stage = "connected Settings still contains only the setup sentence";
-		await settingsPrompt(page, true);
+		stage = "connected Settings shows the actual Hermes instance and disconnect control";
+		await page.getByRole('link',{name:'Settings',exact:true}).click();
+		await settingsSection.getByText('Connected',{exact:true}).waitFor();
+		await settingsSection.getByText('pair-fixture',{exact:true}).waitFor();
+		await settingsSection.getByText('192.0.2.2',{exact:true}).waitFor();
+		await settingsSection.getByRole('button',{name:'Disconnect',exact:true}).waitFor();
+		assert.equal(await settingsSection.getByRole('button',{name:'Connect Hermes',exact:true}).count(),0);
+		for (const scheme of ['light', 'dark']) {
+			await page.emulateMedia({colorScheme:scheme});
+			await settingsSection.scrollIntoViewIfNeeded();
+			await screenshots(page,`settings-connected-${scheme}`,settingsSection);
+		}
 		assert.equal(await page.getByText(pair.code, { exact: true }).count(), 0);
-		assert.equal(
-			await page.getByText(pair.instance, { exact: true }).count(),
-			0,
-		);
+		assert.equal(await settingsSection.locator('time').count(),1);
 		stage = "unapproved replacement preview, no second permission click";
 		const replacement = await receive(directory, "replacement.json");
 		await preview(page, origin, replacement, "Replace and connect");
 		await publish(directory, "replacement-preview.json", true);
+		await receive(directory,'disconnect-test.json');
+		stage = 'disconnect exactly the displayed Hermes from Settings';
+		await page.goto(`${origin}/#settings`);
+		await settingsSection.getByRole('button', {name:'Disconnect', exact:true}).click();
+		await settingsSection.getByRole('button', {name:'Confirm disconnect',exact:true}).click();
+		await settingsSection.getByRole('button', {name:'Connect Hermes',exact:true}).waitFor();
+		assert.equal(await settingsSection.getByText('192.0.2.2',{exact:true}).count(),0);
+		await publish(directory,'disconnected.json',true);
 		assert.equal(
 			unexpectedHttp,
 			0,

@@ -226,6 +226,8 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {tls_ports} accept
             HOST_IP, self.tls_port, self.backend_port)
         args = [sys.executable, '-B', ROOT / 'tests' / 'host_tls_ingress.py', address, str(port),
                 str(backend), SCRATCH / 'tls.pem', SCRATCH / 'tls.key', marker]
+        if self.pairing and not web:
+            args.append('--connector-peer')
         with process(args, label) as ingress:
             wait_for(marker.exists, 'TLS ingress ready', 5)
             yield ingress

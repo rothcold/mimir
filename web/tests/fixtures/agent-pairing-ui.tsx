@@ -2,11 +2,15 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
 	PairingApproval,
+	HermesConnectionSettings,
 	PairingInstruction,
 	PairingManagement,
 } from "../../src/features/agent-pairing/index.ts";
 import { NoiseError } from "../../src/lib/noise/noise-link.ts";
-import type { AgentPairStatus } from "../../src/lib/workspace/agent-pairing.ts";
+import type {
+	AgentPairStatus,
+	AgentPresence,
+} from "../../src/lib/workspace/agent-pairing.ts";
 import { takeAgentPairingRoute } from "../../src/lib/workspace/agent-pairing-route.ts";
 import type { WorkspaceClient } from "../../src/lib/workspace/client.ts";
 import "../../src/assets/app.css";
@@ -16,6 +20,8 @@ const fixture = {
 	calls: [] as { name: string; fields: object }[],
 	status: "waiting" as AgentPairStatus,
 	bound: true,
+	presence: "connected" as AgentPresence,
+	generation: "fixture-grant",
 };
 Object.assign(window, { pairingFixture: fixture });
 const route = takeAgentPairingRoute();
@@ -26,6 +32,8 @@ const server = {
 	signal: new AbortController().signal,
 	async call(name: string, fields: { user_code: string }) {
 		fixture.calls.push({ name, fields });
+		if (name === "agent_pair_preview" && fields.user_code === "ABCD-7777")
+			throw new NoiseError("missing", "Unavailable fixture request");
 		if (name === "agent_pair_preview")
 			return {
 				instance_name: "Test laptop",
@@ -44,9 +52,13 @@ const server = {
 		if (name === "agent_connection")
 			return {
 				bound: fixture.bound,
-				generation: "fixture-grant",
-				instance_name: "Test laptop",
-				last_seen: null,
+				generation: fixture.generation,
+				instance_name: fixture.bound ? "Hermes · atlas-test" : null,
+				last_seen: fixture.bound ? 1800000100 : null,
+				presence: fixture.bound ? fixture.presence : "disconnected",
+				source_ip: fixture.bound
+					? "2001:db8:1234:5678:9abc:def0:1234:5678"
+					: undefined,
 			};
 		if (name === "agent_disconnect") fixture.bound = false;
 		return { type: "ok" };
@@ -83,6 +95,8 @@ function PairingFixture() {
 						switchAccount={(event) => event.preventDefault()}
 						switching={false}
 					/>
+				) : location.pathname === "/settings" ? (
+					<HermesConnectionSettings origin={location.origin} server={server} />
 				) : (
 					<PairingInstruction origin={location.origin} server={server} />
 				)}

@@ -104,7 +104,7 @@ class PairingSuite(Suite):
             fail_unless(response.status == 200 and body == guide.encode()
                         and (response.getheader('content-type') or '').startswith('text/markdown'),
                         'Official HTTPS did not serve the staged first-party Markdown guide')
-            fail_unless(re.search(r'OpenClaw.{0,100}(?:unsupported|not\s+(?:yet\s+)?(?:supported|available))', guide, re.I),
+            fail_unless(re.search(r'OpenClaw.{0,100}(?:unsupported|not\s+(?:yet\s+)?(?:supported|available))', guide, re.IGNORECASE),
                         'Guide does not clearly say OpenClaw is unsupported')
 
     def connector_post(self, path, body, *, token=None, connection=None):
@@ -186,7 +186,7 @@ class PairingSuite(Suite):
             wait_for(received, 'real interactive Hermes command result', 110)
             code = result.read_text()
             fail_unless(re.fullmatch(r'[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}', code) and self.model_count() == 0,
-                        'Expected only a display code and zero model calls')
+                        'Expected a display code after the verification instruction and zero model calls')
             self.publish('pair.json', {'code': code, 'instance': 'pair-fixture', 'workspace': self.username})
             self.receive(browser, 'preview.json', 'Chromium previews the real code')
             fail_unless(device.call('agent_connection') == before, 'Issuing or entering a code granted access')
@@ -202,8 +202,13 @@ class PairingSuite(Suite):
             self.publish('replacement.json', {'link': attempt['verification_uri_complete'], 'code': attempt['user_code'],
                          'instance': 'Unapproved replacement fixture', 'workspace': self.username})
             self.receive(browser, 'replacement-preview.json', 'replacement was previewed, not approved')
-            fail_unless(browser.wait(10) == 0 and device.call('agent_connection')['bound'], 'Browser did not finish')
-        print('Verified post-install stock CLI chat command, pending-code reuse without model calls, Web approval, first real Gateway final and Inbox.', flush=True)
+            fail_unless(device.call('agent_connection')['bound'], 'Preview changed the current binding')
+            self.publish('disconnect-test.json', True)
+            self.receive(browser, 'disconnected.json', 'confirmed disconnection in Settings')
+            current = device.call('agent_connection')
+            fail_unless(browser.wait(10) == 0 and not current['bound'] and current['presence'] == 'disconnected'
+                        and not current.get('source_ip'), 'Disconnect did not clear the grant and metadata')
+        print('Verified post-install stock CLI chat command, pending-code replacement without model calls, Web approval, first real Gateway final and Inbox.', flush=True)
 
     def exercise(self):
         tls_certificate()
@@ -217,6 +222,7 @@ class PairingSuite(Suite):
                 wait_for(self.web_ready, 'standalone Web listener', 8)
                 self.default_off(pin, env, browser_env)
                 env['ROTHCOLD_HOST_AGENT_PAIRING'] = '1'
+                env['ROTHCOLD_HOST_TRUST_CONNECTOR_IP'] = '1'
                 with process([SERVER], 'host', env=env), self.device(pin) as device:
                     fail_unless(PAIRING_CAPABILITY in device.call('status')['capabilities'], 'Host did not opt in to pairing')
                     self.guide_is_public(guide)

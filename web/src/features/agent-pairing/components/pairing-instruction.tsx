@@ -2,7 +2,7 @@ import { Label } from "../../../components/ui/label.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import { Dialog } from "../../../components/ui/dialog.tsx";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PairingApproval } from "./pairing-approval.tsx";
 import { PairingManagement } from "./pairing-management.tsx";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
@@ -11,13 +11,30 @@ import {
 	normalizePairingCode,
 } from "../../../lib/workspace/agent-pairing.ts";
 
+import { AgentConnectionPanel } from "./agent-connection-panel.tsx";
+
+type PairingProps = { origin: string; server: WorkspaceClient };
+export function HermesConnectionSettings(props: PairingProps) {
+	return (
+		<AgentConnectionPanel
+			key={`${props.server.key}:${props.server.deviceId}`}
+			server={props.server}
+		>
+			{(connection) => (
+				<PairingInstruction
+					{...props}
+					hideLauncher={!connection || connection.bound}
+				/>
+			)}
+		</AgentConnectionPanel>
+	);
+}
+
 export function PairingInstruction({
 	origin,
 	server,
-}: {
-	origin: string;
-	server: WorkspaceClient;
-}) {
+	hideLauncher = false,
+}: PairingProps & { hideLauncher?: boolean }) {
 	const [open, setOpen] = useState(false);
 	const [code, setCode] = useState("");
 	const [notice, setNotice] = useState("");
@@ -28,6 +45,14 @@ export function PairingInstruction({
 	);
 	const dialog = useRef<HTMLDivElement>(null);
 	const message = "/rothcold-connect";
+	useEffect(() => {
+		if (!open && hideLauncher) {
+			setManagement(false);
+			setRoute(undefined);
+			setCode("");
+			setNotice("");
+		}
+	}, [open, hideLauncher]);
 
 	async function copyMessage() {
 		try {
@@ -67,14 +92,16 @@ export function PairingInstruction({
 
 	return (
 		<>
-			<Button
-				variant="outline"
-				type="button"
-				aria-haspopup="dialog"
-				onClick={showDialog}
-			>
-				Connect Hermes
-			</Button>
+			{(!hideLauncher || open) && (
+				<Button
+					variant="outline"
+					type="button"
+					aria-haspopup="dialog"
+					onClick={showDialog}
+				>
+					Connect Hermes
+				</Button>
+			)}
 			<Dialog
 				keepMounted
 				open={open}
@@ -112,7 +139,7 @@ export function PairingInstruction({
 							}}
 						/>
 					)}
-					{!route && management && (
+					{open && !route && management && (
 						<PairingManagement
 							server={server}
 							beginPairing={(next) => {
@@ -127,8 +154,9 @@ export function PairingInstruction({
 					{!route && !management && (
 						<>
 							<h2>1. Install Hermes Plugin</h2>
+							<p>Install the Hermes plugin package for this environment.</p>
 							<a href={`${origin}/connect.md`} target="_blank" rel="noreferrer">
-								Open the Hermes installation guide
+								Setup reference for your agent
 							</a>
 							<h2>2. Send this to your Hermes</h2>
 							<p id="hermes-connect-message" className="hermes-connect-message">

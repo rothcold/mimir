@@ -428,6 +428,8 @@ fn execute(
                 bound: connection.bound,
                 instance_name: connection.instance_name,
                 last_seen: connection.last_seen,
+                presence: Some(connection.presence),
+                source_ip: connection.source_ip,
             }
         }
         Request::AgentDisconnect { generation } => {

@@ -4,6 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,7 +14,7 @@ profile_home = Path('/disposable/profile')
 
 class PairStore:
     result: tuple[str, str | None] = ('https://site.example/connect#pair=ABCD-EFGH', 'ABCD-EFGH')
-    instances = []
+    instances: ClassVar[list] = []
 
     def __init__(self, home):
         self.home = home
@@ -26,7 +27,7 @@ class PairStore:
 
 with patch.dict(sys.modules, {
     'hermes_constants': SimpleNamespace(get_hermes_home=lambda: profile_home),
-    'rothcold_agent.pairing': SimpleNamespace(PairStore=PairStore, has_manual_config=lambda: False),
+    'rothcold_agent.pairing': SimpleNamespace(PairStartLimited=TimeoutError, PairStore=PairStore, has_manual_config=lambda: False),
 }):
     connect_module = importlib.import_module('rothcold_agent.connect_command')
 connect_command = connect_module.connect_command
@@ -41,7 +42,7 @@ class RothcoldConnectCommandTest(unittest.TestCase):
         source = object()
         with patch.object(connect_module, '_authorized_local_source', return_value=True):
             result = connect_command('', source=source, platform='local', session_id='session', session_key='key')
-        self.assertEqual(result, 'ABCD-EFGH')
+        self.assertEqual(result, 'Please enter this verification code in your Rothcold Agent workspace.\nABCD-EFGH')
         self.assertEqual(len(PairStore.instances), 1)
         self.assertEqual(PairStore.instances[0].home, Path('/disposable/profile'))
 
@@ -71,6 +72,15 @@ class RothcoldConnectCommandTest(unittest.TestCase):
             result = connect_command('', source=object(), platform='local', session_id='session', session_key='key')
         self.assertEqual(result, 'This profile already has a connection or an activation in progress. Check the connection in Rothcold.')
         self.assertNotIn('https://', result)
+
+    def test_rate_limit_returns_wait_time_without_retry(self):
+        source = object()
+        with patch.object(connect_module, '_authorized_local_source', return_value=True), patch.object(
+            PairStore, 'begin', side_effect=connect_module.PairStartLimited(60)
+        ) as begin:
+            message = connect_command('', source=source, platform='local', session_id='session', session_key='key')
+        self.assertIn('Wait 60 seconds', message)
+        begin.assert_awaited_once()
 
     def test_manual_configuration_fails_closed(self):
         with patch.object(connect_module, '_authorized_local_source', return_value=True), patch.object(

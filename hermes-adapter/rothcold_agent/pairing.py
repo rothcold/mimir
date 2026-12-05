@@ -16,6 +16,7 @@ from pathlib import Path
 from aiohttp import (
     ClientConnectorError,
     ClientError,
+    ClientResponseError,
     ClientSession,
     ClientTimeout,
     DummyCookieJar,
@@ -35,6 +36,10 @@ from .integration import (
 
 CODE = re.compile(r'[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}')
 STATE_LIMIT = 8192
+
+
+class PairStartLimited(Exception):
+    """The connector exhausted the start budget. No automatic retry."""
 
 
 def has_manual_config():
@@ -163,7 +168,12 @@ class PairStore:
                 return state
         elif phase in ('pending', 'polling', 'candidate'):
             secret = 'token' if phase == 'candidate' else 'device_code'
-            if (set(state) == {'phase', 'code', 'expires', 'interval', 'next_poll', secret}
+            fields = {'phase', 'code', 'expires', 'interval', 'next_poll', secret}
+            if phase == 'candidate' and 'device_code' in state:
+                if not _printable(state['device_code'], 32, 512):
+                    raise ValueError('Invalid Rothcold pairing state')
+                fields.add('device_code')
+            if (set(state) == fields
                     and isinstance(state['code'], str) and CODE.fullmatch(state['code'])
                     and type(state['expires']) is int and type(state['next_poll']) is int
                     and type(state['interval']) is int and 1 <= state['interval'] <= 60
@@ -195,11 +205,21 @@ class PairStore:
         with self.locked():
             state = self.snapshot()
             now = timestamp_seconds()
-            if state.get('phase') == 'active' or (state.get('phase') == 'candidate' and state['expires'] <= now):
+            phase = state.get('phase')
+            if phase == 'active' or (phase == 'candidate' and 'device_code' not in state):
+                # A legacy candidate may already be active despite a lost connect receipt.
                 return str(site) + '/connect', None
-            if state and state['phase'] in ('pending', 'candidate') and state['expires'] > now:
-                return public_url(site, state['code']), state['code']
-            result, _ = await pair_request(integration, 'start', {'platform': 'hermes', 'instance_name': instance_name})
+            previous = state.get('device_code') if phase == 'candidate' or state.get('expires', 0) > now else None
+            try:
+                result, backoff = await pair_request(integration, 'start', {
+                    'platform': 'hermes', 'instance_name': instance_name,
+                }, previous)
+            except ClientResponseError as exc:
+                if previous and exc.status == 409:
+                    return str(site) + '/connect', None
+                raise
+            if backoff is not None:
+                raise PairStartLimited(backoff)
             if not isinstance(result, dict):
                 raise TypeError('Invalid Rothcold pairing response')
             code, device = result.get('user_code'), result.get('device_code')
@@ -233,7 +253,7 @@ class PairStore:
             elif status == 'pending':
                 state['phase'] = 'pending'
             elif status == 'approved' and _printable(response.get('integration_token'), 32, 512):
-                del state['device_code']
+                # Keep the private request credential until activation is confirmed.
                 state.update(phase='candidate', token=response['integration_token'])
             else:
                 state = {}

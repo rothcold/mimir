@@ -5,7 +5,7 @@ import { useSubmit } from "../../../hooks/use-submit.ts";
 import type { Device, WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type { AccountEmail } from "../../../lib/workspace/onboarding.ts";
 import { failure, type Report } from "../../../utils/report.ts";
-import { PairingInstruction } from "../../agent-pairing/index.ts";
+import { HermesConnectionSettings } from "../../agent-pairing/index.ts";
 import { AppearanceSettings } from "./appearance-settings.tsx";
 import { EmailSettings } from "./email-settings.tsx";
 import { PasswordSettings } from "./password-settings.tsx";
@@ -54,7 +54,7 @@ export function DeviceSettings({
 		appearance: <AppearanceSettings />,
 		profile: children,
 		pairing: pairingOrigin && (
-			<PairingInstruction origin={pairingOrigin} server={server} />
+			<HermesConnectionSettings origin={pairingOrigin} server={server} />
 		),
 		email: account && (
 			<EmailSettings

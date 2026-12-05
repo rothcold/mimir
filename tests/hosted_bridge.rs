@@ -56,7 +56,7 @@ async fn hosted_with_pairing(origin: Option<String>) -> (TempDir, HostedState, R
     let state = HostedState::open_with_pairing(dsn.clone(), temp.path().join("private"), origin)
         .await
         .expect("open hosted workspace");
-    let app = router(state.clone(), Authority::from_static(AUTHORITY));
+    let app = router(state.clone(), Authority::from_static(AUTHORITY), false);
     (temp, state, app, dsn)
 }
 

@@ -1,0 +1,33 @@
+"""Private handtest entry point; not part of the generic wheel or plugin."""
+
+from hermes_constants import get_hermes_home
+
+from ._adapter_plugin import register as register_adapter
+from .integration import _https_origin
+from .pairing import PairStore, has_manual_config
+
+# Approved public authorities for this private deployment. Each port has its own ingress.
+SITE = 'https://agent-dev.rothcold.me:8765'
+CONNECTOR = 'https://agent-dev.rothcold.me:8769'
+PREVIOUS_CONNECTOR = 'https://192.168.31.183:8769'
+
+
+def register(ctx):
+    if not has_manual_config():
+        store = PairStore(get_hermes_home())
+        expected = (_https_origin(SITE), _https_origin(CONNECTOR))
+        try:
+            configured = store.origins()
+        except FileNotFoundError:
+            # Never attach an old pending request or grant to new origins.
+            if store.state.exists() or store.state.is_symlink() or store.settings.is_symlink():
+                raise ValueError('Cannot bind existing Rothcold state to handtest.') from None
+            store.provision(*expected)
+        else:
+            if configured != expected:
+                # Migrate only this environment's unused IP binding, never a grant or pending request.
+                with store.locked():
+                    if store.origins() != (_https_origin(SITE), _https_origin(PREVIOUS_CONNECTOR)) or store.snapshot():
+                        raise ValueError('The profile is configured for a different Rothcold environment or has pairing state.')
+                    store._write(store.settings, {'site_origin': SITE, 'integration_origin': CONNECTOR})
+    register_adapter(ctx)

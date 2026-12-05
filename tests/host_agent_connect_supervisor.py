@@ -11,6 +11,7 @@ from pathlib import Path
 
 from gateway.control_socket import identify_gateway  # pyright: ignore[reportMissingImports]
 
+GUIDANCE = b'Please enter this verification code in your Rothcold Agent workspace.'
 CODE = re.compile(rb'(?<![A-Z0-9])[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}(?![A-Z0-9])')
 
 
@@ -35,7 +36,8 @@ def displayed_code(hermes, command, *, env=None):
             if not sent and b'\x1b[?2004h' in captured:
                 os.write(master, command.encode() + b'\r')
                 sent = True
-            if sent and (match := CODE.search(captured)):
+            _, instruction, response = captured.partition(GUIDANCE)
+            if sent and instruction and (match := CODE.search(response)):
                 return match.group().decode('ascii')
             if b'Only a supported local' in captured:
                 raise AssertionError('Native slash command rejected this session')
@@ -89,9 +91,10 @@ def main():
                     raise AssertionError('Unscoped session could start pairing')
             finally:
                 client.close()
+            old_code = displayed_code(hermes, command)
             code = displayed_code(hermes, command)
-            if displayed_code(hermes, command) != code:
-                raise AssertionError('Repeating the command did not return the pending code')
+            if code == old_code:
+                raise AssertionError('Repeating the command did not replace the pending code')
             tmp = run / 'command-result.tmp'
             tmp.write_text(code)
             tmp.rename(run / 'command-result')

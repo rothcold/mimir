@@ -21,6 +21,8 @@ Web Hermes 的[三步配对弹层](../previews/meridian/web-pairing.webp)是 Pen
 
 本次 Linux 复查刷新了设置、命令列表、管理弹层和默认连接页的运行图。[窄屏下拉框](web/backend-select-narrow.webp) 来自 `script/pnpm start` 的默认 `Local server` 配置和全新浏览器上下文。Settings 的真实自托管工作区显示 `01`、`02`、`03`、`07`，目录与正文一致。`SCREENSHOTS=1 script/test`、`script/test-gateway` 和 `SCREENSHOTS=1 script/test-host-onboarding-web` 已在隔离环境通过。Pencil 的检查验证了文件结构、组件引用和主题变量，未在本机编辑器中重新导出画板。
 
+Web 的 [桌面连接详情](web/connected-hermes-light.webp) 和 [窄屏连接详情](web/connected-hermes-narrow.webp) 来自隔离的 `SCREENSHOTS=1 script/test-host-agent-connect`。Settings 的 `04 / Connect agent` 使用真实 Gateway 的实例名、可信测试入口观察到的来源 IP 和已确认的轮询状态，不是预览假数据。对应画板是 `S.H6 · Connected Hermes`。
+
 ## iPhone 组件对齐复查
 
 以 Web 提交 `8b1f0a1` 为参照。打开 [iPhone 稿](../mobile.pen) 的 `Components & states · iPhone` 查看基础实例，`Native patterns` 查看组合件。`I.09` 是设置首屏；`I.18` 展示外观菜单，`I.19` 展示设备撤销确认，`I.20` 展示自托管分区索引，`I.21` 展示归档开关的打开状态。Pencil 导出和上表的模拟器截图独立获取。

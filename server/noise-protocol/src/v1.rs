@@ -511,6 +511,16 @@ pub enum AgentPairProgress {
     Superseded,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPresence {
+    Disconnected,
+    Waiting,
+    Connecting,
+    Connected,
+    Offline,
+}
+
 /// Typed JSON of a bounded `ResultStart`/chunks/`ResultComplete` sequence.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -587,6 +597,10 @@ pub enum Outcome {
         bound: bool,
         instance_name: Option<String>,
         last_seen: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        presence: Option<AgentPresence>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_ip: Option<std::net::IpAddr>,
     },
     Profile {
         profile: Profile,

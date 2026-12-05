@@ -1337,6 +1337,14 @@ fn normal_binary_negotiates_pairing_and_only_reports_connected_after_claim() -> 
             status: AgentPairProgress::Waiting
         }
     ));
+    assert!(matches!(
+        request(&mut owner, Request::AgentConnection {})?,
+        Outcome::AgentConnection {
+            bound: false,
+            presence: Some(v1::AgentPresence::Waiting),
+            ..
+        }
+    ));
     // The isolated test advances the persisted poll deadline, not the production clock.
     db.execute("UPDATE rothcold_host.agent_pairs SET next_poll=0", &[])
         .map_err(io::Error::other)?;
@@ -1368,6 +1376,8 @@ fn normal_binary_negotiates_pairing_and_only_reports_connected_after_claim() -> 
         bound,
         instance_name,
         last_seen,
+        presence,
+        ..
     } = request(&mut owner, Request::AgentConnection {})?
     else {
         panic!("expected paired grant status")
@@ -1375,6 +1385,7 @@ fn normal_binary_negotiates_pairing_and_only_reports_connected_after_claim() -> 
     assert!(bound);
     assert!(last_seen.is_some());
     assert_eq!(instance_name.as_deref(), Some("Runtime pairing Gateway"));
+    assert_eq!(presence, Some(v1::AgentPresence::Connecting));
     assert!(matches!(
         request(&mut owner, progress())?,
         Outcome::AgentPairProgress {

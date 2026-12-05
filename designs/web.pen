@@ -37161,6 +37161,47 @@
           "fill": "$foreground",
           "x": 1940,
           "y": 272
+        },
+        {
+          "type": "frame",
+          "id": "Hconn1",
+          "name": "Hermes / Connected badge",
+          "x": 1740,
+          "y": 522,
+          "width": 88,
+          "height": 26,
+          "layout": "horizontal",
+          "alignItems": "center",
+          "justifyContent": "center",
+          "fill": "$success-surface",
+          "cornerRadius": "$radius-badge",
+          "reusable": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "Hconn2",
+              "content": "Connected",
+              "name": "Connected",
+              "x": 0,
+              "y": 0,
+              "fontFamily": "Inter",
+              "fontSize": "$text-caption",
+              "fontWeight": "500",
+              "fill": "$success"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "Hconn3",
+          "content": "Hermes presence",
+          "name": "Hermes presence",
+          "x": 1740,
+          "y": 494,
+          "fontFamily": "Inter",
+          "fontSize": 14,
+          "fontWeight": "500",
+          "fill": "$foreground"
         }
       ]
     },
@@ -41899,7 +41940,7 @@
           "x": 375,
           "y": 142,
           "width": 490,
-          "height": 438
+          "height": 492
         },
         {
           "type": "text",
@@ -41931,12 +41972,26 @@
         },
         {
           "type": "text",
-          "id": "Acc353Guide",
+          "id": "Acc353InstallHint",
           "x": 393,
           "y": 216,
           "width": 454,
-          "name": "Open the Hermes installation guide",
-          "content": "Open the Hermes installation guide",
+          "name": "Install the Hermes plugin package for this environment.",
+          "content": "Install the Hermes plugin package for this environment.",
+          "fontSize": 15,
+          "fontFamily": "Inter",
+          "fontWeight": "normal",
+          "fill": "$body",
+          "textGrowth": "fixed-width"
+        },
+        {
+          "type": "text",
+          "id": "Acc353Guide",
+          "x": 393,
+          "y": 270,
+          "width": 454,
+          "name": "Setup reference for your agent",
+          "content": "Setup reference for your agent",
           "fontSize": 15,
           "fontFamily": "Inter",
           "fontWeight": "normal",
@@ -41946,7 +42001,7 @@
           "type": "text",
           "id": "Acc353Step2",
           "x": 393,
-          "y": 266,
+          "y": 320,
           "width": 454,
           "name": "2. Send this to your Hermes",
           "content": "2. Send this to your Hermes",
@@ -41959,7 +42014,7 @@
           "type": "text",
           "id": "Acc353Command",
           "x": 393,
-          "y": 303,
+          "y": 357,
           "width": 454,
           "name": "/rothcold-connect",
           "content": "/rothcold-connect",
@@ -41973,7 +42028,7 @@
           "id": "Acc353Copy",
           "ref": "Mdn7",
           "x": 393,
-          "y": 339,
+          "y": 393,
           "width": 145,
           "height": 44,
           "name": "Copy command",
@@ -41987,7 +42042,7 @@
           "type": "text",
           "id": "Acc353Step3",
           "x": 393,
-          "y": 413,
+          "y": 467,
           "width": 454,
           "name": "3. Hermes connection code",
           "content": "3. Hermes connection code",
@@ -42001,7 +42056,7 @@
           "id": "Acc353Input",
           "ref": "Mdn12",
           "x": 393,
-          "y": 453,
+          "y": 507,
           "width": 454,
           "height": 44,
           "name": "XXXX-XXXX",
@@ -42016,7 +42071,7 @@
           "id": "Acc353Allow",
           "ref": "Mdn5",
           "x": 393,
-          "y": 516,
+          "y": 570,
           "width": 454,
           "height": 44,
           "name": "Connect",
@@ -42566,7 +42621,7 @@
           "x": 16,
           "y": 106,
           "width": 358,
-          "height": 438
+          "height": 492
         },
         {
           "type": "text",
@@ -42598,12 +42653,26 @@
         },
         {
           "type": "text",
-          "id": "Acc412Guide",
+          "id": "Acc412InstallHint",
           "x": 34,
           "y": 180,
           "width": 322,
-          "name": "Open the Hermes installation guide",
-          "content": "Open the Hermes installation guide",
+          "name": "Install the Hermes plugin package for this environment.",
+          "content": "Install the Hermes plugin package for this environment.",
+          "fontSize": 15,
+          "fontFamily": "Inter",
+          "fontWeight": "normal",
+          "fill": "$body",
+          "textGrowth": "fixed-width"
+        },
+        {
+          "type": "text",
+          "id": "Acc412Guide",
+          "x": 34,
+          "y": 234,
+          "width": 322,
+          "name": "Setup reference for your agent",
+          "content": "Setup reference for your agent",
           "fontSize": 15,
           "fontFamily": "Inter",
           "fontWeight": "normal",
@@ -42613,7 +42682,7 @@
           "type": "text",
           "id": "Acc412Step2",
           "x": 34,
-          "y": 230,
+          "y": 284,
           "width": 322,
           "name": "2. Send this to your Hermes",
           "content": "2. Send this to your Hermes",
@@ -42626,7 +42695,7 @@
           "type": "text",
           "id": "Acc412Command",
           "x": 34,
-          "y": 267,
+          "y": 321,
           "width": 322,
           "name": "/rothcold-connect",
           "content": "/rothcold-connect",
@@ -42640,7 +42709,7 @@
           "id": "Acc412Copy",
           "ref": "Mdn7",
           "x": 34,
-          "y": 303,
+          "y": 357,
           "width": 145,
           "height": 44,
           "name": "Copy command",
@@ -42654,7 +42723,7 @@
           "type": "text",
           "id": "Acc412Step3",
           "x": 34,
-          "y": 377,
+          "y": 431,
           "width": 322,
           "name": "3. Hermes connection code",
           "content": "3. Hermes connection code",
@@ -42668,7 +42737,7 @@
           "id": "Acc412Input",
           "ref": "Mdn12",
           "x": 34,
-          "y": 417,
+          "y": 471,
           "width": 322,
           "height": 44,
           "name": "XXXX-XXXX",
@@ -42683,7 +42752,7 @@
           "id": "Acc412Allow",
           "ref": "Mdn5",
           "x": 34,
-          "y": 480,
+          "y": 534,
           "width": 322,
           "height": 44,
           "name": "Connect",
@@ -43706,6 +43775,984 @@
           "descendants": {
             "WebState1": {
               "content": "Secondary workspace"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "Hconn4",
+      "x": 0,
+      "y": 18800,
+      "name": "S.H6 · Connected Hermes / Desktop",
+      "theme": {
+        "Chart": "Day"
+      },
+      "clip": true,
+      "width": 1240,
+      "height": 840,
+      "fill": "$background",
+      "layout": "none",
+      "children": [
+        {
+          "type": "rectangle",
+          "id": "Hconn5",
+          "x": 0,
+          "y": 0,
+          "name": "Instrument header",
+          "fill": "$masthead",
+          "width": 1240,
+          "height": 64
+        },
+        {
+          "type": "rectangle",
+          "id": "Hconn6",
+          "x": 0,
+          "y": 63,
+          "name": "Rule",
+          "fill": "$border",
+          "width": 1240,
+          "height": 1
+        },
+        {
+          "id": "Hconn7",
+          "type": "ref",
+          "ref": "Yn9hk",
+          "name": "Workspace mark",
+          "x": 17,
+          "y": 10
+        },
+        {
+          "type": "text",
+          "id": "Hconn8",
+          "x": 74,
+          "y": 14,
+          "name": "Brand",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 138,
+          "content": "rothcold",
+          "fontFamily": "Inter",
+          "fontSize": 23,
+          "fontWeight": "650",
+          "letterSpacing": -0.85
+        },
+        {
+          "type": "text",
+          "id": "Hconn9",
+          "x": 75,
+          "y": 41,
+          "name": "WORKSPACE",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 130,
+          "content": "WORKSPACE",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 9,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "rectangle",
+          "id": "Hconn10",
+          "x": 229,
+          "y": 0,
+          "name": "Rule",
+          "fill": "$border",
+          "width": 1,
+          "height": 64
+        },
+        {
+          "type": "text",
+          "id": "Hconn11",
+          "x": 254,
+          "y": 13,
+          "name": "WORKSPACE",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 120,
+          "content": "WORKSPACE",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 9,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "text",
+          "id": "Hconn12",
+          "x": 254,
+          "y": 31,
+          "name": "Location",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 394,
+          "content": "Settings",
+          "fontFamily": "Inter",
+          "fontSize": 15,
+          "fontWeight": "550"
+        },
+        {
+          "id": "Hconn13",
+          "type": "ref",
+          "ref": "e9yCBD",
+          "name": "Find workspace",
+          "x": 867,
+          "y": 11
+        },
+        {
+          "type": "ref",
+          "id": "Hconn14",
+          "ref": "QmotR",
+          "name": "Settings · hit area",
+          "x": 1171,
+          "y": 10
+        },
+        {
+          "type": "frame",
+          "id": "Hconn15",
+          "x": 0,
+          "y": 64,
+          "name": "Global index strip",
+          "width": 1240,
+          "height": 52,
+          "fill": "$card",
+          "layout": "none",
+          "children": [
+            {
+              "type": "icon",
+              "id": "Hconn16",
+              "x": 64,
+              "y": 16,
+              "name": "layers",
+              "width": 17,
+              "height": 17,
+              "icon": "layers",
+              "library": "lucide",
+              "fill": "$body"
+            },
+            {
+              "type": "text",
+              "id": "Hconn17",
+              "x": 89,
+              "y": 13,
+              "name": "Threads",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 78,
+              "content": "Threads",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "icon",
+              "id": "Hconn18",
+              "x": 188,
+              "y": 16,
+              "name": "inbox",
+              "width": 17,
+              "height": 17,
+              "icon": "inbox",
+              "library": "lucide",
+              "fill": "$body"
+            },
+            {
+              "type": "text",
+              "id": "Hconn19",
+              "x": 213,
+              "y": 13,
+              "name": "Inbox",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 61,
+              "content": "Inbox",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "icon",
+              "id": "Hconn20",
+              "x": 306,
+              "y": 16,
+              "name": "archive",
+              "width": 17,
+              "height": 17,
+              "icon": "archive",
+              "library": "lucide",
+              "fill": "$body"
+            },
+            {
+              "type": "text",
+              "id": "Hconn21",
+              "x": 331,
+              "y": 13,
+              "name": "Archived",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 95,
+              "content": "Archived",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "Hconn22",
+              "x": 0,
+              "y": 51,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 1240,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "Hconn23",
+          "x": 64,
+          "y": 147,
+          "name": "WORKSPACE    /    CONFIGURATION",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 1057,
+          "content": "WORKSPACE    /    CONFIGURATION",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 10,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "text",
+          "id": "Hconn24",
+          "x": 64,
+          "y": 168,
+          "name": "Page heading",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 1032,
+          "content": "Settings",
+          "fontFamily": "Inter",
+          "fontSize": 34,
+          "fontWeight": "600",
+          "letterSpacing": -0.8
+        },
+        {
+          "type": "frame",
+          "id": "Hconn25",
+          "x": 64,
+          "y": 247,
+          "name": "Settings index",
+          "width": "$settings-index-max",
+          "height": 446,
+          "fill": "$card",
+          "layout": "none",
+          "children": [
+            {
+              "type": "text",
+              "id": "Hconn26",
+              "x": 16,
+              "y": 18,
+              "name": "SECTION INDEX",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 189,
+              "content": "SECTION INDEX",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 11,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "rectangle",
+              "id": "Hconn27",
+              "x": 14,
+              "y": 65,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "Hconn28",
+              "x": 17,
+              "y": 86,
+              "name": "01",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "01",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Hconn29",
+              "x": 54,
+              "y": 80,
+              "name": "Connection",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Connection",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "Hconn30",
+              "x": 14,
+              "y": 127,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "Hconn31",
+              "x": 17,
+              "y": 148,
+              "name": "02",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "02",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Hconn32",
+              "x": 54,
+              "y": 142,
+              "name": "Appearance",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Appearance",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "Hconn33",
+              "x": 14,
+              "y": 189,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "Hconn34",
+              "x": 17,
+              "y": 210,
+              "name": "03",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "03",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Hconn35",
+              "x": 54,
+              "y": 204,
+              "name": "Profile",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Profile",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "Hconn36",
+              "x": 14,
+              "y": 251,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "Hconn37",
+              "x": 17,
+              "y": 272,
+              "name": "04",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "04",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Hconn38",
+              "x": 54,
+              "y": 266,
+              "name": "Connect agent",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Connect agent",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "Hconn39",
+              "x": 17,
+              "y": 312,
+              "name": "07",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "07",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Hconn40",
+              "x": 54,
+              "y": 306,
+              "name": "Device sessions",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Device sessions",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            }
+          ],
+          "cornerRadius": "$radius-panel"
+        },
+        {
+          "type": "ref",
+          "id": "Hconn53",
+          "name": "04 / Connect agent",
+          "ref": "Wui3",
+          "x": 309,
+          "y": 230,
+          "width": 891,
+          "height": 218,
+          "descendants": {
+            "Wui1": {
+              "content": "04 / Connect agent"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "Hconn52",
+              "name": "Connection details",
+              "x": 16,
+              "y": 48,
+              "width": 859,
+              "height": 164,
+              "layout": "none",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Hconn41",
+                  "content": "Hermes · atlas-test",
+                  "name": "Hermes · atlas-test",
+                  "x": 0,
+                  "y": 0,
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "ref",
+                  "id": "Hconn42",
+                  "name": "Connected",
+                  "ref": "Hconn1",
+                  "x": 159,
+                  "y": 0,
+                  "width": 84,
+                  "height": 24
+                },
+                {
+                  "type": "rectangle",
+                  "name": "Divider",
+                  "id": "Hconn43",
+                  "x": 0,
+                  "y": 38,
+                  "width": 859,
+                  "height": 1,
+                  "fill": "$border"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn44",
+                  "content": "Hostname (reported)",
+                  "name": "Hostname (reported)",
+                  "x": 0,
+                  "y": 54,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-caption",
+                  "fontWeight": "500",
+                  "fill": "$muted-foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn45",
+                  "content": "atlas-test",
+                  "name": "atlas-test",
+                  "x": 0,
+                  "y": 76,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-control",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn46",
+                  "content": "Last observed source IP",
+                  "name": "Last observed source IP",
+                  "x": 286,
+                  "y": 54,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-caption",
+                  "fontWeight": "500",
+                  "fill": "$muted-foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn47",
+                  "content": "192.0.2.2",
+                  "name": "192.0.2.2",
+                  "x": 286,
+                  "y": 76,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-control",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn48",
+                  "content": "Last contact",
+                  "name": "Last contact",
+                  "x": 572,
+                  "y": 54,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-caption",
+                  "fontWeight": "500",
+                  "fill": "$muted-foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn49",
+                  "content": "Dec 5, 2026, 11:57 AM",
+                  "name": "Dec 5, 2026, 11:57 AM",
+                  "x": 572,
+                  "y": 76,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-control",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "rectangle",
+                  "name": "Divider",
+                  "id": "Hconn50",
+                  "x": 0,
+                  "y": 98,
+                  "width": 859,
+                  "height": 1,
+                  "fill": "$border"
+                },
+                {
+                  "type": "ref",
+                  "id": "Hconn51",
+                  "name": "Disconnect",
+                  "ref": "Mdn7",
+                  "x": 0,
+                  "y": 110,
+                  "width": 110,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn8": {
+                      "content": "Disconnect"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "ref",
+          "id": "Hconn54",
+          "ref": "Wui3",
+          "name": "07 / Device sessions",
+          "x": 309,
+          "y": 464,
+          "width": 891,
+          "height": 100,
+          "descendants": {
+            "Wui1": {
+              "content": "07 / Device sessions"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "Hconn55",
+              "name": "Content",
+              "width": 859,
+              "height": 41,
+              "layout": "none",
+              "x": 16,
+              "y": 48,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Hconn56",
+                  "content": "Web browser (this device)",
+                  "name": "Web browser (this device)",
+                  "x": 0,
+                  "y": 0,
+                  "fontSize": 16,
+                  "fontFamily": "Inter",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "Hconn57",
+      "x": 1300,
+      "y": 18800,
+      "name": "S.H6 · Connected Hermes / Narrow",
+      "theme": {
+        "Chart": "Day"
+      },
+      "clip": true,
+      "width": 390,
+      "height": 844,
+      "fill": "$background",
+      "layout": "none",
+      "children": [
+        {
+          "type": "rectangle",
+          "id": "Hconn58",
+          "x": 0,
+          "y": 0,
+          "name": "Instrument header",
+          "fill": "$masthead",
+          "width": 390,
+          "height": 58
+        },
+        {
+          "type": "rectangle",
+          "id": "Hconn59",
+          "x": 0,
+          "y": 57,
+          "name": "Rule",
+          "fill": "$border",
+          "width": 390,
+          "height": 1
+        },
+        {
+          "type": "ref",
+          "id": "Hconn60",
+          "ref": "yVbLn",
+          "name": "Open workspace · hit area",
+          "x": 3,
+          "y": 7
+        },
+        {
+          "type": "text",
+          "id": "Hconn61",
+          "x": 52,
+          "y": 17,
+          "name": "Brand / location",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 173,
+          "content": "rothcold",
+          "fontFamily": "Inter",
+          "fontSize": 18,
+          "fontWeight": "600"
+        },
+        {
+          "type": "ref",
+          "id": "Hconn62",
+          "ref": "scf2q",
+          "name": "Search · hit area",
+          "x": 292,
+          "y": 7
+        },
+        {
+          "type": "ref",
+          "id": "Hconn63",
+          "ref": "QmotR",
+          "name": "Settings · hit area",
+          "x": 340,
+          "y": 7
+        },
+        {
+          "type": "text",
+          "id": "Hconn64",
+          "x": 16,
+          "y": 82,
+          "name": "WORKSPACE    /    CONFIGURATION",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 303,
+          "content": "WORKSPACE    /    CONFIGURATION",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 10,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "text",
+          "id": "Hconn65",
+          "x": 16,
+          "y": 103,
+          "name": "Page heading",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 313,
+          "content": "Settings",
+          "fontFamily": "Inter",
+          "fontSize": 27,
+          "fontWeight": "600",
+          "letterSpacing": -0.8
+        },
+        {
+          "type": "ref",
+          "id": "Hconn78",
+          "name": "04 / Connect agent",
+          "ref": "Wui3",
+          "x": 16,
+          "y": 154,
+          "width": 358,
+          "height": 338,
+          "descendants": {
+            "Wui1": {
+              "content": "04 / Connect agent"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "Hconn77",
+              "name": "Connection details",
+              "x": 16,
+              "y": 48,
+              "width": 326,
+              "height": 284,
+              "layout": "none",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Hconn66",
+                  "content": "Hermes · atlas-test",
+                  "name": "Hermes · atlas-test",
+                  "x": 0,
+                  "y": 0,
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "ref",
+                  "id": "Hconn67",
+                  "name": "Connected",
+                  "ref": "Hconn1",
+                  "x": 159,
+                  "y": 0,
+                  "width": 84,
+                  "height": 24
+                },
+                {
+                  "type": "rectangle",
+                  "name": "Divider",
+                  "id": "Hconn68",
+                  "x": 0,
+                  "y": 38,
+                  "width": 326,
+                  "height": 1,
+                  "fill": "$border"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn69",
+                  "content": "Hostname (reported)",
+                  "name": "Hostname (reported)",
+                  "x": 0,
+                  "y": 54,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-caption",
+                  "fontWeight": "500",
+                  "fill": "$muted-foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn70",
+                  "content": "atlas-test",
+                  "name": "atlas-test",
+                  "x": 0,
+                  "y": 76,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-control",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn71",
+                  "content": "Last observed source IP",
+                  "name": "Last observed source IP",
+                  "x": 0,
+                  "y": 107,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-caption",
+                  "fontWeight": "500",
+                  "fill": "$muted-foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn72",
+                  "content": "192.0.2.2",
+                  "name": "192.0.2.2",
+                  "x": 0,
+                  "y": 129,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-control",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn73",
+                  "content": "Last contact",
+                  "name": "Last contact",
+                  "x": 0,
+                  "y": 160,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-caption",
+                  "fontWeight": "500",
+                  "fill": "$muted-foreground"
+                },
+                {
+                  "type": "text",
+                  "id": "Hconn74",
+                  "content": "Dec 5, 2026, 11:57 AM",
+                  "name": "Dec 5, 2026, 11:57 AM",
+                  "x": 0,
+                  "y": 182,
+                  "fontFamily": "Inter",
+                  "fontSize": "$text-control",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "rectangle",
+                  "name": "Divider",
+                  "id": "Hconn75",
+                  "x": 0,
+                  "y": 218,
+                  "width": 326,
+                  "height": 1,
+                  "fill": "$border"
+                },
+                {
+                  "type": "ref",
+                  "id": "Hconn76",
+                  "name": "Disconnect",
+                  "ref": "Mdn7",
+                  "x": 0,
+                  "y": 230,
+                  "width": 110,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn8": {
+                      "content": "Disconnect"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "ref",
+          "id": "Hconn79",
+          "ref": "Wui3",
+          "name": "07 / Device sessions",
+          "x": 16,
+          "y": 508,
+          "width": 358,
+          "height": 100,
+          "descendants": {
+            "Wui1": {
+              "content": "07 / Device sessions"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "Hconn80",
+              "name": "Content",
+              "width": 326,
+              "height": 41,
+              "layout": "none",
+              "x": 16,
+              "y": 48,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Hconn81",
+                  "content": "Web browser (this device)",
+                  "name": "Web browser (this device)",
+                  "x": 0,
+                  "y": 0,
+                  "fontSize": 16,
+                  "fontFamily": "Inter",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                }
+              ]
             }
           }
         }

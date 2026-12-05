@@ -213,7 +213,7 @@ export function PairingApproval({
 				<>
 					<p>
 						{notice ||
-							"This workspace cannot open the request. The code may have expired or already been used. Enter a newly displayed code to try again."}
+							"This workspace cannot open this request. For a new code, send /rothcold-connect in Hermes, then choose Enter another code in the intended workspace. If Hermes is already connected, disconnect it in the original workspace first."}
 					</p>
 					<Button
 						variant="ghost"

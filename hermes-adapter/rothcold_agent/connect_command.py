@@ -6,7 +6,7 @@ from pathlib import Path
 
 from hermes_constants import get_hermes_home
 
-from .pairing import PairStore, has_manual_config
+from .pairing import PairStartLimited, PairStore, has_manual_config
 
 
 def _instance_name():
@@ -56,7 +56,7 @@ def _authorized_local_source(source, session_id, session_key):
 
 
 def connect_command(raw_args, *, source=None, platform=None, session_id=None, session_key=None):
-    """Start or recover pairing only from the owner's bound, live Gateway LOCAL session."""
+    """Request a fresh code only from the owner's bound, live Gateway LOCAL session."""
     if raw_args.strip() or platform != 'local' or not session_id or not session_key:
         return 'Only a supported local Hermes owner session can start Rothcold pairing.'
     try:
@@ -68,6 +68,10 @@ def connect_command(raw_args, *, source=None, platform=None, session_id=None, se
         _url, code = asyncio.run(store.begin(_instance_name()))
         if code is None:
             return 'This profile already has a connection or an activation in progress. Check the connection in Rothcold.'
-        return code
+        return f'Please enter this verification code in your Rothcold Agent workspace.\n{code}'
+    except PairStartLimited as exc:
+        return f'Too many pairing requests. Wait {max(1, exc.args[0])} seconds before requesting another code.'
+    except BlockingIOError:
+        return 'Pairing is busy. Try /rothcold-connect again in a moment.'
     except Exception:  # noqa: BLE001 - never reveal private state or an unredacted exception
         return 'Rothcold pairing could not start. Check the verified local setup and try again.'

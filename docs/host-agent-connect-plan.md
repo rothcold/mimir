@@ -1,6 +1,6 @@
 # 一句话连接自己的 Agent
 
-现行流程（插件候选版本 0.3.1）：用户手动安装插件，在 Hermes 本地对话发送 `/rothcold-connect`，再到 Rothcold 输入连接码并确认。命令不调用模型。参见[安装指南](../hermes-adapter/connect.md)与[安装后验收](host-agent-connect-test.md)。下文是此前「由对话安装」的设计记录，不是当前操作步骤或发布承诺。
+现行流程（插件候选版本 0.3.1）：用户手动安装插件，在 Hermes 本地对话发送 `/rothcold-connect`，再到 Rothcold 输入连接码并确认。命令不调用模型。当前 Web 设置在未连接时提供配对入口，已绑定时则展示 Hermes 实例、轮询状态和来源 IP，并允许确认断开。参见[安装指南](../hermes-adapter/connect.md)与[安装后验收](host-agent-connect-test.md)。下文是此前「由对话安装」的设计记录，不是当前操作步骤或发布承诺。
 
 状态：本地已实现 Hermes 配对与运维人员安装路径；一句话安装尚未通过验收，不得作为可用入口宣传。固定版本的 `hermes chat` 即使从本机打开，也在 Gateway 中执行终端工具；该运行方式无受信的原生安装授权入口，不能绕过此限制。另开的本机 shell 由有权限的运维人员运行已验证发布物，属于额外步骤，不计作一句话安装。发布物未公开；现有可用方式见[出站 Hermes 契约](host-hermes-integration.md)。下文是产品目标，不是现行安装命令。
 

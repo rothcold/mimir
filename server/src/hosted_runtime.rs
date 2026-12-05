@@ -132,6 +132,16 @@ async fn serve() -> io::Result<()> {
     let config = Config::load_hosted()?;
     let integration_bind = integration_bind(&required(INTEGRATION_BIND)?)?;
     let integration_host = integration_authority(&required(INTEGRATION_HOST)?)?;
+    let trusted_peer_header = match env::var("ROTHCOLD_HOST_TRUST_CONNECTOR_IP") {
+        Err(env::VarError::NotPresent) => false,
+        Ok(value) if value == "0" => false,
+        Ok(value) if value == "1" => true,
+        _ => {
+            return Err(io::Error::other(
+                "ROTHCOLD_HOST_TRUST_CONNECTOR_IP must be 0 or 1",
+            ));
+        }
+    };
     let pairing_mode = match env::var(PAIRING) {
         Ok(value) => Some(value),
         Err(env::VarError::NotPresent) => None,
@@ -162,7 +172,7 @@ async fn serve() -> io::Result<()> {
         .run(|host| host.recover_attachment_paths(noise::recover_hosted_paths))
         .await
         .map_err(service_error)?;
-    let router = hosted_bridge::router(state.clone(), integration_host);
+    let router = hosted_bridge::router(state.clone(), integration_host, trusted_peer_header);
     let service = Service::new_hosted(state, identity, onboarding);
     println!(
         "Rothcold Agent hosted native Noise listening on {}",

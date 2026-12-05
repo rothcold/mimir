@@ -2426,6 +2426,56 @@ header {
 .settings-section > .items {
 	margin: 0;
 }
+.hermes-connection-summary {
+	display: grid;
+	gap: var(--space-3);
+	min-width: 0;
+}
+.hermes-connection-title {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+.hermes-connection-title h3 {
+	margin: 0;
+	font-size: var(--text-body);
+	overflow-wrap: anywhere;
+}
+.hermes-presence {
+	border-radius: var(--radius-badge);
+	padding: 2px var(--space-2);
+	background: var(--muted);
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
+.hermes-presence[data-presence="connected"] {
+	background: var(--success-surface);
+	color: var(--success);
+}
+.hermes-connection-facts {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+	gap: var(--space-3);
+	margin: 0;
+	border-block: 1px solid var(--border);
+	padding-block: var(--space-3);
+}
+.hermes-connection-facts dt {
+	font-size: var(--text-caption);
+	color: var(--muted-foreground);
+}
+.hermes-connection-facts dd {
+	margin: var(--space-1) 0 0;
+	font-size: var(--text-control);
+	overflow-wrap: anywhere;
+}
+.hermes-connection-summary > [data-slot="button"] {
+	justify-self: start;
+}
+.hermes-disconnect-confirm p {
+	margin-bottom: var(--space-2);
+}
 
 @media (min-width: 761px) {
 	#workspace {

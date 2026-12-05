@@ -1,0 +1,30 @@
+#!/bin/sh
+# Native CLI smoke in a new, offline Compose project. No Gateway .env or CA required.
+set -eu
+cd "$(dirname "$0")/../hermes-compose"
+scratch=$(mktemp -d)
+project="rc-install-$(basename "$scratch" | tr '[:upper:].' '[:lower:]-')"
+compose() { docker compose -p "$project" --env-file /dev/null -f compose.install.yaml "$@"; }
+probe() { compose run --rm -T --no-deps installer "$@"; }
+cleanup() { compose down -v && rm -rf "$scratch"; }
+trap cleanup EXIT
+compose config --quiet
+./gateway "$project" install --enable
+# Inspect the container environment, not the shell running this test.
+# shellcheck disable=SC2016
+probe sh -ec '
+    test "$(id -u)" -ne 0
+    test ! -e /opt/data/rothcold-connect
+    test -z "${MINIMAX_API_KEY:-}${ROTHCOLD_AGENT_INTEGRATION_TOKEN:-}"
+    test ! -e /sys/class/net/eth0
+    sha256sum /opt/data/config.yaml /opt/data/plugins/.install-metadata.json > /opt/data/checksums
+'
+./gateway "$project" install
+probe sh -ec 'sha256sum -c /opt/data/checksums; printf "\n# fixture local edit\n" >> /opt/data/plugins/rothcold_agent/plugin.yaml'
+if ./gateway "$project" install --enable >"$scratch/conflict.log" 2>&1; then
+    echo 'Installer accepted a modified checkout.' >&2; exit 1
+fi
+grep -Fq 'Installed plugin files differ from the approved commit' "$scratch/conflict.log"
+probe sh -ec 'grep -qx "# fixture local edit" /opt/data/plugins/rothcold_agent/plugin.yaml; sha256sum -c /opt/data/checksums'
+test -z "$(compose ps -q)"
+printf '%s\n' 'Native install, persistent enablement, repeat install and conflict refusal passed.'

@@ -10,6 +10,12 @@ This is a disposable Linux fixture and configuration guide, not deployment appro
 - As the local service administrator, attach a private TTY and run `rothcold-agent create-account USERNAME` (or `rothcold-agent reset-password`) with the hosted service environment. Enter the password at the non-echo prompt, not as an argument, inline environment variable, or logged pipe. A noninteractive administrator may supply the one line on stdin from a mode-0600 file accessible only to the administrator; never persist that input in the fixture. This command does not start the listeners. Password reset revokes devices, not the Hermes grant.
 - Use a separate Linux network namespace or isolated machine for the synthetic Hermes Gateway. Allow outbound access to the HTTPS proxy on its declared port and to the synthetic model fixture only. A host name such as `integration.example.test` can resolve to an address from TEST-NET in an isolated veth fixture. Do not depend on a shared subnet, an RFC1918 check, or source addresses as authentication. Configure a test leaf certificate with a SAN for that hostname, and trust its disposable CA only in the Hermes fixture (e.g. its `SSL_CERT_FILE`). Never disable TLS verification or change the system trust store. The proxy must preserve `Authorization`, `Host`, `X-Rothcold-Connection`, `X-Rothcold-Turn`, `X-Rothcold-Filename` and `Content-Type`, and must not supply or strip an incoming `Origin` to make a request pass. The backend requires an exact `Host`, rejects `Origin`, and ignores `Forwarded` and `X-Forwarded-*` for authentication.
 
+## Private handtest: same certificate, separate listeners
+
+The handtest Web origin is `https://agent-dev.rothcold.me:8765`; the connector origin is `https://agent-dev.rothcold.me:8769`. The ports are part of the authority. Set `ROTHCOLD_HOST_INTEGRATION_HOST=agent-dev.rothcold.me:8769` and pass the original Host through to Rust. Keep the Web process, connector ingress, route allowlists and LAN ACL independent. Do not route connector calls through the Web listener. The two TLS ingress services reference the same certificate lineage; do not copy its private key to clients, images or plugins. On renewal reload both TLS listeners.
+
+Check the issued leaf fingerprint on both ports with SNI, hostname and chain verification. An unauthenticated `POST /integration/v1/connect` on `:8769` should return `401`, while `GET /connect.md` there returns `404`. The old IP Host must not authorize connector requests. Keep the old launcher and ingress configuration together for rollback. Legacy IP-pinned handtest installers do not gain domain support by changing DNS; use the current private native package instead.
+
 ## Reverse proxy example
 
 Run the proxy in the Host namespace. Bind only an interface reachable from the isolated fixture. Replace the example bind address, authority and certificate paths together; the backend `Host` must match the external authority exactly (including a non-default port). This example is NGINX 1.19.4+ configuration, not a repository startup command. Keep any front proxy's body/output buffering, request logging and header tracing disabled for this dedicated origin.
@@ -45,6 +51,7 @@ server {
         proxy_set_header X-Forwarded-Host "";
         proxy_set_header X-Forwarded-For "";
         proxy_set_header X-Forwarded-Proto "";
+        proxy_set_header X-Rothcold-Connector-IP $remote_addr;
         proxy_request_buffering off;
         proxy_buffering off;
         proxy_max_temp_file_size 0;
@@ -55,6 +62,8 @@ server {
     location / { return 404; }
 }
 ```
+
+For the Web Settings source-IP field, configure the **connector** proxy to overwrite `X-Rothcold-Connector-IP` on `/integration/v1/claim` with its actual TCP peer IP (Caddy: `header_up X-Rothcold-Connector-IP {http.request.remote.host}`). Only after verifying the overwrite and restricting backend access to that trusted loopback proxy, set `ROTHCOLD_HOST_TRUST_CONNECTOR_IP=1` on Host. The default is off. Do not copy a client-provided header or infer the IP from `X-Forwarded-For`. Behind NAT this field is the address the ingress observed, not the agent's local interface address. No browser, plugin, or certificate change is required.
 
 Unbuffered downloads matter: each at-most-64 KiB step is rechecked against the current grant and the exact original live claim. Revocation cannot recall bytes already sent. A partial response is a failed transfer. An avatar upload is capped at 5 MiB and rechecked at publication; claimed files are capped at 25 MiB. Both live under private UUID-derived paths; never use these as a static directory. Use only synthetic assets, and do not retain proxy captures of bearer headers, workspace text, or attachment bytes.
 

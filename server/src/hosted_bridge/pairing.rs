@@ -105,9 +105,11 @@ fn client_ip(req: &Request) -> Result<IpAddr, Failure> {
 }
 
 async fn start_request(state: Bridge, req: Request) -> Result<Json<Started>, Failure> {
-    if req.headers().contains_key(header::AUTHORIZATION) {
-        return Err(INVALID.into());
-    }
+    let previous = req
+        .headers()
+        .contains_key(header::AUTHORIZATION)
+        .then(|| token(req.headers()))
+        .transpose()?;
     let origin = state
         .host
         .pairing_origin()
@@ -121,7 +123,7 @@ async fn start_request(state: Bridge, req: Request) -> Result<Json<Started>, Fai
         .host
         .run_public_pairing(move |store| {
             store.rate_pair_connector(source, true)?;
-            store.start_pair(&instance_name)
+            store.start_or_replace_pair(&instance_name, previous.as_deref())
         })
         .await?;
     Ok(Json(Started {

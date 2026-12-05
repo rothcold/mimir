@@ -1,0 +1,11 @@
+---
+# Optional trust for deployments with an independently verified private CA.
+services:
+  gateway:
+    volumes:
+      - type: bind
+        source: ${ROTHCOLD_CA_FILE:?Set the path to the public CA certificate}
+        target: /opt/rothcold/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
