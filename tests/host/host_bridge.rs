@@ -6,7 +6,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::StreamExt;
-use rothcold_agent::{host_state::HostedState, host_bridge::router};
+use rothcold_agent::{host_bridge::router, host_state::HostedState};
 use rothcold_host_store::{Enqueue, ProfileSyncStart, Upload, postgres};
 use serde_json::{Value, json};
 use tempfile::TempDir;

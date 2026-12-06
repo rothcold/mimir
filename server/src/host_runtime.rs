@@ -3,8 +3,8 @@ use crate::{
     noise::{self, Config, Service, identity},
 };
 use rothcold_agent::{
-    host_state::{HostedError, HostedState, open_database},
     host_bridge,
+    host_state::{HostedError, HostedState, open_database},
 };
 use std::{
     env,

@@ -909,7 +909,8 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
     let legacy = scratch.path().join("legacy");
     let legacy_pin = pin(&legacy);
     let db = rusqlite::Connection::open(legacy.join("history.sqlite3")).unwrap();
-    db.execute_batch(include_str!("../fixtures/python-v2.sql")).unwrap();
+    db.execute_batch(include_str!("../fixtures/python-v2.sql"))
+        .unwrap();
     db.pragma_update(None, "user_version", 2).unwrap();
     drop(db);
     let (_legacy, addr, _) = server(&legacy);
