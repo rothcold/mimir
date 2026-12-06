@@ -58,6 +58,14 @@ pub struct Store {
 }
 
 impl Store {
+    /// Private readiness probe on the service's actual connection, without account data or writes.
+    pub fn ready(&mut self) -> Result<bool> {
+        self.control(|tx| {
+            tx.batch_execute("SET LOCAL statement_timeout = '750ms'")?;
+            Ok(tx.query_one("SELECT NOT pg_is_in_recovery() AND NOT current_setting('transaction_read_only')::boolean AND EXISTS (SELECT FROM rothcold_host.schema_version)", &[])?.try_get(0)?)
+        })
+    }
+
     /// The caller supplies a connection to the dedicated workspace database (including TLS policy).
     /// This does not implicitly migrate or interrupt delivery.
     pub fn new(client: Client) -> Self {

@@ -34,6 +34,8 @@ export ROTHCOLD_HOST_RUNTIME_TEST_NETNS="$(readlink /proc/self/ns/net)"
 timeout 120 unshare -Urn sh -ec '
     ip link set lo up
     cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
+        -- --exact host_runtime::private_probes_separate_liveness_from_database_readiness --ignored
+    cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
         -- --exact host_runtime::invalid_onboarding_config_leaves_v6_usable --ignored
     cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
         -- --exact host_runtime::normal_binary_scopes_hosted_devices_and_persists_pg_workspace --ignored

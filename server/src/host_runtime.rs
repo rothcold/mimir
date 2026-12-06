@@ -16,6 +16,8 @@ use std::{
 };
 use tokio::net::TcpListener;
 
+mod health;
+
 const DATA_DIR: &str = "ROTHCOLD_HOST_DATA_DIR";
 const DATABASE_URL: &str = "ROTHCOLD_HOST_DATABASE_URL";
 const INTEGRATION_BIND: &str = "ROTHCOLD_HOST_INTEGRATION_BIND";
@@ -28,6 +30,9 @@ pub(super) async fn run() -> io::Result<()> {
     match args.as_slice() {
         [] => serve().await,
         [command] if command == "noise-pin" => identity::print_pin(&data_dir()?),
+        [command, kind] if command == "health" && (kind == "live" || kind == "ready") => {
+            health::probe(&configured_data_dir()?, kind == "ready").await
+        }
         [command, username] if command == "create-account" => {
             let name = username
                 .to_str()
@@ -46,18 +51,20 @@ pub(super) async fn run() -> io::Result<()> {
             administer(AccountAdministration::Reset(Some(name))).await
         }
         _ => Err(io::Error::other(
-            "Usage: rothcold-agent [noise-pin | create-account USERNAME | reset-password [USERNAME]]",
+            "Usage: rothcold-agent [noise-pin | health live|ready | create-account USERNAME | reset-password [USERNAME]]",
         )),
     }
 }
 
-fn data_dir() -> io::Result<PathBuf> {
-    let dir = env::var_os(DATA_DIR)
+fn configured_data_dir() -> io::Result<PathBuf> {
+    env::var_os(DATA_DIR)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| {
-            io::Error::other(format!("Set {DATA_DIR} to a dedicated private directory"))
-        })?;
+        .ok_or_else(|| io::Error::other(format!("Set {DATA_DIR} to a dedicated private directory")))
+}
+
+fn data_dir() -> io::Result<PathBuf> {
+    let dir = configured_data_dir()?;
     identity::check_dir(&dir)?;
     reject_selfhost_dir(&dir)?;
     Ok(dir)
@@ -129,6 +136,7 @@ fn pairing_origin(
 }
 
 async fn serve() -> io::Result<()> {
+    let health_enabled = health::enabled()?;
     let config = Config::load_hosted()?;
     let integration_bind = integration_bind(&required(INTEGRATION_BIND)?)?;
     let integration_host = integration_authority(&required(INTEGRATION_HOST)?)?;
@@ -165,6 +173,11 @@ async fn serve() -> io::Result<()> {
     } else {
         None
     };
+    let health_listener = if health_enabled {
+        Some(health::bind(&dir).await?)
+    } else {
+        None
+    };
     let state = HostedState::open_with_pairing(dsn, dir, pairing)
         .await
         .map_err(service_error)?;
@@ -172,6 +185,7 @@ async fn serve() -> io::Result<()> {
         .run(|host| host.recover_attachment_paths(noise::recover_hosted_paths))
         .await
         .map_err(service_error)?;
+    let probes = health::serve(health_listener, state.clone());
     let router = host_bridge::router(state.clone(), integration_host, trusted_peer_header);
     let service = Service::new_hosted(state, identity, onboarding);
     println!(
@@ -202,7 +216,7 @@ async fn serve() -> io::Result<()> {
             std::future::pending().await
         }
     };
-    tokio::try_join!(integration, browser, service.clone().native(native))?;
+    tokio::try_join!(integration, browser, service.clone().native(native), probes)?;
     Ok(())
 }
 

@@ -789,6 +789,74 @@ fn invalid_onboarding_config_leaves_v6_usable() -> io::Result<()> {
 
 #[test]
 #[ignore = "requires script/test-host-runtime disposable PG 17 and network namespace"]
+fn private_probes_separate_liveness_from_database_readiness() -> io::Result<()> {
+    use rothcold_host_store::postgres::{Client as PgClient, NoTls};
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let socket = disposable_pg_socket()?;
+    let database = format!("probe_{}", Uuid::new_v4().simple());
+    PgClient::connect(
+        &format!("host={socket} user=postgres dbname=postgres sslmode=disable"),
+        NoTls,
+    )
+    .and_then(|mut client| client.batch_execute(&format!("CREATE DATABASE {database}")))
+    .map_err(io::Error::other)?;
+    let temp = tempfile::tempdir()?;
+    let workspace = Workspace {
+        binary: BINARY.into(),
+        dir: temp.path().join("ws"),
+        dsn: format!("host={socket} user=postgres dbname={database} sslmode=disable"),
+    };
+    let probe = |kind| {
+        Command::new(BINARY)
+            .env_clear()
+            .env("ROTHCOLD_AGENT_MODE", "hosted")
+            .env("ROTHCOLD_HOST_DATA_DIR", &workspace.dir)
+            .args(["health", kind])
+            .output()
+    };
+    let start = || {
+        let mut command = workspace.command();
+        command.env("ROTHCOLD_HOST_HEALTH", "1");
+        workspace.serve_with(command)
+    };
+    assert!(!probe("live")?.status.success());
+    assert!(
+        !workspace.dir.exists(),
+        "a probe must not initialize a workspace"
+    );
+    workspace.pin()?;
+    let (disabled, _, _, _) = workspace.serve()?;
+    let path = workspace.dir.join(".host-health.sock");
+    assert!(!path.exists());
+    assert!(!probe("ready")?.status.success());
+    drop(disabled);
+    let (service, _, _, _) = start()?;
+    let metadata = fs::symlink_metadata(&path)?;
+    assert!(metadata.file_type().is_socket());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    let ready = probe("ready")?;
+    assert!(ready.status.success());
+    assert_eq!(ready.stdout, b"ready\n");
+    let mut db = PgClient::connect(&workspace.dsn, NoTls).map_err(io::Error::other)?;
+    let mut tx = db.transaction().map_err(io::Error::other)?;
+    tx.batch_execute("LOCK TABLE rothcold_host.schema_version IN ACCESS EXCLUSIVE MODE")
+        .map_err(io::Error::other)?;
+    let unavailable = probe("ready")?;
+    assert!(!unavailable.status.success());
+    assert!(unavailable.stdout.is_empty());
+    assert_eq!(probe("live")?.stdout, b"live\n");
+    tx.rollback().map_err(io::Error::other)?;
+    assert!(probe("ready")?.status.success());
+    drop(service);
+    assert!(!probe("live")?.status.success());
+    let (restarted, _, _, _) = start()?;
+    assert!(probe("ready")?.status.success());
+    drop(restarted);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires script/test-host-runtime disposable PG 17 and network namespace"]
 fn normal_binary_scopes_hosted_devices_and_persists_pg_workspace() -> io::Result<()> {
     let socket = disposable_pg_socket()?;
     let temp = tempfile::tempdir()?;
