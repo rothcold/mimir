@@ -75,6 +75,9 @@ impl VerifiedClient {
             | Request::SignupBegin { pin, .. }
             | Request::SignupResend { pin, .. }
             | Request::SignupVerify { pin, .. }
+            | Request::RecoveryBegin { pin, .. }
+            | Request::RecoveryResend { pin, .. }
+            | Request::RecoveryFinish { pin, .. }
             | Request::GithubBegin { pin, .. }
             | Request::GithubExchange { pin, .. }
             | Request::GithubEnroll { pin, .. }
@@ -219,6 +222,20 @@ pub enum Request {
         pin: Key,
         challenge: String,
         code: String,
+    },
+    RecoveryBegin {
+        pin: Key,
+        email: String,
+    },
+    RecoveryResend {
+        pin: Key,
+        challenge: String,
+    },
+    RecoveryFinish {
+        pin: Key,
+        challenge: String,
+        code: String,
+        new_password: PasswordChangeSecret,
     },
     AccountEmail,
     EmailBindBegin {
@@ -483,6 +500,7 @@ pub enum Capability {
     HostedAccountMetadataV1,
     HostedRegistrationV1,
     HostedEmailOnlyV1,
+    PasswordRecoveryV1,
     #[serde(other)]
     Unknown,
 }
@@ -554,6 +572,12 @@ pub enum Outcome {
         delivery_accepted: bool,
     },
     SignupVerified,
+    RecoveryChallenge {
+        challenge: String,
+        expires_at: i64,
+        resend_at: i64,
+    },
+    PasswordRecovered,
     AccountEmail {
         email: Option<String>,
         has_password: bool,
@@ -732,6 +756,17 @@ pub struct Device {
     pub name: String,
     pub created_at: i64,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DeviceKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Browser,
+    Native,
 }
 
 #[derive(Serialize, Deserialize)]

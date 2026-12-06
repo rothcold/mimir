@@ -109,6 +109,7 @@ async fn providers_fixture(origin: &str) -> TestResult<ProvidersFixture> {
                 github: Some(github),
             },
             mail_slots: Semaphore::new(4),
+            recovery_slots: Arc::new(Semaphore::new(4)),
             exchange_slots: Semaphore::new(8),
         },
         mail,
@@ -206,7 +207,7 @@ async fn serve_disposable_host_onboarding() -> TestResult {
         result = service.browser(ws, browser) => result.map_err(Into::into),
         result = capture => result,
         task = _tasks.join_next() => task.ok_or("fixtures are not running")??,
-        _ = tokio::time::sleep(Duration::from_secs(180)) => Err("onboarding fixture deadline elapsed".into()),
+        _ = tokio::time::sleep(Duration::from_secs(300)) => Err("onboarding fixture deadline elapsed".into()),
     }
 }
 

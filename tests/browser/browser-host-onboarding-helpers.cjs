@@ -18,10 +18,19 @@ async function screens(page, name) {
 	if (viewport) await page.setViewportSize(viewport);
 }
 
+async function expectSignupLegalLinks(page) {
+	for (const [name, path] of [["Privacy policy", "/privacy"], ["Terms of service", "/terms"]]) {
+		const link = page.getByRole("link", { name, exact: true });
+		await expect(link).toBeVisible();
+		await expect(link).toHaveAttribute("href", path);
+	}
+}
+
 async function signup(page, { username, password, email }, readCode) {
 	await signIn(page).waitFor();
 	await submit(page, "Create account");
 	await expect(page.getByRole("heading", { name: "Create your account" })).toBeFocused();
+	await expectSignupLegalLinks(page);
 	await page.getByLabel("Username", { exact: true }).fill(username);
 	await page.getByLabel("Password", { exact: true }).fill(password);
 	await page.getByLabel("Email address", { exact: true }).fill(email);
@@ -71,6 +80,7 @@ async function githubSignIn(page, { consent, occupied, username }) {
 	if (username !== undefined) {
 		const field = page.getByLabel("Workspace username", { exact: true });
 		await expect(field).toBeFocused();
+		await expectSignupLegalLinks(page);
 		await screens(page, "github-username");
 		if (username === null) {
 			await submit(page, "Cancel");
@@ -119,4 +129,4 @@ async function checkAccountSettings(page, { mode, hasPassword }) {
 	}
 }
 
-module.exports = { signup, bindEmail, githubSignIn, checkAccountSettings };
+module.exports = { signup, bindEmail, githubSignIn, checkAccountSettings, expectSignupLegalLinks };

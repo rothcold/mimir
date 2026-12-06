@@ -67,6 +67,9 @@ test("the official edge serves only exact GET GitHub callback paths and queries"
 	const page = "synthetic Web index";
 	for (const file of [
 		"index.html",
+		"licenses.md",
+		"privacy.html",
+		"terms.html",
 		"app.js",
 		"app.css",
 		"theme.js",
@@ -118,7 +121,10 @@ test("the official edge serves only exact GET GitHub callback paths and queries"
 				.end();
 		});
 		assert.equal(response.statusCode, status, path);
-		assert.equal(response.headers["cache-control"], "no-store");
+		assert.equal(
+			response.headers["cache-control"],
+			status === 200 && path === "/" ? "no-cache" : "no-store",
+		);
 		assert.equal(response.headers["referrer-policy"], "no-referrer");
 		let body = "";
 		for await (const chunk of response.setEncoding("utf8")) body += chunk;

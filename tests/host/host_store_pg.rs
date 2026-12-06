@@ -285,6 +285,36 @@ fn hosted_account_device_proofs_and_connector_revocation_are_independent() -> Te
 }
 
 #[test]
+fn workspace_attachment_quota_counts_unlinked_uploads_before_publication() -> TestResult {
+    use rothcold_host_store::Upload;
+    let (_config, mut store) = database()?;
+    store.create_account(USER, PASSWORD)?;
+    let owner = store.login_native(&PIN, USER, PASSWORD, "owner")?.scope;
+    let upload = |size| Upload {
+        id: Uuid::new_v4(),
+        filename: "synthetic.bin",
+        mime: "application/octet-stream",
+        kind: "file",
+        size,
+    };
+    let chunk = 25 << 20;
+    for _ in 0..40 {
+        store.stage_attachment(&owner, false, upload(chunk), || Ok(()))?;
+    }
+    store.stage_attachment(&owner, false, upload(24 << 20), || Ok(()))?;
+    let mut published = false;
+    assert!(matches!(
+        store.stage_attachment(&owner, false, upload(1), || {
+            published = true;
+            Ok(())
+        }),
+        Err(Error::Limit)
+    ));
+    assert!(!published);
+    Ok(())
+}
+
+#[test]
 fn postgres_delivery_reservations_files_final_and_inbox_share_fences() -> TestResult {
     use rothcold_host_store::{DirectoryCommand as D, Enqueue, Upload};
     use rothcold_noise_protocol::v1::UpdateKind;
@@ -1341,7 +1371,7 @@ fn message_times_migrate_v5_and_project_distinct_idempotent_commits() -> TestRes
     assert_eq!(
         db.query_one("SELECT max(version) FROM rothcold_host.schema_version", &[])?
             .try_get::<_, i32>(0)?,
-        7
+        8
     );
     store.reset_password(PASSWORD)?;
     let scope = store.login_native(&PIN, USER, PASSWORD, "observer")?.scope;

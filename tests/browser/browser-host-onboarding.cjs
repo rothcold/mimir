@@ -4,7 +4,7 @@ const { readFile, writeFile } = require("node:fs/promises");
 const { randomBytes } = require("node:crypto");
 const { join } = require("node:path");
 const { chromium, expect } = require(`${process.env.PLAYWRIGHT_DIR}/test`);
-const { signup, bindEmail, githubSignIn, checkAccountSettings } = require("./browser-host-onboarding-helpers.cjs");
+const { signup, bindEmail, githubSignIn, checkAccountSettings, expectSignupLegalLinks } = require("./browser-host-onboarding-helpers.cjs");
 const { switchAccounts } = require("./browser-host-account-switch.cjs");
 
 const origin = process.env.FIXTURE_ORIGIN;
@@ -47,10 +47,10 @@ async function emailCode(address) {
 	return code;
 }
 
-async function submitPassword(page, name, device) {
+async function submitPassword(page, name, device, passphrase = password) {
 	await login(page).waitFor();
-	await page.getByLabel("Username", { exact: true }).fill(name);
-	await page.getByLabel("Password", { exact: true }).fill(password);
+	await page.getByLabel("Username or verified email", { exact: true }).fill(name);
+	await page.getByLabel("Password", { exact: true }).fill(passphrase);
 	await page.getByLabel("Device name (optional)").fill(device);
 	await page.getByRole("button", { name: "Open workspace", exact: true }).click();
 }
@@ -86,7 +86,8 @@ function observeNetwork(context, traffic) {
 	context.on("request", (request) => {
 		const url = new URL(request.url());
 		if (url.protocol === "blob:") return;
-		if (url.origin === origin && request.method() === "GET" && publicAssets.has(url.pathname)
+		const immutable = /^\/assets\/[0-9a-f]{64}\/(app\.(js|css)|theme\.js|brand\/icon-(dark|light)\.svg)$/.test(url.pathname);
+		if (url.origin === origin && request.method() === "GET" && (immutable || publicAssets.has(url.pathname))
 			&& (!url.search || (callbackPaths.has(url.pathname) && request.isNavigationRequest()
 				&& [...url.searchParams.keys()].every((key) => ["code", "state", "error", "iss"].includes(key))))) return;
 		if (url.origin === "https://github.com" && url.pathname === "/login/oauth/authorize"
@@ -133,6 +134,7 @@ async function main() {
 			{ timeout: 30_000 }).toBe(true);
 		await syntheticConsent(legacy, "Authorize", "/");
 		await expect(usernameScreen(legacy)).toBeVisible();
+		await expectSignupLegalLinks(legacy);
 		await legacy.close();
 		const legacyEvents = ["token", "fixture-before-rename"];
 		assert.deepEqual((await readFile(join(scratch, "github-events"), "utf8")).trim().split("\n"), legacyEvents);
@@ -151,7 +153,7 @@ async function main() {
 			await expect(settings(observer)).toHaveCount(0);
 			return emailCode(address);
 		});
-		await submitPassword(page, alpha, "Synthetic Alpha enrollment");
+		await submitPassword(page, originalEmail.toUpperCase(), "Synthetic Alpha enrollment");
 		await settings(page).waitFor();
 		await checkAccountSettings(page, { mode: "registration", hasPassword: true });
 
@@ -170,6 +172,7 @@ async function main() {
 
 		stage = "enroll Beta by normal SMTP signup and run the shared same-origin switch";
 		await signup(page, { username: beta, password: secondPassword, email: secondEmail }, emailCode);
+		const betaMailAvailable = Date.now() + 61_000;
 		await switchAccounts(page, { username: alpha, password, secondUsername: beta, secondPassword });
 		await expect(emailSection(page).getByText(secondEmail, { exact: true })).toBeVisible();
 		await screens(page, "same-origin-second-account");
@@ -231,9 +234,14 @@ async function main() {
 		await consent(parallel);
 		const parallelUsername = parallel.getByLabel("Workspace username", { exact: true });
 		await expect(parallelUsername).toBeFocused();
+		await expectSignupLegalLinks(parallel);
 		await parallelUsername.fill("é".repeat(65));
 		await parallelUsername.press("Enter");
 		await expect(parallel.locator("#notice")).toContainText("Choose a valid workspace username");
+		await parallelUsername.fill("shadow@example.test");
+		await parallelUsername.press("Enter");
+		await expect(parallel.locator("#notice")).toContainText("Usernames cannot contain @");
+		await expect(parallelUsername).toBeVisible();
 		await githubSignIn(providerPage, { consent, occupied: alpha, username: githubUser });
 		await parallelUsername.fill("fixture-orbit-parallel");
 		await parallelUsername.press("Enter");
@@ -292,6 +300,24 @@ async function main() {
 		await submitPassword(emailPage, "fixture-email-only", "Synthetic email-only enrollment");
 		await settings(emailPage).waitFor();
 		assert.equal(await readFile(join(scratch, "github-events"), "utf8"), githubEvents);
+		stage = "recover Beta via verified email without revoking Alpha";
+		await signOut(emailPage);
+		await emailPage.getByRole("button", {name: "Forgot password?"}).click();
+		await emailPage.getByLabel("Verified email address").fill(secondEmail);
+		await new Promise(resolve => setTimeout(resolve, Math.max(0, betaMailAvailable - Date.now())));
+		await emailPage.getByRole("button", {name: "Request recovery code"}).click();
+		await expect(emailPage.getByText("If this address belongs", {exact: false})).toBeVisible();
+		await screens(emailPage, "password-recovery");
+		await expect.poll(async () => (await readFile(join(scratch, "mail", `${secondEmail}.eml`), "utf8")).includes("Subject: Reset your Rothcold Host password")).toBe(true);
+		const replacement = randomBytes(32).toString("base64url");
+		await emailPage.getByLabel("Verification code", {exact: true}).fill(await emailCode(secondEmail));
+		await emailPage.getByLabel("New password", {exact: true}).fill(replacement);
+		await emailPage.getByRole("button", {name:"Reset password", exact:true}).click();
+		await expect(login(emailPage)).toBeVisible();
+		await submitPassword(emailPage, secondEmail, "Recovered browser", replacement);
+		await settings(emailPage).waitFor();
+		await page.reload();
+		await expect(login(page)).toBeVisible();
 		await emailContext.close();
 		console.log("Chromium passed email-only SMTP signup and password login; the pending GitHub callback was discarded.");
 
@@ -310,6 +336,7 @@ async function main() {
 		await guest.goto(origin);
 		await expect(login(guest)).toBeVisible();
 		await expect(create(guest)).toHaveCount(0);
+		await expect(guest.getByRole("button", {name:"Forgot password?"})).toHaveCount(0);
 		await expect(github(guest)).toHaveCount(0);
 		stage = "discard disabled-provider callback without implicitly restoring the saved device";
 		const disabledCallback = await observerContext.newPage();
@@ -328,8 +355,8 @@ async function main() {
 }
 
 main().catch((error) => {
-	const where = error.stack?.split("\n").find((line) => /browser-host(ed-account-switch|-onboarding)\.cjs:/.test(line));
+	const where = error.stack?.match(/browser-(?:host-account-switch|host-onboarding(?:-helpers)?|theme)\.cjs:\d+:\d+/)?.[0];
 	// Playwright errors can include inputs, OAuth URLs and rendered text. Report only the stage/source.
-	console.error(`${error.name}: ${stage}${where ? ` (${where.trim()})` : ""}`);
+	console.error(`${error.name}: ${stage}${where ? ` (${where})` : ""}`);
 	process.exitCode = 1;
 });

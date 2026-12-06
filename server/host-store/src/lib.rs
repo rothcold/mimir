@@ -54,6 +54,7 @@ impl From<postgres::Error> for Error {
 
 pub struct Store {
     client: Client,
+    onboarding: bool,
     pairing: bool,
 }
 
@@ -71,6 +72,7 @@ impl Store {
     pub fn new(client: Client) -> Self {
         Self {
             client,
+            onboarding: false,
             pairing: false,
         }
     }

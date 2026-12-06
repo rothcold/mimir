@@ -47,6 +47,26 @@ textarea {
 a {
 	color: var(--accent-foreground);
 }
+.legal-document {
+	max-width: 70ch;
+	margin: 0 auto;
+	padding: clamp(24px, 5vw, 64px) var(--space-5);
+}
+.legal-document section,
+.legal-document footer {
+	margin-top: var(--space-6);
+}
+.legal-document p + p,
+.legal-document h2 + p,
+.legal-document h1 + p {
+	margin-top: var(--space-2);
+}
+.legal-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-4);
+	margin-block: var(--space-3);
+}
 button,
 .icon-button,
 .thread-back {

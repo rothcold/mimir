@@ -229,6 +229,8 @@ pub async fn execute(app: &App, hash: &Authorization, request: Request) -> Resul
                         name: r.get(2)?,
                         created_at: r.get(3)?,
                         expires_at: r.get(4)?,
+                        kind: None,
+                        last_active_at: None,
                     })
                 },
             )?,

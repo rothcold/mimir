@@ -11,7 +11,11 @@ python3 -B tests/ios/ios_design.py
 export PATH="$(dirname "$(rustup which cargo)"):$PATH"
 onboarding=false
 if [ "${1-}" = --onboarding ]; then onboarding=true; shift; fi
-if [ "$#" -eq 0 ]; then script/ios-core --host-only; else script/ios-core; fi
+if [ "$#" -gt 0 ] || { "$onboarding" && [ "${SCREENSHOTS:-0}" = 1 ]; }; then
+  script/ios-core
+else
+  script/ios-core --host-only
+fi
 cargo test --locked --manifest-path mobile/core/Cargo.toml --target-dir mobile/core/target
 cargo build --locked --manifest-path mobile/core/Cargo.toml --target-dir mobile/core/target --example host-ios-fixture
 cargo build --locked --manifest-path server/Cargo.toml --target-dir server/target --bin rothcold-agent --example noise-fixture

@@ -3,6 +3,8 @@ import Observation
 
 @MainActor @Observable final class HostedOnboarding {
     var signupChallenge: EmailChallenge?
+    var recovering = false
+    var recoveryChallenge: RecoveryChallenge?
     var bindingChallenge: EmailChallenge?
     var accountEmail: AccountEmail?
     fileprivate var enrollment: Enrollment?
@@ -18,6 +20,8 @@ import Observation
     func reset() {
         signupChallenge = nil
         bindingChallenge = nil
+        recovering = false
+        recoveryChallenge = nil
         accountEmail = nil
         enrollment = nil
     }
@@ -55,14 +59,49 @@ extension Workspace {
         }
     }
 
+    func beginRecovery(email: String) async {
+        await use(on: .signIn) { api in
+            onboarding.recoveryChallenge = try await api.registration(.recovery(pin: api.selection.pin, email: email), .recoveryChallenge)
+        }
+    }
+
+    func resendRecovery() async {
+        guard let id = onboarding.recoveryChallenge?.challenge else { return }
+        await use(on: .signIn) { api in
+            onboarding.recoveryChallenge = try await api.registration(.resendRecovery(pin: api.selection.pin, challenge: id), .recoveryChallenge)
+        }
+    }
+
+    func finishRecovery(code: String, password: String) async {
+        guard let id = onboarding.recoveryChallenge?.challenge else { return }
+        var unconfirmed = false
+        await use(on: .signIn) { api in
+            do {
+                let _: EmptyResult = try await api.registration(.finishRecovery(pin: api.selection.pin, challenge: id, code: code, newPassword: password), .passwordRecovered)
+                onboarding.recoveryChallenge = nil
+                onboarding.recovering = false
+                message = "Password reset. Sign in again on each device. Your connected agent was not changed."
+            } catch APIError.rejected(let reason, let detail) where reason != .storage {
+                throw APIError.rejected(reason, detail)
+            } catch { unconfirmed = true; throw error }
+        }
+        if unconfirmed {
+            onboarding.recoveryChallenge = nil
+            onboarding.recovering = false
+            message = "Reset not confirmed. Try signing in with the new password before requesting another reset."
+        }
+    }
+
     func cancelOnboarding() {
         guard !busy else { return }
         onboarding.signupChallenge = nil
+        onboarding.recoveryChallenge = nil
+        onboarding.recovering = false
         onboarding.enrollment = nil
         message = nil
     }
 
-    func signInGitHub(host: String, name: String, authorize: (URL, Int64) async throws -> URL) async {
+    func signInGitHub(host: String, name: String, authorize: (GitHubIntent) async throws -> URL) async {
         await use(on: .signIn) { api in
             onboarding.enrollment = nil
             var random = SystemRandomNumberGenerator()
@@ -71,7 +110,7 @@ extension Workspace {
             let response: GitHubAuthorize = try await api.registration(.githubBegin(pin: pin, nonce: nonce), .githubAuthorize)
             let intent = try GitHubIntent(response, callbackHost: host)
             let callback: URL
-            do { callback = try await authorize(intent.authorizationURL, intent.expiresAt) }
+            do { callback = try await authorize(intent) }
             catch { throw APIError.rejected(.invalid, "GitHub sign-in was canceled or the callback is unavailable. Start again.") }
             let code = try intent.code(from: callback)
             try Task.checkCancellation()
@@ -94,6 +133,9 @@ extension Workspace {
             } catch APIError.rejected(.conflict, "Hosted username already exists") where username != nil {
                 onboarding.enrollment = pending
                 throw APIError.rejected(.conflict, "That username is unavailable. Choose another.")
+            } catch APIError.rejected(.invalid, "Usernames cannot contain @") where username != nil {
+                onboarding.enrollment = pending
+                throw APIError.rejected(.invalid, "Usernames cannot contain @. Choose another.")
             }
         }
     }

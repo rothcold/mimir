@@ -501,7 +501,7 @@ async fn run() -> TestResult {
     let (addr, _enabled) = listen(state.clone(), identity, Some(onboarding)).await?;
     let mut full = Client::connect(addr, pin).await?;
     assert!(
-        matches!(full.call(Request::Status).await?, Outcome::Status { capabilities, .. } if capabilities.contains(&Capability::HostedRegistrationV1) && !capabilities.contains(&Capability::HostedEmailOnlyV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
+        matches!(full.call(Request::Status).await?, Outcome::Status { capabilities, .. } if capabilities.contains(&Capability::HostedRegistrationV1) && capabilities.contains(&Capability::PasswordRecoveryV1) && !capabilities.contains(&Capability::HostedEmailOnlyV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
     );
     let (verified_state, verified_code) = authorization(&mut full, pin, 9181).await?;
     let Outcome::GithubVerified {
@@ -531,7 +531,7 @@ async fn run() -> TestResult {
     .await?;
     let mut email = Client::connect(email_addr, pin).await?;
     assert!(
-        matches!(email.call(Request::Status).await?, Outcome::Status { capabilities, .. } if capabilities.contains(&Capability::HostedRegistrationV1) && capabilities.contains(&Capability::HostedEmailOnlyV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
+        matches!(email.call(Request::Status).await?, Outcome::Status { capabilities, .. } if capabilities.contains(&Capability::HostedRegistrationV1) && capabilities.contains(&Capability::PasswordRecoveryV1) && capabilities.contains(&Capability::HostedEmailOnlyV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
     );
     for request in [
         Request::GithubBegin {
@@ -555,6 +555,11 @@ async fn run() -> TestResult {
         Outcome::NativeLogin { .. }
     ));
     let email_credential = email_signup(&mut email, &mut email_only_mail, &cfg, pin).await?;
+    let recovery = || Request::RecoveryBegin {
+        pin,
+        email: "unknown@example.test".into(),
+    };
+    email.reject(recovery(), ErrorCode::Unauthorized).await?;
     drop(_email_only);
     drop(_email_only_tasks);
     let mut github = Client::connect(addr, pin).await?;
@@ -566,11 +571,12 @@ async fn run() -> TestResult {
         listen(state, noise::identity::load_required(&workspace)?, None).await?;
     let mut guest = Client::connect(disabled_addr, pin).await?;
     assert!(
-        matches!(guest.call(Request::Status).await?, Outcome::Status { capabilities, .. } if !capabilities.contains(&Capability::HostedRegistrationV1) && !capabilities.contains(&Capability::HostedEmailOnlyV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
+        matches!(guest.call(Request::Status).await?, Outcome::Status { capabilities, .. } if !capabilities.contains(&Capability::HostedRegistrationV1) && !capabilities.contains(&Capability::PasswordRecoveryV1) && !capabilities.contains(&Capability::HostedEmailOnlyV1) && capabilities.contains(&Capability::HostedAccountMetadataV1))
     );
     guest
         .reject(Request::AccountEmail, ErrorCode::Unauthorized)
         .await?;
+    guest.reject(recovery(), ErrorCode::Unauthorized).await?;
     guest
         .reject(
             Request::GithubBegin {

@@ -73,6 +73,7 @@ struct NativeRequest: Encodable, Sendable {
         case login = "login_native"
         case loginPassword = "login_native_password"
         case signupBegin = "signup_begin", signupVerify = "signup_verify", signupResend = "signup_resend"
+        case recoveryBegin = "recovery_begin", recoveryResend = "recovery_resend", recoveryFinish = "recovery_finish"
         case accountEmail = "account_email", emailBindBegin = "email_bind_begin"
         case emailBindVerify = "email_bind_verify", emailBindResend = "email_bind_resend"
         case githubBegin = "github_begin", githubExchange = "github_exchange", githubEnroll = "github_enroll"
@@ -176,6 +177,12 @@ struct NativeRequest: Encodable, Sendable {
     static func resend(pin: Data?, challenge: String) -> Self {
         Self(type: pin == nil ? .emailBindResend : .signupResend, pin: pin.map(Array.init), challenge: challenge)
     }
+    var isRecovery: Bool { type == .recoveryBegin || type == .recoveryResend || type == .recoveryFinish }
+    static func recovery(pin: Data, email: String) -> Self { Self(type: .recoveryBegin, pin: Array(pin), email: email) }
+    static func resendRecovery(pin: Data, challenge: String) -> Self { Self(type: .recoveryResend, pin: Array(pin), challenge: challenge) }
+    static func finishRecovery(pin: Data, challenge: String, code: String, newPassword: String) -> Self {
+        Self(type: .recoveryFinish, pin: Array(pin), challenge: challenge, code: code, newPassword: newPassword)
+    }
     static var accountEmail: Self { Self(type: .accountEmail) }
     static func bindEmail(_ email: String) -> Self { Self(type: .emailBindBegin, email: email) }
     static func githubBegin(pin: Data, nonce: [UInt8]) -> Self {
@@ -261,6 +268,7 @@ enum OutcomeKind: String, Decodable, Sendable {
     case categoryCreated = "category_created", categoryRenamed = "category_renamed", archived
     case threadStarted = "thread_started", threadRenamed = "thread_renamed", threadMoved = "thread_moved"
     case history, turnUpdates = "turn_updates", turnSent = "turn_sent", inbox, ok
+    case recoveryChallenge = "recovery_challenge", passwordRecovered = "password_recovered"
     case signupChallenge = "signup_challenge", signupVerified = "signup_verified", emailBindChallenge = "email_bind_challenge"
     case accountEmail = "account_email", githubAuthorize = "github_authorize", githubVerified = "github_verified"
     case passwordChanged = "password_changed", integrationStatus = "integration_status", integrationIssued = "integration_issued"
@@ -291,7 +299,7 @@ enum Capability: String, Codable, Sendable, Hashable {
     case hermesIntegrationV1 = "hermes_integration_v1"
     case agentPairingV1 = "agent_pairing_v1"
     case historyWindowV1 = "history_window_v1"
-    case changePasswordV1 = "change_password_v1"
+    case changePasswordV1 = "change_password_v1", passwordRecoveryV1 = "password_recovery_v1"
     case unknown
 
     init(from decoder: any Decoder) throws {
@@ -328,6 +336,8 @@ struct Device: Decodable, Sendable, Identifiable {
     let name: String
     let createdAt: Int64
     let expiresAt: Int64
+    let kind: String?
+    let lastActiveAt: Int64?
 }
 
 extension DirectoryCategory: Decodable, Identifiable {

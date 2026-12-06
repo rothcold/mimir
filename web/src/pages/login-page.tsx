@@ -37,12 +37,12 @@ export function LoginPage({
 				{official ? (
 					<>
 						<div className="gate-field">
-							<Label htmlFor="username">Username</Label>
+							<Label htmlFor="username">Username or verified email</Label>
 							<Input
 								id="username"
 								name="username"
 								required
-								maxLength={128}
+								maxLength={254}
 								autoComplete="username"
 							/>
 						</div>

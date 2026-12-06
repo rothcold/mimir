@@ -31,7 +31,7 @@ async function screenshots(page, name, timeSelector) {
 }
 
 async function signIn(page, name, passphrase = password) {
-	await page.getByLabel("Username", { exact: true }).fill(username);
+	await page.getByLabel("Username or verified email", { exact: true }).fill(username);
 	await page.getByLabel("Password", { exact: true }).fill(passphrase);
 	await page.getByLabel("Device name (optional)").fill(name);
 	await page.getByRole("button", { name: "Open workspace" }).click();
@@ -47,7 +47,7 @@ async function waitForLogin(page) {
 
 async function checkDeniedPassword(page) {
 	const field = page.getByLabel("Password", { exact: true });
-	await page.getByLabel("Username", { exact: true }).fill(username);
+	await page.getByLabel("Username or verified email", { exact: true }).fill(username);
 	await field.fill(`unrecognized-${nonce}`);
 	await page.getByRole("button", { name: "Open workspace" }).click();
 	await page.getByRole("status").filter({ hasText: "Sign-in denied. Check your username and password." }).waitFor();
@@ -445,7 +445,7 @@ async function checkPasswordChange(primary, observer, fixture) {
 	assert.equal((await browserState(primary)).devices.length, 0, "initiating browser removes its device key");
 	await waitForLogin(observer);
 	assert.equal(await turns(observer).count(), 0, "every revoked browser clears private content");
-	await primary.getByLabel("Username", { exact: true }).fill(username);
+	await primary.getByLabel("Username or verified email", { exact: true }).fill(username);
 	await primary.getByLabel("Password", { exact: true }).fill(password);
 	await primary.getByRole("button", { name: "Open workspace" }).click();
 	await primary.getByRole("status").getByText("Sign-in denied. Check your username and password.").waitFor();

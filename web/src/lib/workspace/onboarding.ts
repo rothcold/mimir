@@ -1,5 +1,6 @@
 export const hostedRegistration = "hosted_registration_v1";
 export const hostedEmailOnly = "hosted_email_only_v1";
+export const passwordRecovery = "password_recovery_v1";
 export const hostedAccountMetadata = "hosted_account_metadata_v1";
 
 export type EmailChallenge = {
@@ -17,6 +18,8 @@ export type GitHubProof = {
 
 export type AccountEmail = { email: string | null; has_password: boolean };
 
+export type RecoveryChallenge = Omit<EmailChallenge, "delivery_accepted">;
+
 type Empty = Record<string, never>;
 type Code = { challenge: string; code: string };
 export type OnboardingRequests = {
@@ -27,6 +30,17 @@ export type OnboardingRequests = {
 	];
 	signup_resend: [{ challenge: string }, "signup_challenge", EmailChallenge];
 	signup_verify: [Code, "signup_verified", Empty];
+	recovery_begin: [{ email: string }, "recovery_challenge", RecoveryChallenge];
+	recovery_resend: [
+		{ challenge: string },
+		"recovery_challenge",
+		RecoveryChallenge,
+	];
+	recovery_finish: [
+		Code & { new_password: string },
+		"password_recovered",
+		Empty,
+	];
 	github_begin: [
 		{ client_nonce: number[] },
 		"github_authorize",
@@ -45,6 +59,9 @@ export const onboardingOutcomes: {
 	signup_begin: "signup_challenge",
 	signup_resend: "signup_challenge",
 	signup_verify: "signup_verified",
+	recovery_begin: "recovery_challenge",
+	recovery_resend: "recovery_challenge",
+	recovery_finish: "password_recovered",
 	github_begin: "github_authorize",
 	github_exchange: "github_verified",
 };

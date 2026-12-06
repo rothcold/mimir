@@ -1,29 +1,36 @@
 import { Label } from "./ui/label.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
-import { type SubmitEventHandler, useEffect, useRef, useState } from "react";
+import {
+	type ReactNode,
+	type SubmitEventHandler,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import {
 	emailCodeAvailability,
-	emailCodeDelivery,
 	emailCodeLength,
 	emailCodePattern,
 } from "./email-code-state.ts";
 
 export function EmailCodeForm({
-	email,
+	deliveryMessage,
 	expiresAt,
 	resendAt,
-	deliveryAccepted,
+	children,
+	confirmLabel = "Verify email",
 	busy,
 	onVerify,
 	onResend,
 	onCancel,
 	onStartAgain,
 }: {
-	email: string;
+	deliveryMessage: string;
 	expiresAt: number;
 	resendAt: number;
-	deliveryAccepted: boolean;
+	children?: ReactNode;
+	confirmLabel?: string;
 	busy: boolean;
 	onVerify: SubmitEventHandler<HTMLFormElement>;
 	onResend: SubmitEventHandler<HTMLFormElement>;
@@ -60,11 +67,7 @@ export function EmailCodeForm({
 	return (
 		<div className="email-code">
 			<form id="verify-email" method="post" onSubmit={whileAvailable(onVerify)}>
-				{!expired && (
-					<p id="email-code-delivery">
-						{emailCodeDelivery(email, deliveryAccepted)}
-					</p>
-				)}
+				{!expired && <p id="email-code-delivery">{deliveryMessage}</p>}
 				<div className="gate-field">
 					<Label htmlFor="email-code">Verification code</Label>
 					<Input
@@ -86,6 +89,7 @@ export function EmailCodeForm({
 						}
 					/>
 				</div>
+				{children}
 				<small id="email-code-expiry" role="status">
 					{expired
 						? "This code expired. Start again to request a new verification code."
@@ -100,7 +104,7 @@ export function EmailCodeForm({
 			/>
 			<div className="rename-actions">
 				<Button type="submit" form="verify-email" disabled={busy || expired}>
-					Verify email
+					{confirmLabel}
 				</Button>
 				<Button
 					variant="ghost"

@@ -21,6 +21,8 @@ export type Device = {
 	name: string;
 	created_at: number;
 	expires_at: number;
+	kind?: "browser" | "native";
+	last_active_at?: number;
 };
 export type Send = { id: string; text: string; attachments?: string[] };
 export type Page<T> = { items: T[]; next: string | null };

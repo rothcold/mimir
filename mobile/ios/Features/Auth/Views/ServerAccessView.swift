@@ -89,15 +89,19 @@ struct ServerAccessView<Feedback: View>: View {
 
     private var signInForm: some View {
         Group {
-            WorkspaceHeading(form.creatingAccount ? "Create an account" : "Sign in", palette: palette,
+            WorkspaceHeading(workspace.onboarding.recovering ? "Reset password" : (form.creatingAccount ? "Create an account" : "Sign in"), palette: palette,
                              section: workspace.isOfficialSession ? "Official account" : "Verified server")
             selectionLabel(verified: true)
             if !workspace.isOfficialSession { selfHostedSignIn }
             else if let expiry = workspace.onboarding.usernameDeadline { GitHubUsernameForm(workspace: workspace, palette: palette, expiresAt: expiry) }
+            else if workspace.onboarding.recovering { PasswordRecoveryForm(workspace: workspace, palette: palette) }
             else if form.creatingAccount { HostedSignup(workspace: workspace, palette: palette) { form.creatingAccount = false } }
             else {
                 officialSignIn
                 if workspace.supports(.hostedRegistrationV1) {
+                    if workspace.supports(.passwordRecoveryV1) {
+                        Button("Forgot password?") { form.clearSignIn(); workspace.message = nil; workspace.onboarding.recovering = true }.buttonStyle(ActionStyle(palette: palette))
+                    }
                     Button("Create an account") { form.clearSignIn(); form.creatingAccount = true }.buttonStyle(ActionStyle(palette: palette))
                     if let host = Bundle.main.object(forInfoDictionaryKey: "RothcoldGitHubCallbackHost") as? String, !host.isEmpty {
                         GitHubSignIn(workspace: workspace, host: host, deviceName: form.deviceName, palette: palette)
@@ -111,8 +115,8 @@ struct ServerAccessView<Feedback: View>: View {
 
     private var officialSignIn: some View {
         Group {
-            fieldLabel("Username")
-            TextField("Username", text: $form.username, prompt: Text("Username").foregroundStyle(palette.mutedForeground))
+            fieldLabel("Username or verified email")
+            TextField("Username or verified email", text: $form.username, prompt: Text("Username or verified email").foregroundStyle(palette.mutedForeground))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .textContentType(.username)

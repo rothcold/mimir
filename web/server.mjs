@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { request as tlsRequest } from "node:https";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { deployment } from "./deployment.mjs";
 
 const configText = await readFile(
@@ -35,18 +37,69 @@ const { targets, publicConfig, pairingGuideSha256, handtestSumsSha256 } =
 const sha256 = (body) => createHash("sha256").update(body).digest("hex");
 
 const assets = new Map();
-for (const [path, file, type] of [
-	["/", "index.html", "text/html; charset=utf-8"],
-	["/app.js", "app.js", "text/javascript; charset=utf-8"],
-	["/app.css", "app.css", "text/css; charset=utf-8"],
-	["/theme.js", "theme.js", "text/javascript; charset=utf-8"],
-	["/brand/icon-dark.svg", "brand/icon-dark.svg", "image/svg+xml"],
-	["/brand/icon-light.svg", "brand/icon-light.svg", "image/svg+xml"],
+const dist = fileURLToPath(new URL("./dist/", import.meta.url));
+const previous = process.env.ROTHCOLD_WEB_PREVIOUS_DIST;
+if (previous) {
+	if (!publicConfig.official || !isAbsolute(previous))
+		throw new Error(
+			"Previous Web dist requires an official site and an absolute path",
+		);
+	await loadRelease(previous, false);
+}
+const release = await loadRelease(dist, true);
+for (const [route, file] of [
+	["/", "index.html"],
+	...(publicConfig.official
+		? [
+				["/privacy", "privacy.html"],
+				["/terms", "terms.html"],
+			]
+		: []),
 ]) {
-	assets.set(path, {
-		type,
-		body: await readFile(new URL(`./dist/${file}`, import.meta.url)),
+	let html = await readFile(join(dist, file), "utf8");
+	for (const [path, versioned] of Object.entries(release))
+		html = html.replaceAll(`="${path}"`, `="${versioned}"`);
+	assets.set(route, {
+		type: "text/html; charset=utf-8",
+		body: html,
+		etag: publicConfig.official ? `"${sha256(html)}"` : undefined,
 	});
+}
+if (publicConfig.official) {
+	const body = JSON.stringify({ version: 1, assets: release });
+	assets.set("/release.json", {
+		type: "application/json",
+		body,
+		etag: `"${sha256(body)}"`,
+	});
+}
+
+async function loadRelease(directory, current) {
+	const paths = {};
+	// Icons precede CSS so even a delayed stylesheet keeps the icons it was built with.
+	for (const [file, type] of [
+		["brand/icon-dark.svg", "image/svg+xml"],
+		["brand/icon-light.svg", "image/svg+xml"],
+		["app.css", "text/css; charset=utf-8"],
+		["app.js", "text/javascript; charset=utf-8"],
+		["theme.js", "text/javascript; charset=utf-8"],
+		["licenses.md", "text/plain; charset=utf-8"],
+	]) {
+		let body = await readFile(join(directory, file));
+		const path = `/${file}`;
+		if (current) assets.set(path, { type, body });
+		if (!publicConfig.official) continue;
+		if (file === "app.css") {
+			let css = body.toString("utf8");
+			for (const [icon, versioned] of Object.entries(paths))
+				css = css.replaceAll(icon, versioned);
+			body = Buffer.from(css);
+		}
+		const versioned = `/assets/${sha256(body)}${path}`;
+		paths[path] = versioned;
+		assets.set(versioned, { type, body, immutable: true });
+	}
+	return paths;
 }
 if (pairingGuideSha256) {
 	const body = await readFile(new URL("./connect.md", import.meta.url));
@@ -162,9 +215,17 @@ const server = createServer(
 					"Content-Length": asset.body.length,
 				})
 				.end(req.method === "HEAD" ? undefined : asset.body);
-		else if (asset && req.method === "GET")
+		else if (asset && req.method === "GET") {
+			if (asset.immutable)
+				res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+			else if (!callback && asset.etag) {
+				res.setHeader("Cache-Control", "no-cache");
+				res.setHeader("ETag", asset.etag);
+				if (only(req, "if-none-match", asset.etag))
+					return res.writeHead(304).end();
+			}
 			res.writeHead(200, { "Content-Type": asset.type }).end(asset.body);
-		else res.writeHead(404).end();
+		} else res.writeHead(404).end();
 	},
 );
 

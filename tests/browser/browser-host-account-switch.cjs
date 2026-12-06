@@ -21,7 +21,7 @@ const editor = (page) => page.locator("#create [contenteditable=true]");
 
 async function signIn(page, name, passphrase, device) {
 	await login(page).waitFor();
-	await page.getByLabel("Username", { exact: true }).fill(name);
+	await page.getByLabel("Username or verified email", { exact: true }).fill(name);
 	await page.getByLabel("Password", { exact: true }).fill(passphrase);
 	await page.getByLabel("Device name (optional)").fill(device);
 	await page.getByRole("button", { name: "Open workspace" }).click();

@@ -9,6 +9,9 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod recovery;
+pub use recovery::RecoveryChallenge;
+
 const EMAIL_TTL: i64 = 15 * 60;
 const RESEND_WAIT: i64 = 60;
 const OAUTH_TTL: i64 = 10 * 60;
@@ -126,10 +129,13 @@ impl Store {
         if schema_owned(&mut tx, "rothcold_host")? != Some(true)
             || !table_owned(&mut tx, "rothcold_host", "schema_version")?
             || !table_owned(&mut tx, "rothcold_host", "accounts")?
-            || versions(&mut tx, "SELECT version FROM rothcold_host.schema_version")? != [7]
+            || versions(
+                &mut tx,
+                "SELECT version FROM rothcold_host.schema_version ORDER BY version",
+            )? != [7, 8]
         {
             return Err(Error::Conflict(
-                "Registration requires isolated Hosted schema v7",
+                "Registration requires isolated Hosted schema v8",
             ));
         }
         match schema_owned(&mut tx, "rothcold_onboarding")? {
@@ -152,15 +158,22 @@ impl Store {
                 return Err(Error::Conflict("Unsupported onboarding schema"));
             }
         }
-        if versions(
+        match versions(
             &mut tx,
-            "SELECT version FROM rothcold_onboarding.schema_version",
-        )? != [1]
+            "SELECT version FROM rothcold_onboarding.schema_version ORDER BY version",
+        )?
+        .as_slice()
         {
+            [1] => tx.batch_execute(include_str!("../onboarding/002.sql"))?,
+            [1, 2] => (),
+            _ => return Err(Error::Conflict("Unsupported onboarding schema")),
+        }
+        if !table_owned(&mut tx, "rothcold_onboarding", "password_recoveries")? {
             return Err(Error::Conflict("Unsupported onboarding schema"));
         }
         tx.query("SELECT account, email, email_key, github_id FROM rothcold_onboarding.account_identities LIMIT 0", &[])?;
         tx.commit()?;
+        self.onboarding = true;
         Ok(())
     }
 
@@ -198,9 +211,7 @@ impl Onboarding<'_> {
         username: &str,
         password: &str,
     ) -> Result<MailChallenge> {
-        if !auth::valid_username(username) {
-            return Err(Error::Invalid("Invalid username"));
-        }
+        auth::validate_new_username(username)?;
         auth::validate_new_password(password)?;
         self.mail_begin(email, Some((username, password)), |_| Ok(None))
     }
@@ -651,6 +662,7 @@ fn versions(tx: &mut Transaction<'_>, query: &str) -> Result<Vec<i32>> {
 fn purge(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
     for sql in [
         "DELETE FROM rothcold_onboarding.email_challenges WHERE expires_at<=$1",
+        "DELETE FROM rothcold_onboarding.password_recoveries WHERE expires_at<=$1",
         "DELETE FROM rothcold_onboarding.oauth_intents WHERE expires_at<=$1",
         "DELETE FROM rothcold_onboarding.github_proofs WHERE expires_at<=$1",
         "DELETE FROM rothcold_onboarding.rate_limits WHERE expires_at<=$1",
@@ -731,6 +743,8 @@ fn email_taken(tx: &mut Transaction<'_>, email: &str, except: Option<Uuid>) -> R
 }
 
 fn write_email(tx: &mut Transaction<'_>, account: Uuid, email: &str) -> Result<()> {
+    // Disarm earlier proofs even if the account later returns to the same address.
+    tx.execute("UPDATE rothcold_onboarding.password_recoveries SET account=NULL,epoch=NULL WHERE account=$1", &[&account])?;
     tx.execute(
         "INSERT INTO rothcold_onboarding.account_identities (account,email) VALUES ($1,$2) \
         ON CONFLICT (account) DO UPDATE SET email=EXCLUDED.email",

@@ -26,6 +26,279 @@ fn database() -> std::result::Result<Config, Box<dyn std::error::Error + Send + 
 }
 
 #[test]
+fn recovery_is_single_use_and_preserves_the_agent_grant() -> TestResult {
+    use crate::onboarding::OnboardingKey;
+    let config = database()?;
+    let mut db = config.connect(NoTls)?;
+    let mut store = Store::new(config.connect(NoTls)?);
+    store.migrate()?;
+    store.install_onboarding_schema()?;
+    store.create_account("owner", PASSWORD)?;
+    let a = store.login_native(&PIN, "owner", PASSWORD, "first")?;
+    let b = store.login_native(&PIN, "owner", PASSWORD, "second")?;
+    let grant = store.issue_integration(&a.scope)?;
+    let handle = store.connect_integration(&grant, false)?;
+    let address = "Owner@Example.test";
+    db.execute(
+        "INSERT INTO rothcold_onboarding.account_identities(account,email) VALUES($1,$2)",
+        &[&a.scope.account().as_uuid(), &address],
+    )?;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let key =
+        OnboardingKey::parse(&URL_SAFE_NO_PAD.encode([23; 32])).ok_or("invalid fixture key")?;
+    let mut onboarding = store.onboarding(&key, &PIN);
+    let unknown = onboarding.recovery_begin("unknown@example.test")?;
+    assert!(unknown.delivery.is_none());
+    let first = onboarding.recovery_begin(&address.to_ascii_lowercase())?;
+    let (recipient, old_code) = first.delivery.ok_or("missing reset mail")?;
+    assert_eq!(recipient, address);
+    assert!(matches!(
+        onboarding.recovery_resend(&first.challenge),
+        Err(Error::RateLimited)
+    ));
+    db.batch_execute("UPDATE rothcold_onboarding.password_recoveries SET resend_at=0; UPDATE rothcold_onboarding.rate_limits SET expires_at=0")?;
+    let resent = onboarding.recovery_resend(&first.challenge)?;
+    assert_eq!(resent.expires_at, first.expires_at);
+    let (_, code) = resent.delivery.ok_or("missing resend")?;
+    assert!(
+        old_code.as_str() != code.as_str(),
+        "resend must rotate the code"
+    );
+    let new = "replacement fixture password";
+    assert!(
+        onboarding
+            .recovery_finish(&first.challenge, &old_code, new)
+            .is_err()
+    );
+    assert!(
+        store
+            .onboarding(&key, &[55; 32])
+            .recovery_finish(&first.challenge, &code, new)
+            .is_err()
+    );
+    store.check_device(&a.scope)?;
+    store
+        .onboarding(&key, &PIN)
+        .recovery_finish(&first.challenge, &code, new)?;
+    assert!(
+        store
+            .onboarding(&key, &PIN)
+            .recovery_finish(&first.challenge, &code, new)
+            .is_err()
+    );
+    assert!(matches!(
+        store.check_device(&a.scope),
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        store.resume_native(&PIN, &b.credential),
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        store.login_native(&PIN, "owner", PASSWORD, "old"),
+        Err(Error::Unauthorized)
+    ));
+    let recovered = store.login_native(&PIN, address, new, "recovered")?;
+    assert!(store.integration_status(&recovered.scope)?.bound);
+    store.authenticate_integration(&grant, &handle)?;
+    db.batch_execute("UPDATE rothcold_onboarding.rate_limits SET expires_at=0")?;
+    let stale = store.onboarding(&key, &PIN).recovery_begin(address)?;
+    store.reset_account_password(Some("owner"), PASSWORD)?;
+    assert!(
+        store
+            .onboarding(&key, &PIN)
+            .recovery_finish(
+                &stale.challenge,
+                &stale.delivery.ok_or("missing stale code")?.1,
+                new
+            )
+            .is_err()
+    );
+    for _ in 0..5 {
+        assert!(matches!(
+            store
+                .onboarding(&key, &PIN)
+                .recovery_finish(&unknown.challenge, "invalid", new),
+            Err(Error::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        store
+            .onboarding(&key, &PIN)
+            .recovery_finish(&unknown.challenge, "invalid", new),
+        Err(Error::RateLimited)
+    ));
+    Ok(())
+}
+
+#[test]
+fn recovery_requires_the_original_password_account_and_current_binding() -> TestResult {
+    use crate::onboarding::OnboardingKey;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let config = database()?;
+    let mut db = config.connect(NoTls)?;
+    let mut store = Store::new(config.connect(NoTls)?);
+    store.migrate()?;
+    store.install_onboarding_schema()?;
+    store.create_account("first", PASSWORD)?;
+    let scope = store
+        .login_native(&PIN, "first", PASSWORD, "observer")?
+        .scope;
+    let key =
+        OnboardingKey::parse(&URL_SAFE_NO_PAD.encode([36; 32])).ok_or("invalid fixture key")?;
+    let address = "current@example.test";
+    let mut tx = db.transaction()?;
+    let github_only = provision_onboarding_tx(&mut tx, "github-only", None)?;
+    tx.execute("INSERT INTO rothcold_onboarding.account_identities(account,email) VALUES($1,$2),($3,'github@example.test')", &[&scope.account().as_uuid(), &address, &github_only])?;
+    tx.commit()?;
+    let mut onboarding = store.onboarding(&key, &PIN);
+    assert!(
+        onboarding
+            .recovery_begin("github@example.test")?
+            .delivery
+            .is_none()
+    );
+    let earlier = onboarding.recovery_begin(address)?;
+    let (_, code) = earlier.delivery.ok_or("missing recovery mail")?;
+    // Verify two real binding changes. Returning to the old address must not revive its proof.
+    for next in ["next@example.test", address] {
+        db.batch_execute("DELETE FROM rothcold_onboarding.rate_limits")?;
+        let mail = onboarding.bind_begin(&scope, next)?;
+        onboarding.bind_verify(&scope, &mail.challenge, &mail.code)?;
+    }
+    assert!(matches!(
+        onboarding.recovery_finish(&earlier.challenge, &code, PASSWORD),
+        Err(Error::Invalid(_))
+    ));
+    db.batch_execute("DELETE FROM rothcold_onboarding.rate_limits")?;
+    let expired = onboarding.recovery_begin(address)?;
+    db.batch_execute("UPDATE rothcold_onboarding.password_recoveries SET expires_at=0")?;
+    assert!(matches!(
+        onboarding.recovery_finish(
+            &expired.challenge,
+            &expired.delivery.ok_or("missing expiry code")?.1,
+            PASSWORD
+        ),
+        Err(Error::Invalid(_))
+    ));
+    store.check_device(&scope)?;
+    Ok(())
+}
+
+#[test]
+fn new_accounts_reject_address_shaped_usernames() -> TestResult {
+    use crate::onboarding::OnboardingKey;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let config = database()?;
+    let mut db = config.connect(NoTls)?;
+    let mut store = Store::new(config.connect(NoTls)?);
+    store.migrate()?;
+    store.install_onboarding_schema()?;
+    assert!(matches!(
+        store.create_account("owner@example.test", PASSWORD),
+        Err(Error::Invalid("Usernames cannot contain @"))
+    ));
+    store.create_account("plain", PASSWORD)?;
+    let key =
+        OnboardingKey::parse(&URL_SAFE_NO_PAD.encode([29; 32])).ok_or("invalid fixture key")?;
+    assert!(matches!(
+        store.onboarding(&key, &PIN).signup_begin(
+            "new@example.test",
+            "owner@example.test",
+            PASSWORD
+        ),
+        Err(Error::Invalid("Usernames cannot contain @"))
+    ));
+    assert!(matches!(
+        store
+            .onboarding(&key, &PIN)
+            .signup_begin("new@example.test", "bad name ", PASSWORD),
+        Err(Error::Invalid("Invalid username"))
+    ));
+    let mut tx = db.transaction()?;
+    assert!(matches!(
+        provision_onboarding_tx(&mut tx, "owner@example.test", None),
+        Err(Error::Invalid("Usernames cannot contain @"))
+    ));
+    tx.rollback()?;
+    Ok(())
+}
+
+#[test]
+fn password_login_prefers_exact_username_and_requires_current_verified_email() -> TestResult {
+    let config = database()?;
+    let mut store = Store::new(config.connect(NoTls)?);
+    store.migrate()?;
+    store.install_onboarding_schema()?;
+    store.create_account("mail-owner", PASSWORD)?;
+    let address = "Test@Example.test";
+    let other_password = "synthetic second passphrase";
+    let user = store.login_native(&PIN, "mail-owner", PASSWORD, "mail owner")?;
+    let account = user.scope.account().as_uuid();
+    let mut db = config.connect(NoTls)?;
+    assert!(matches!(
+        store.login_native(&PIN, address, PASSWORD, "unverified"),
+        Err(Error::Unauthorized)
+    ));
+    db.execute(
+        "INSERT INTO rothcold_onboarding.account_identities(account,email) VALUES ($1,$2)",
+        &[&account, &address],
+    )?;
+    let route = store.verify_password(address, PASSWORD)?;
+    let (salt, verifier) = new_password(other_password)?;
+    let mut tx = db.transaction()?;
+    // Seed a pre-policy username as legacy data, not through a new enrollment.
+    let other =
+        crate::workspaces::create_workspace(&mut tx, address, Some((&salt, &verifier[..])))?
+            .as_uuid();
+    tx.commit()?;
+    assert!(matches!(
+        store.create_device(route, address, &PIN, "native", [0; 32], "stale route"),
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        store.login_native(&PIN, address, PASSWORD, "no fallback"),
+        Err(Error::Unauthorized)
+    ));
+    assert_eq!(
+        store
+            .login_native(&PIN, address, other_password, "exact")?
+            .scope
+            .account()
+            .as_uuid(),
+        other
+    );
+    let alias = address.to_ascii_lowercase();
+    assert_eq!(
+        store
+            .login_native(&PIN, &alias, PASSWORD, "alias")?
+            .scope
+            .account()
+            .as_uuid(),
+        account
+    );
+    let route = store.verify_password(&alias, PASSWORD)?;
+    db.execute("UPDATE rothcold_onboarding.account_identities SET email='new@example.test' WHERE account=$1", &[&account])?;
+    assert!(matches!(
+        store.create_device(route, &alias, &PIN, "native", [0; 32], "changed binding"),
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        store.login_native(&PIN, &alias, PASSWORD, "old binding"),
+        Err(Error::Unauthorized)
+    ));
+    assert_eq!(
+        store
+            .login_native(&PIN, "NEW@example.test", PASSWORD, "new binding")?
+            .scope
+            .account()
+            .as_uuid(),
+        account
+    );
+    Ok(())
+}
+
+#[test]
 fn isolation_enrollment_rollback_and_independent_scopes() -> TestResult {
     let config = database()?;
     let mut db = config.connect(NoTls)?;
@@ -182,7 +455,52 @@ fn isolation_enrollment_rollback_and_independent_scopes() -> TestResult {
     assert!(!store.integration_status(&phone.scope)?.bound);
     assert!(!store.integration_status(&resumed_phone)?.bound);
     assert_eq!(store.devices(&phone.scope, 0, 10)?.len(), 2);
-    assert_eq!(store.devices(&resumed_web, 0, 10)?.len(), 2);
+    // A migrated device has unknown activity until that device itself is used.
+    db.execute(
+        "UPDATE rothcold_host.device_routes SET last_active_at=NULL WHERE id=$1",
+        &[&github_phone.scope.id],
+    )?;
+    let devices = store.devices(&resumed_web, 0, 10)?;
+    assert_eq!(devices.len(), 2);
+    assert!(
+        devices
+            .iter()
+            .any(|(_, d)| d.kind == Some(v1::DeviceKind::Browser) && d.last_active_at.is_some())
+    );
+    assert!(
+        devices
+            .iter()
+            .any(|(_, d)| d.kind == Some(v1::DeviceKind::Native) && d.last_active_at.is_none())
+    );
+    store.resume_native(&PIN, &github_phone.credential)?;
+    assert!(
+        store
+            .devices(&resumed_web, 0, 10)?
+            .iter()
+            .all(|(_, d)| d.last_active_at.is_some())
+    );
+    // Activity is written at most once a minute, not on every authenticated request.
+    let activity = |db: &mut postgres::Client| -> std::result::Result<i64, Box<dyn std::error::Error + Send + Sync>> {
+        let row = db.query_one(
+            "SELECT last_active_at FROM rothcold_host.device_routes WHERE id=$1",
+            &[&resumed_web.id],
+        )?;
+        row.get::<_, Option<i64>>(0)
+            .ok_or_else(|| "missing device activity".into())
+    };
+    let now = activity(&mut db)?;
+    db.execute(
+        "UPDATE rothcold_host.device_routes SET last_active_at=$1 WHERE id=$2",
+        &[&(now - 30), &resumed_web.id],
+    )?;
+    store.check_device(&resumed_web)?;
+    assert_eq!(activity(&mut db)?, now - 30);
+    db.execute(
+        "UPDATE rothcold_host.device_routes SET last_active_at=$1 WHERE id=$2",
+        &[&(now - 61), &resumed_web.id],
+    )?;
+    store.check_device(&resumed_web)?;
+    assert!(activity(&mut db)? >= now);
     assert_eq!(store.revoke_device(&phone.scope, id), Err(Error::Missing));
     store.check_device(&resumed_web)?;
     assert!(matches!(

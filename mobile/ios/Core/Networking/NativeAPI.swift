@@ -61,6 +61,13 @@ actor NativeAPI {
     }
 
     func registration<T: Decodable & Sendable>(_ request: NativeRequest, _ kind: OutcomeKind, signedIn: Bool = false) async throws -> T {
+        if request.isRecovery {
+            guard selection.official, !authenticated, !signedIn, !occupied, supports(.passwordRecoveryV1) else { throw APIError.unsupportedCapability }
+            // The user can spend longer in Mail than the transport idle deadline. Reverify before sending, never replay after sending.
+            close()
+            try await connect()
+            guard supports(.passwordRecoveryV1) else { throw APIError.unsupportedCapability }
+        }
         guard selection.official, supports(.hostedRegistrationV1), authenticated == signedIn else { throw APIError.unsupportedCapability }
         return try await transaction(keepVerifiedOnDenial: !signedIn) { try await $0.call(request, kind) }
     }

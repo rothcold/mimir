@@ -7,7 +7,9 @@ extension IOSNoiseHarness {
               let requests = vectors["requests"], let outcomes = vectors["outcomes"] else { throw CheckFailed(description: "Missing vectors") }
         let pin = Data(1...32), nonce = Array(pin.reversed()), token = String(repeating: "A", count: 43)
         let actual: [NativeRequest] = [.signup(pin: pin, username: "fixture-owner", password: "vector-password", email: "owner@example.test"),
-            .resend(pin: pin, challenge: token), .verifySignup(pin: pin, challenge: token, code: "01234567"), .accountEmail,
+            .resend(pin: pin, challenge: token), .verifySignup(pin: pin, challenge: token, code: "01234567"),
+            .recovery(pin: pin, email: "owner@example.test"), .resendRecovery(pin: pin, challenge: token),
+            .finishRecovery(pin: pin, challenge: token, code: "01234567", newPassword: "vector-new-password"), .accountEmail,
             .bindEmail("other@example.test"), .resend(pin: nil, challenge: token), .verifyBinding(token, code: "01234567"),
             .githubBegin(pin: pin, nonce: nonce), .githubExchange(pin: pin, nonce: nonce, state: token, code: "vector-code"),
             .githubEnroll(pin: pin, nonce: nonce, proof: token, username: "fixture-only", name: "Fixture iPhone"),
@@ -32,11 +34,20 @@ extension IOSNoiseHarness {
         try verify((try? GitHubIntent(auth, callbackHost: "other.example.test", now: now)) == nil, "reject untrusted redirect")
         let foreign = GitHubAuthorize(url: auth.url.replacingOccurrences(of: "//github.com/", with: "//example.test/"), expiresAt: auth.expiresAt)
         try verify((try? GitHubIntent(foreign, callbackHost: host, now: now)) == nil, "reject non-GitHub authorization origin")
+        let dedicatedAuth = GitHubAuthorize(url: auth.url.replacingOccurrences(of: "host.example.test%2F&", with: "host.example.test%2Fauth%2Fcallback&"), expiresAt: auth.expiresAt)
+        let dedicated = try GitHubIntent(dedicatedAuth, callbackHost: host, now: now)
+        try verify(intent.callbackPath == "/" && dedicated.callbackPath == "/auth/callback", "system callback path follows verified intent")
         let valid = "https://\(host)/?code=test-code&state=\(token)"
         guard let callback = URL(string: valid) else { throw CheckFailed(description: "Fixture callback") }
         try verify(try intent.code(from: callback, now: now) == "test-code", "valid callback")
+        guard let issued = URL(string: "https://\(host)/auth/callback?code=test-code&state=\(token)&iss=https%3A%2F%2Fgithub.com%2Flogin%2Foauth") else {
+            throw CheckFailed(description: "Fixture callback with issuer")
+        }
+        try verify(try dedicated.code(from: issued, now: now) == "test-code", "dedicated callback with exact issuer")
+        try verify((try? dedicated.code(from: callback, now: now)) == nil && (try? intent.code(from: issued, now: now)) == nil, "callback paths are not interchangeable")
         try verify((try? intent.code(from: callback, now: Date(timeIntervalSince1970: Double(auth.expiresAt)))) == nil, "expired intent")
         for invalid in [valid + "&state=\(token)", valid + "&code=other", valid + "&error=denied", valid + "#fragment",
+                        valid + "&iss", valid + "&iss=", valid + "&iss=other", valid + "&iss=https://github.com/login/oauth&iss=https://github.com/login/oauth",
                         valid.replacingOccurrences(of: token, with: "foreign"), valid.replacingOccurrences(of: "/?", with: "/other?"),
                         valid.replacingOccurrences(of: host, with: "user@\(host)"), valid.replacingOccurrences(of: host, with: "\(host):443"),
                         valid.replacingOccurrences(of: host, with: "wrong.test"), valid.replacingOccurrences(of: "https:", with: "http:")] {

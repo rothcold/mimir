@@ -168,6 +168,17 @@ pub(crate) fn insert(
     {
         return Err(Error::Invalid("Invalid attachment metadata"));
     }
+    // The device and Hermes publication paths both hold the workspace lock here.
+    // Count staged rows as well as files linked to a turn, avatar or profile.
+    let used: i64 = tx
+        .query_one(
+            "SELECT COALESCE(sum(size),0)::bigint FROM host_attachments",
+            &[],
+        )?
+        .get(0);
+    if used > (1_i64 << 30) - upload.size as i64 {
+        return Err(Error::Limit);
+    }
     let row = tx.query_opt("INSERT INTO host_attachments(id,device,generation,upload_epoch,purpose,filename,mime,kind,size) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id,filename,mime,kind,size", &[&upload.id,&device,&lease.map(|v| v.0),&lease.map(|v| v.1),&purpose,&upload.filename,&upload.mime,&upload.kind,&(upload.size as i64)])?.ok_or(Error::Conflict("Attachment identifier already exists"))?;
     Ok(attachment(&row))
 }

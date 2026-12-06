@@ -57,15 +57,7 @@ impl Store {
             .query_one("SELECT to_regnamespace('rothcold_host') IS NOT NULL", &[])?
             .get::<_, bool>(0)
         {
-            if !owns_private_schema(&mut tx, "rothcold_host")?
-                || tx
-                    .query_one(
-                        "SELECT COALESCE(max(version),0) FROM rothcold_host.schema_version",
-                        &[],
-                    )?
-                    .get::<_, i32>(0)
-                    != 7
-            {
+            if !owns_private_schema(&mut tx, "rothcold_host")? {
                 return Err(Error::Conflict("Unsupported hosted database schema"));
             }
         } else {
@@ -79,6 +71,19 @@ impl Store {
             if legacy {
                 migrate_legacy(&mut tx)?;
             }
+        }
+        let versions = tx
+            .query(
+                "SELECT version FROM rothcold_host.schema_version ORDER BY version",
+                &[],
+            )?
+            .into_iter()
+            .map(|row| row.get::<_, i32>(0))
+            .collect::<Vec<_>>();
+        match versions.as_slice() {
+            [7] => tx.batch_execute(include_str!("../migrations/008_device_activity.sql"))?,
+            [7, 8] => (),
+            _ => return Err(Error::Conflict("Unsupported hosted database schema")),
         }
         install_legacy_guard(&mut tx)?;
         tx.commit()?;

@@ -52,6 +52,9 @@ async function stage(t, pairing, files) {
 	mkdirSync(join(dir, "dist/brand"), { recursive: true });
 	for (const name of [
 		"index.html",
+		"licenses.md",
+		"privacy.html",
+		"terms.html",
 		"app.js",
 		"app.css",
 		"theme.js",

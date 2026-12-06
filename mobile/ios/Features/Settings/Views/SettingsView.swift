@@ -70,6 +70,7 @@ struct SettingsView<ChangeServer: View>: View {
                 }
             }
         }
+        if workspace.isOfficialSession { HostedLegalLinks() }
     }
 
     private var pairingSection: some View {
@@ -217,9 +218,15 @@ struct SettingsView<ChangeServer: View>: View {
             ForEach(workspace.devices) { device in
                 let current = device.id == workspace.device?.id
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(device.name + (current ? " (this device)" : ""), systemImage: current ? "iphone" : "display")
+                    Label(device.name + (current ? " (this device)" : ""), systemImage: device.kind == "native" || current ? "iphone" : "display")
                         .font(.callout.bold())
                         .foregroundStyle(palette.foreground)
+                    if let kind = device.kind {
+                        Text(verbatim: kind == "browser" ? "Web browser" : "Native app").font(.caption)
+                        if let time = device.lastActiveAt {
+                            Text("Last active \(Date(timeIntervalSince1970: Double(time)), format: .dateTime.month().day().hour().minute())").font(.caption)
+                        } else { Text("Last active unknown").font(.caption) }
+                    }
                     Text("Expires \(Date(timeIntervalSince1970: Double(device.expiresAt)), format: .dateTime.year().month(.abbreviated).day())")
                         .font(.caption).foregroundStyle(palette.mutedForeground)
                     if !current {

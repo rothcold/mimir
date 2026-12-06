@@ -10,7 +10,11 @@ async function assertTheme(page, choice, effective) {
   });
   assert.deepEqual(appearance, [choice === 'system' ? undefined : choice, canvas[effective], choice === 'system' ? 'light dark' : choice]);
   const marks = await page.locator('.meridian-mark').evaluateAll(els => els.map(el => getComputedStyle(el).backgroundImage));
-  for (const mark of marks) assert.equal(mark, `url("${new URL(`/brand/icon-${effective}.svg`, page.url())}")`);
+  for (const mark of marks) {
+    const path = `/brand/icon-${effective}.svg`;
+    const normalized = mark.replace(/\/assets\/[0-9a-f]{64}(?=\/brand\/)/, '');
+    assert.equal(normalized, `url("${new URL(path, page.url())}")`);
+  }
 }
 
 async function assertThemeFirstPaint(page, navigate, choice, effective) {

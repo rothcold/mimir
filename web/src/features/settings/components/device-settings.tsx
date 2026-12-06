@@ -10,7 +10,10 @@ import { AppearanceSettings } from "./appearance-settings.tsx";
 import { EmailSettings } from "./email-settings.tsx";
 import { PasswordSettings } from "./password-settings.tsx";
 
+import { LegalLinks } from "../../../components/legal-links.tsx";
+
 type Devices = { current: string; devices: Device[] };
+
 export function DeviceSettings({
 	server,
 	report,
@@ -99,6 +102,7 @@ export function DeviceSettings({
 						{content[section.kind]}
 					</SettingsSection>
 				))}
+				{server.selection.official && <LegalLinks />}
 			</div>
 		</section>
 	);
@@ -139,47 +143,60 @@ export function DeviceSettings({
 		return (
 			devices && (
 				<ul className="items">
-					{devices.devices.map(({ id, name, created_at, expires_at }) => (
-						<li key={id} className="device-row">
-							<div>
-								<p>
-									{name}
-									{id === devices.current ? " (this device)" : ""}
-								</p>
-								<small>
-									Signed in {new Date(created_at * 1000).toLocaleString()} ·
-									Expires {new Date(expires_at * 1000).toLocaleString()}
-								</small>
-							</div>
-							{id !== devices.current && (
-								<form
-									method="post"
-									onSubmit={submit(async () => {
-										await server.call("revoke_device", { id });
-										setDevices(
-											(list) =>
-												list && {
-													...list,
-													devices: list.devices.filter(
-														(device) => device.id !== id,
-													),
-												},
-										);
-									})}
-								>
-									<Button
-										variant="destructive"
-										type="submit"
-										disabled={busy}
-										className="danger-action"
-										aria-label={`Revoke ${name}`}
+					{devices.devices.map(
+						({ id, name, created_at, expires_at, kind, last_active_at }) => (
+							<li key={id} className="device-row">
+								<div>
+									<p>
+										{name}
+										{id === devices.current ? " (this device)" : ""}
+									</p>
+									{kind && (
+										<p>
+											<small>
+												{kind === "browser" ? "Web browser" : "Native app"} ·
+												Last active{" "}
+												{last_active_at == null
+													? "unknown"
+													: new Date(last_active_at * 1000).toLocaleString()}
+											</small>
+										</p>
+									)}
+									<small>
+										Signed in {new Date(created_at * 1000).toLocaleString()} ·
+										Expires {new Date(expires_at * 1000).toLocaleString()}
+									</small>
+								</div>
+								{id !== devices.current && (
+									<form
+										method="post"
+										onSubmit={submit(async () => {
+											await server.call("revoke_device", { id });
+											setDevices(
+												(list) =>
+													list && {
+														...list,
+														devices: list.devices.filter(
+															(device) => device.id !== id,
+														),
+													},
+											);
+										})}
 									>
-										Revoke
-									</Button>
-								</form>
-							)}
-						</li>
-					))}
+										<Button
+											variant="destructive"
+											type="submit"
+											disabled={busy}
+											className="danger-action"
+											aria-label={`Revoke ${name}`}
+										>
+											Revoke
+										</Button>
+									</form>
+								)}
+							</li>
+						),
+					)}
 				</ul>
 			)
 		);

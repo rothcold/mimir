@@ -11,6 +11,10 @@ test("GitHub username retry requires the exact verified username errors", () => 
 		githubUsernameCorrection("invalid", "A valid username is required"),
 		/valid workspace username/,
 	);
+	assert.match(
+		githubUsernameCorrection("invalid", "Usernames cannot contain @"),
+		/cannot contain @/,
+	);
 	for (const [code, message] of [
 		["conflict", "GitHub identity already registered; start sign-in again"],
 		["conflict", "Device key already registered"],

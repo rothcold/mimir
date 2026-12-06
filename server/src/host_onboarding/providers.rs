@@ -36,6 +36,7 @@ pub(super) struct Providers {
     pub(super) github: Option<Github>,
 }
 
+#[derive(Clone)]
 pub(super) struct Smtp {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Address,
@@ -149,11 +150,21 @@ impl Smtp {
     }
 
     pub(super) async fn send(&self, to: &str, code: &str) -> Result<(), ProviderError> {
+        self.send_code(to, code, "Verify your Rothcold Host email")
+            .await
+    }
+
+    pub(super) async fn send_code(
+        &self,
+        to: &str,
+        code: &str,
+        subject: &'static str,
+    ) -> Result<(), ProviderError> {
         let to = mail_address(to).ok_or(ProviderError)?;
         let message = Message::builder()
             .from(Mailbox::new(None, self.from.clone()))
             .to(Mailbox::new(None, to))
-            .subject("Verify your Rothcold Host email")
+            .subject(subject)
             .header(ContentType::TEXT_PLAIN)
             .body(format!("Your Rothcold Host verification code is: {code}\r\n\r\nIf you did not request this code, ignore this email.\r\n"))
             .map_err(|_| ProviderError)?;

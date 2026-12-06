@@ -66,6 +66,7 @@ pub(super) async fn serve(
                 }
                 if let Some(onboarding) = onboarding {
                     capabilities.push(Capability::HostedRegistrationV1);
+                    capabilities.push(Capability::PasswordRecoveryV1);
                     if onboarding.email_only() {
                         capabilities.push(Capability::HostedEmailOnlyV1);
                     }

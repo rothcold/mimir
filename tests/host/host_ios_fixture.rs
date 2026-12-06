@@ -365,6 +365,8 @@ impl Fixture {
                     name,
                     created_at,
                     expires_at: created_at + 86_400,
+                    kind: Some(v1::DeviceKind::Native),
+                    last_active_at: Some(created_at),
                 };
                 self.next_device += 1;
                 self.devices.insert(credential, device.clone());

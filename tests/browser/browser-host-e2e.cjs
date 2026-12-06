@@ -25,7 +25,7 @@ async function main() {
 		await page.goto(origin);
 		await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
 		await page.getByText("with a verified Noise pin.", { exact: false }).waitFor();
-		await page.getByLabel("Username", { exact: true }).fill(username);
+		await page.getByLabel("Username or verified email", { exact: true }).fill(username);
 		await page.getByLabel("Password", { exact: true }).fill(password);
 		await page.getByRole("button", { name: "Open workspace" }).click();
 

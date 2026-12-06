@@ -19,16 +19,27 @@ def check_simulator(root):
         subprocess.run(["xcrun", "simctl", "boot", simulator], check=True)
         subprocess.run(["xcrun", "simctl", "bootstatus", simulator, "-b"], check=True, stdout=subprocess.DEVNULL)
         result = root / "ui.xcresult"
-        with (root / "ui.log").open("w") as log:
-            command = ["xcodebuild", "-project", "mobile/ios/Rothcold.xcodeproj", "-scheme", "Rothcold", "-configuration", "Release",
-                       "-destination", f"platform=iOS Simulator,id={simulator}", "-derivedDataPath", root / "xcode", "-resultBundlePath", result,
-                       "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=",
-                       f"ROTHCOLD_OFFICIAL_ENDPOINT={peer['noise_native_addr']}", f"ROTHCOLD_OFFICIAL_PIN={bytes(peer['pin']).hex()}",
-                       "ROTHCOLD_GITHUB_CALLBACK_HOST=official.example.test", "-only-testing:RothcoldUITests/IOSOnboardingUITests/testHostedOnboardingEntryPoints", "test"]
-            rc = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "TEST_RUNNER_IOS_M3_FIXTURE": "1"}, timeout=155).returncode
-        if rc:
-            errors = [line.strip() for line in (root / "ui.log").read_text(errors="replace").splitlines() if "error:" in line or "failed -" in line]
-            raise SystemExit("M3 UI test failed: " + "\n".join(errors[-3:]))
+        command = ["xcodebuild", "-project", "mobile/ios/Rothcold.xcodeproj", "-scheme", "Rothcold", "-configuration", "Release",
+                   "-destination", f"platform=iOS Simulator,id={simulator}", "-derivedDataPath", root / "xcode",
+                   "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=",
+                   f"ROTHCOLD_OFFICIAL_ENDPOINT={peer['noise_native_addr']}", f"ROTHCOLD_OFFICIAL_PIN={bytes(peer['pin']).hex()}",
+                   "ROTHCOLD_GITHUB_CALLBACK_HOST=official.example.test"]
+        for action, flags, limit in [("build-for-testing", [], 90), ("test-without-building", ["-resultBundlePath", result,
+                "-only-testing:RothcoldUITests/IOSOnboardingUITests/testHostedOnboardingEntryPoints"], 155)]:
+            started = time.monotonic()
+            with (root / "ui.log").open("w") as log:
+                try:
+                    rc = subprocess.run([*command, *flags, action], stdout=log, stderr=subprocess.STDOUT,
+                        env={**os.environ, "TEST_RUNNER_IOS_M3_FIXTURE": "1"}, timeout=limit).returncode
+                except subprocess.TimeoutExpired:
+                    lines = (root / "ui.log").read_text(errors="replace").splitlines()
+                    checkpoints = [line.strip() for line in lines if line.startswith("M3 UI checkpoint: ")]
+                    last = checkpoints[-1] if checkpoints else "no UI checkpoint reached"
+                    raise SystemExit(f"M3 UI {action} timed out after {limit}s ({last})") from None
+            print(f"M3 UI {action}: exit {rc} in {time.monotonic() - started:.1f}s", flush=True)
+            if rc:
+                errors = [line.strip() for line in (root / "ui.log").read_text(errors="replace").splitlines() if "error:" in line or "failed -" in line]
+                raise SystemExit("M3 UI test failed: " + "\n".join(errors[-3:]))
         export_screenshots(result, root, output)
         print(f"M3 simulator screenshots: {output / 'screenshots'}")
     finally:

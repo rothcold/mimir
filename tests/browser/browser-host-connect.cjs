@@ -162,7 +162,8 @@ async function main() {
 				request.method() !== "GET" ||
 				url.origin !== origin ||
 				url.search ||
-				!(allowedGets.has(url.pathname) || url.pathname.startsWith("/brand/"))
+				!(allowedGets.has(url.pathname) || url.pathname.startsWith("/brand/") ||
+					/^\/assets\/[0-9a-f]{64}\/(app\.(js|css)|theme\.js|brand\/icon-(dark|light)\.svg)$/.test(url.pathname))
 			)
 				unexpectedHttp++;
 		});
@@ -175,7 +176,7 @@ async function main() {
 		await page
 			.getByText("with a verified Noise pin.", { exact: false })
 			.waitFor();
-		await page.getByLabel("Username", { exact: true }).fill(username);
+		await page.getByLabel("Username or verified email", { exact: true }).fill(username);
 		await page.getByLabel("Password", { exact: true }).fill(password);
 		await page.getByRole("button", { name: "Open workspace" }).click();
 		stage =

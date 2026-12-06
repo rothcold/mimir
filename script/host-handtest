@@ -30,6 +30,7 @@ STAGE_REQUIRED = {
     "rothcold-agent", "LICENSE", "adapter/stage_wheel.py", "web/server.mjs", "web/deployment.mjs", "web/default-web-config.json",
     "web/dist/index.html", "web/dist/app.js", "web/dist/app.css", "web/dist/theme.js",
     "web/dist/brand/icon-dark.svg", "web/dist/brand/icon-light.svg", "web/dist/licenses.md",
+    "web/dist/privacy.html", "web/dist/terms.html",
 }
 LABEL = "com.rothcold.handtest.workspace"
 SHA = re.compile(r"[0-9a-f]{40}")

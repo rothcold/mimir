@@ -59,6 +59,7 @@ import {
 	hostedAccountMetadata,
 	hostedEmailOnly,
 	hostedRegistration,
+	passwordRecovery,
 	type OnboardingRequests,
 	onboardingOutcomes,
 } from "./onboarding.ts";
@@ -238,16 +239,17 @@ export class WorkspaceClient {
 	get supportsGitHubSignIn() {
 		return this.supportsOnboarding && !this.supports(hostedEmailOnly);
 	}
+	get supportsPasswordRecovery() {
+		return this.supportsOnboarding && this.supports(passwordRecovery);
+	}
 	get supportsAccountMetadata() {
 		return Boolean(
 			this.selection.official &&
 				(this.supports(hostedAccountMetadata) || this.supportsOnboarding),
 		);
 	}
-	async #onboardingLink(github: boolean) {
+	async #onboardingLink(available: () => boolean) {
 		this.signal.throwIfAborted();
-		const available = () =>
-			github ? this.supportsGitHubSignIn : this.supportsOnboarding;
 		if (this.authorized || !available())
 			throw new Error(
 				"This verified workspace does not offer this sign-in method.",
@@ -262,12 +264,15 @@ export class WorkspaceClient {
 	) {
 		const clear = () => {
 			if ("password" in fields) fields.password = "";
+			if ("new_password" in fields) fields.new_password = "";
 			if ("code" in fields) fields.code = "";
 		};
 		try {
-			const link = await this.#onboardingLink(
-				type === "github_begin" || type === "github_exchange",
-			);
+			const link = await this.#onboardingLink(() => {
+				if (type.startsWith("recovery_")) return this.supportsPasswordRecovery;
+				if (type.startsWith("github_")) return this.supportsGitHubSignIn;
+				return this.supportsOnboarding;
+			});
 			const reply = link.outcome(
 				Object.assign(fields, { type, pin: this.#pin }),
 				onboardingOutcomes[type],
@@ -316,7 +321,7 @@ export class WorkspaceClient {
 		proof: string;
 		username?: string;
 	}) {
-		const link = await this.#onboardingLink(true);
+		const link = await this.#onboardingLink(() => this.supportsGitHubSignIn);
 		const device = await createBrowserDevice();
 		const message = {
 			...fields,

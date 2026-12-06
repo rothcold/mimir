@@ -8,6 +8,8 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { LegalLinks } from "../../../components/legal-links.tsx";
+import { emailCodeDelivery } from "../../../components/email-code-state.ts";
 import { EmailCodeForm } from "../../../components/email-code-form.tsx";
 import { useSubmit } from "../../../hooks/use-submit.ts";
 import { NoiseError } from "../../../lib/noise/noise-link.ts";
@@ -23,10 +25,11 @@ import {
 	githubNonce,
 	redirectToGitHub,
 } from "../model/github-callback.ts";
+import { PasswordRecovery } from "./password-recovery.tsx";
 import { githubUsernameCorrection } from "../model/github-username-error.ts";
 
 type Stage =
-	| { page: "login" | "signup" | "github_callback" }
+	| { page: "login" | "signup" | "recovery" | "github_callback" }
 	| { page: "signup_code"; email: string; challenge: EmailChallenge }
 	| { page: "github_username"; nonce: number[]; proof: GitHubProof };
 
@@ -118,6 +121,19 @@ export function HostedSignIn({
 						Create account
 					</Button>
 				)}
+				{client.supportsPasswordRecovery && (
+					<Button
+						variant="ghost"
+						type="button"
+						disabled={signInBusy || busy}
+						onClick={() => {
+							report("");
+							setStage({ page: "recovery" });
+						}}
+					>
+						Forgot password?
+					</Button>
+				)}
 				{client.supportsGitHubSignIn && (
 					<form
 						method="post"
@@ -144,6 +160,17 @@ export function HostedSignIn({
 				)}
 			</div>,
 			busy,
+		);
+	if (stage.page === "recovery")
+		return (
+			<PasswordRecovery
+				client={client}
+				report={report}
+				close={(message) => {
+					setStage({ page: "login" });
+					report(message);
+				}}
+			/>
 		);
 	if (stage.page === "github_callback")
 		return (
@@ -198,10 +225,12 @@ export function HostedSignIn({
 				<h1>Verify your email</h1>
 				<EmailCodeForm
 					key={`${stage.challenge.challenge}:${stage.challenge.resend_at}`}
-					email={stage.email}
 					expiresAt={stage.challenge.expires_at}
 					resendAt={stage.challenge.resend_at}
-					deliveryAccepted={stage.challenge.delivery_accepted}
+					deliveryMessage={emailCodeDelivery(
+						stage.email,
+						stage.challenge.delivery_accepted,
+					)}
 					busy={busy}
 					onVerify={submit(async (form) => {
 						const code = String(new FormData(form).get("code") ?? "").trim();
@@ -235,7 +264,11 @@ export function HostedSignIn({
 			<h1 ref={heading} tabIndex={-1}>
 				Create your account
 			</h1>
-			<p>Verify your email to open your personal workspace.</p>
+			<p>
+				Choose a username without @ and verify your email to open your
+				workspace.
+			</p>
+			<LegalLinks />
 			<form
 				method="post"
 				onSubmit={submit(async (form) => {
@@ -321,9 +354,10 @@ function GitHubUsername({
 			<p className="eyebrow">GitHub sign-in</p>
 			<h1>Choose a workspace username</h1>
 			<p>
-				GitHub verified your identity. Choose a unique username for this
-				workspace; no email is needed.
+				GitHub verified your identity. Choose a unique username without @. No
+				email is needed.
 			</p>
+			<LegalLinks />
 			<form method="post" onSubmit={submit}>
 				<div className="gate-field">
 					<Label htmlFor="github-username">Workspace username</Label>

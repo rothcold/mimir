@@ -3,6 +3,7 @@ import { Label } from "../../../components/ui/label.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import { useEffect, useRef, useState } from "react";
+import { emailCodeDelivery } from "../../../components/email-code-state.ts";
 import { EmailCodeForm } from "../../../components/email-code-form.tsx";
 import { useSubmit } from "../../../hooks/use-submit.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
@@ -59,10 +60,12 @@ export function EmailSettings({
 				(pending ? (
 					<EmailCodeForm
 						key={`${pending.challenge.challenge}:${pending.challenge.resend_at}`}
-						email={pending.email}
 						expiresAt={pending.challenge.expires_at}
 						resendAt={pending.challenge.resend_at}
-						deliveryAccepted={pending.challenge.delivery_accepted}
+						deliveryMessage={emailCodeDelivery(
+							pending.email,
+							pending.challenge.delivery_accepted,
+						)}
 						busy={busy}
 						onVerify={submit(async (form) => {
 							const code = String(new FormData(form).get("code") ?? "").trim();

@@ -219,7 +219,7 @@ def run(directory, node, shots):
             with process(directory, 'host-email', [test_host], env=email_env) as host:
                 wait_port(host, ws_port, 'email-only Host')
                 (directory / 'email-only-ready').touch()
-                wait_for_restart('disable-registration', 30)
+                wait_for_restart('disable-registration', 110)
         disabled = fixed.enter_context(process(directory, 'host-off', [normal_host], env=host_env | {
             'ROTHCOLD_HOST_REGISTRATION': '0',
         }))

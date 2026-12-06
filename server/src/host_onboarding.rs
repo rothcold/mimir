@@ -22,6 +22,7 @@ pub(crate) struct HostedOnboarding {
     key: Arc<OnboardingKey>,
     providers: providers::Providers,
     mail_slots: Semaphore,
+    recovery_slots: Arc<Semaphore>,
     exchange_slots: Semaphore,
 }
 
@@ -63,6 +64,7 @@ impl HostedOnboarding {
             key: Arc::new(key),
             providers,
             mail_slots: Semaphore::new(4),
+            recovery_slots: Arc::new(Semaphore::new(4)),
             exchange_slots: Semaphore::new(8),
         }))
     }
@@ -75,6 +77,9 @@ impl HostedOnboarding {
         matches!(
             request,
             Request::SignupBegin { .. }
+                | Request::RecoveryBegin { .. }
+                | Request::RecoveryResend { .. }
+                | Request::RecoveryFinish { .. }
                 | Request::SignupResend { .. }
                 | Request::SignupVerify { .. }
                 | Request::GithubBegin { .. }
@@ -137,6 +142,49 @@ impl HostedOnboarding {
                 })
                 .await?;
                 Outcome::SignupVerified
+            }
+            Request::RecoveryBegin {
+                pin: requested,
+                email,
+            } if requested == pin => {
+                validate_email(&email)?;
+                let key = self.key.clone();
+                let challenge = host
+                    .run(move |host| host.store().onboarding(&key, &pin).recovery_begin(&email))
+                    .await?;
+                self.recovery_reply(challenge)
+            }
+            Request::RecoveryResend {
+                pin: requested,
+                challenge,
+            } if requested == pin => {
+                let key = self.key.clone();
+                let challenge = host
+                    .run(move |host| {
+                        host.store()
+                            .onboarding(&key, &pin)
+                            .recovery_resend(&challenge)
+                    })
+                    .await?;
+                self.recovery_reply(challenge)
+            }
+            Request::RecoveryFinish {
+                pin: requested,
+                challenge,
+                code,
+                new_password,
+            } if requested == pin => {
+                let key = self.key.clone();
+                let code = Zeroizing::new(code);
+                host.run(move |host| {
+                    host.store().onboarding(&key, &pin).recovery_finish(
+                        &challenge,
+                        &code,
+                        new_password.as_str(),
+                    )
+                })
+                .await?;
+                Outcome::PasswordRecovered
             }
             Request::GithubBegin {
                 pin: requested,
@@ -304,6 +352,34 @@ impl HostedOnboarding {
             })
             .await?;
         Ok(self.deliver(challenge, false).await)
+    }
+
+    fn recovery_reply(&self, mail: rothcold_host_store::onboarding::RecoveryChallenge) -> Outcome {
+        // Do not wait for SMTP or expose mailbox eligibility, slot pressure or relay acceptance.
+        // Operators still see dropped deliveries; the log names no address, code or account.
+        if let Some((address, code)) = mail.delivery {
+            match self.recovery_slots.clone().try_acquire_owned() {
+                Ok(slot) => {
+                    let smtp = self.providers.smtp.clone();
+                    tokio::spawn(async move {
+                        let _slot = slot;
+                        if smtp
+                            .send_code(&address, &code, "Reset your Rothcold Host password")
+                            .await
+                            .is_err()
+                        {
+                            eprintln!("Password recovery mail was not accepted by the relay");
+                        }
+                    });
+                }
+                Err(_) => eprintln!("Password recovery mail skipped: all delivery slots busy"),
+            }
+        }
+        Outcome::RecoveryChallenge {
+            challenge: mail.challenge,
+            expires_at: mail.expires_at,
+            resend_at: mail.resend_at,
+        }
     }
 
     async fn deliver(&self, mail: MailChallenge, binding: bool) -> Outcome {
