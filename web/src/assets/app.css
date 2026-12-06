@@ -2777,3 +2777,16 @@ header {
 		min-height: var(--touch);
 	}
 }
+/* Legal pages reuse the app stylesheet; keep their header out of the masthead style. */
+.legal-document header {
+	display: block;
+	min-height: 0;
+	padding: 0;
+	background: none;
+	border: 0;
+	font-weight: inherit;
+}
+.legal-document h1 {
+	margin-top: var(--space-2);
+	white-space: normal;
+}
