@@ -59,7 +59,15 @@ pub(super) async fn serve(listener: Option<UnixListener>, host: HostedState) -> 
     let connections = Arc::new(Semaphore::new(4));
     let database = Arc::new(Semaphore::new(1));
     loop {
-        let (mut stream, _) = listener.accept().await?;
+        // A probe accept failure (for example, a full descriptor table) must not stop the service.
+        let mut stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                eprintln!("Hosted probe accept failed: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let Ok(permit) = connections.clone().try_acquire_owned() else {
             continue;
         };
