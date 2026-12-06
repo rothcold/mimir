@@ -104,16 +104,9 @@ fn short_label(label: &str) -> Result<&str> {
 }
 
 fn workspace_id(id: &str) -> Result<&str> {
-    // Upgraded workspaces can predate v4 UUID generation.
-    if id.is_empty()
-        || id.len() > 36
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-    {
-        return Err(BAD);
-    }
-    Ok(id)
+    rothcold_agent::valid_workspace_id(id)
+        .then_some(id)
+        .ok_or(BAD)
 }
 
 fn request_id(id: &str) -> Result<()> {

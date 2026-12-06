@@ -16,7 +16,7 @@ mod profile;
 mod workspaces;
 pub use auth::{BrowserProof, DeviceScope, NativeLogin};
 pub use delivery::{Claim, Enqueue, IntegrationPoll, Receipt, TitleJob};
-pub use directory::{DirectoryCommand, DirectoryResult};
+pub use directory::{DirectoryCommand, DirectoryResult, WORKSPACE_PAGE_SIZE};
 pub use files::Upload;
 pub use history::{HistoryChanges, LatestHistory, WindowTurn};
 pub use integration::{Integration, IntegrationStatus};

@@ -1,0 +1,31 @@
+{
+  "valid": [
+    {"operation":"list_categories"},
+    {"operation":"list_categories","cursor":"1"},
+    {"operation":"list_threads","category_id":"general"},
+    {"operation":"list_threads","category_id":"A"},
+    {"operation":"list_threads","category_id":"Pre_v4-42","cursor":"9223372036854775807"},
+    {"operation":"list_threads","category_id":"123456789012345678901234567890123456"}
+  ],
+  "invalid": [
+    {"operation":"list_threads"},
+    {"operation":"list_threads","category_id":""},
+    {"operation":"list_threads","category_id":"1234567890123456789012345678901234567"},
+    {"operation":"list_threads","category_id":"a/b"},
+    {"operation":"list_threads","category_id":"é"},
+    {"operation":"list_threads","category_id":"general\n"},
+    {"operation":"list_threads","category_id":1},
+    {"operation":"list_categories","category_id":"general"},
+    {"operation":"list_threads","category_id":"general","extra":true},
+    {"operation":"list_categories","cursor":null},
+    {"operation":"list_categories","cursor":1},
+    {"operation":"list_categories","cursor":""},
+    {"operation":"list_categories","cursor":"0"},
+    {"operation":"list_categories","cursor":"01"},
+    {"operation":"list_categories","cursor":"+1"},
+    {"operation":"list_categories","cursor":"-1"},
+    {"operation":"list_categories","cursor":"1\n"},
+    {"operation":"list_categories","cursor":"١"},
+    {"operation":"list_threads","category_id":"general","cursor":"9223372036854775808"}
+  ]
+}

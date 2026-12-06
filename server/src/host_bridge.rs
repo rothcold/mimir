@@ -289,7 +289,31 @@ struct Workspace {
     chat: Uuid,
     turn: Uuid,
     capability: String,
-    action: Action,
+    action: WorkspaceAction,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WorkspaceAction {
+    Listing(crate::workspace_page::Listing),
+    Existing(Action),
+}
+impl WorkspaceAction {
+    fn command(&self) -> DirectoryCommand<'_> {
+        use crate::workspace_page::Listing;
+        match self {
+            Self::Listing(Listing::ListCategories { cursor }) => {
+                DirectoryCommand::ListCategories { after: *cursor }
+            }
+            Self::Listing(Listing::ListThreads {
+                category_id,
+                cursor,
+            }) => DirectoryCommand::ListThreads {
+                category_id,
+                after: *cursor,
+            },
+            Self::Existing(action) => action.command(),
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -490,6 +514,20 @@ fn workspace_result(result: DirectoryResult) -> Value {
             "categories": categories.into_iter().map(|(_, item)| json!({"id": item.id, "name": item.name})).collect::<Vec<_>>(),
             "threads": threads.into_iter().map(|(_, item)| json!({"id": item.id, "title": item.title, "category_id": item.channel})).collect::<Vec<_>>()
         }),
+        DirectoryResult::CategoryPage(rows) => crate::workspace_page::response(
+            "categories",
+            rows.into_iter()
+                .map(|(seq, item)| (seq, json!({"id":item.id,"name":item.name}))),
+        ),
+        DirectoryResult::ThreadPage(rows) => crate::workspace_page::response(
+            "threads",
+            rows.into_iter().map(|(seq, item)| {
+                (
+                    seq,
+                    json!({"id":item.id,"title":item.title,"category_id":item.channel}),
+                )
+            }),
+        ),
         DirectoryResult::Category(item) => json!({"id": item.id}),
         DirectoryResult::Thread(item) => json!({"id": item.id}),
     }

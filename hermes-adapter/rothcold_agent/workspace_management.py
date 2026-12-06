@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import weakref
 
 from aiohttp import (
@@ -15,8 +16,12 @@ from gateway.session_context import (
 )
 
 TOOL = 'rothcold_workspace'
+CATEGORY_ID_PATTERN = r'^[A-Za-z0-9_-]{1,36}$'
+CURSOR_PATTERN = r'^[1-9][0-9]{0,18}$'
 OPERATIONS = {
     'list': (),
+    'list_categories': (),
+    'list_threads': ('category_id',),
     'create_category': ('name',),
     'rename_category': ('target_id', 'name'),
     'archive_category': ('target_id',),
@@ -27,15 +32,20 @@ OPERATIONS = {
 SCHEMA = {
     'name': TOOL,
     'description': (
-        'Manage categories and threads for the live Rothcold owner. List active names and stable IDs, '
-        'or create, rename or archive by exact ID. Creating a thread makes an empty named thread; '
-        'target_id is its destination category ID. Do not guess IDs; use list to resolve them.'
+        'Manage categories and threads for the live Rothcold owner. Use list_categories for active category IDs and names. '
+        'Use list_threads with category_id for active thread IDs and titles in that category, not message history. '
+        'Both return at most 32 entries. Omit cursor on the first call; pass next_cursor to the same query until null. '
+        'list gives the legacy combined directory. Use exact IDs for mutations; create_thread makes an empty named thread.'
     ),
     'parameters': {
         'type': 'object',
         'properties': {
             'operation': {'type': 'string', 'enum': list(OPERATIONS)},
-            'target_id': {'type': 'string', 'description': 'Exact category or thread ID from list.'},
+            'category_id': {'type': 'string', 'pattern': CATEGORY_ID_PATTERN,
+                            'description': 'Required only for list_threads. Use an ID from list_categories.'},
+            'cursor': {'type': 'string', 'pattern': CURSOR_PATTERN,
+                       'description': 'Optional only for list_categories/list_threads. Copy next_cursor from the prior page.'},
+            'target_id': {'type': 'string', 'description': 'Target category or thread ID for mutations; destination category for create_thread.'},
             'name': {'type': 'string', 'description': 'Name or title for create/rename, at most 80 characters.'},
         },
         'required': ['operation'],
@@ -100,6 +110,22 @@ def _bound_owner_adapter(event):
     return adapter if isinstance(adapter, RothcoldAgent) else None
 
 
+def _valid_action(args):
+    operation = args.get('operation')
+    required = OPERATIONS.get(operation) if isinstance(operation, str) else None
+    if required is None:
+        return False
+    keys = set(args)
+    if operation in ('list_categories', 'list_threads') and 'cursor' in keys:
+        cursor = args['cursor']
+        if not isinstance(cursor, str) or not re.fullmatch(CURSOR_PATTERN, cursor) or int(cursor) > 2**63 - 1:
+            return False
+        keys.remove('cursor')
+    if keys != {'operation', *required} or not all(isinstance(args[k], str) for k in required):
+        return False
+    return operation != 'list_threads' or re.fullmatch(CATEGORY_ID_PATTERN, args['category_id']) is not None
+
+
 def invoke(args, *, turn_origin=None, **_):
     event = _SESSION_TURN_EVENT.get()
     adapter = _bound_owner_adapter(event) if turn_origin is None else None
@@ -108,10 +134,7 @@ def invoke(args, *, turn_origin=None, **_):
     loop = adapter._workspace_loop
     if loop is None or loop.is_closed():
         return json.dumps(DENIED)
-    operation = args.get('operation')
-    fields = OPERATIONS.get(operation) if isinstance(operation, str) else None
-    if (fields is None or set(args) != {'operation', *fields}
-            or any(not isinstance(args[key], str) for key in fields)):
+    if not _valid_action(args):
         return json.dumps({'error': 'Invalid workspace operation arguments. Use the documented fields only.'})
 
     async def call():

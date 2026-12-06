@@ -25,6 +25,10 @@ pub(crate) async fn handle(State(app): State<App>, Extension(body): Input) -> Re
     let name = || short_label(field(args, "name", 80)?);
     Ok(Json(match field(args, "operation", 32)? {
         "list" => store::archive::active_directory(&db)?,
+        "list_categories" | "list_threads" => store::archive::workspace_page(
+            &db,
+            serde_json::from_value(args.clone()).map_err(|_| BAD)?,
+        )?,
         "create_category" => store::category(&mut db, name()?)?,
         "rename_category" => {
             let id = target()?;

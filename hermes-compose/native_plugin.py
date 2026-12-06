@@ -9,7 +9,7 @@ from pathlib import Path
 
 PROFILE = Path('/opt/data')
 NAME = 'rothcold_agent'
-REVISION = 'fca9299d1b8fd1518e04dfe6a85944aa69fffdb9'
+REVISION = 'a69c57cc80cf0d6fe6a2848c4e8f34f95f2efbd4'
 BUNDLE = Path('/opt/rothcold/plugin.bundle')
 SOURCE = PROFILE / 'rothcold-sources' / f'{REVISION}.git'
 PLUGIN = PROFILE / 'plugins' / NAME
