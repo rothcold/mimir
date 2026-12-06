@@ -60,6 +60,86 @@ fn legacy_upgrade_rolls_back_then_preserves_ids_and_answers() -> Result<()> {
 }
 
 #[test]
+fn hermes_listing_wire_contract() -> serde_json::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Cases {
+        valid: Vec<Value>,
+        invalid: Vec<Value>,
+    }
+    let cases: Cases = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/workspace-listing.json"
+    ))?;
+    for (expected, actions) in [(true, cases.valid), (false, cases.invalid)] {
+        for action in actions {
+            let parsed =
+                serde_json::from_value::<rothcold_agent::workspace_page::Listing>(action.clone());
+            assert_eq!(parsed.is_ok(), expected, "{action}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hermes_directory_pages_are_scoped_and_metadata_only() -> Result<()> {
+    use rothcold_agent::workspace_page::Listing;
+    let db = empty()?;
+    for i in 0..34 {
+        db.execute(
+            "INSERT INTO channels(id,name,archived) VALUES(?1,?1,?2)",
+            params![format!("c{i}"), i == 0],
+        )?;
+    }
+    for i in 0..68 {
+        let channel = if i % 2 == 0 { "c1" } else { "c2" };
+        insert_thread(&db, &format!("thread{i}"), channel, &format!("Title {i}"))?;
+    }
+    archive::set_thread_archived(&db, "thread0", true)?;
+    let read = |args| {
+        archive::workspace_page(
+            &db,
+            serde_json::from_value::<Listing>(args).expect("valid fixture listing"),
+        )
+    };
+    let cat = read(json!({"operation":"list_categories"}))?;
+    let rows = cat["categories"].as_array().expect("category page");
+    assert_eq!(rows.len(), 32);
+    assert!(cat.get("threads").is_none() && rows.iter().all(|r| r["id"] != "c0"));
+    let rest = read(json!({"operation":"list_categories","cursor":cat["next_cursor"]}))?;
+    assert_eq!(
+        rest,
+        json!({"categories":[{"id":"c32","name":"c32"},{"id":"c33","name":"c33"}],"next_cursor":null})
+    );
+    let first = read(json!({"operation":"list_threads","category_id":"c1"}))?;
+    let threads = first["threads"].as_array().expect("thread page");
+    assert_eq!(threads.len(), 32);
+    for (row, i) in threads.iter().zip((2..=64).step_by(2)) {
+        assert_eq!(
+            row,
+            &json!({"id":format!("thread{i}"),"title":format!("Title {i}"),"category_id":"c1"})
+        );
+    }
+    let last =
+        read(json!({"operation":"list_threads","category_id":"c1","cursor":first["next_cursor"]}))?;
+    assert_eq!(
+        last,
+        json!({"threads":[{"id":"thread66","title":"Title 66","category_id":"c1"}],"next_cursor":null})
+    );
+    assert_eq!(
+        read(json!({"operation":"list_threads","category_id":"c3"}))?,
+        json!({"threads":[],"next_cursor":null})
+    );
+    assert!(matches!(
+        read(json!({"operation":"list_threads","category_id":"unknown"})),
+        Err(Error::Missing)
+    ));
+    assert!(matches!(
+        read(json!({"operation":"list_threads","category_id":"c0"})),
+        Err(Error::Conflict(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn version_one_does_not_replay_old_admissions() -> Result<()> {
     let mut db = empty()?;
     enqueue(&mut db, "old", "old", "work", Some("general"), &[])?;

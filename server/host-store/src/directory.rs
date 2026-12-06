@@ -3,7 +3,16 @@ use postgres::{Row, Transaction};
 use rothcold_noise_protocol::v1::{Category, Thread};
 use uuid::Uuid;
 
+pub const WORKSPACE_PAGE_SIZE: usize = 32;
+
 pub enum DirectoryCommand<'a> {
+    ListCategories {
+        after: i64,
+    },
+    ListThreads {
+        category_id: &'a str,
+        after: i64,
+    },
     List {
         include_archived: bool,
         after: i64,
@@ -39,6 +48,8 @@ pub enum DirectoryCommand<'a> {
 }
 
 pub enum DirectoryResult {
+    CategoryPage(Vec<(i64, Category)>),
+    ThreadPage(Vec<(i64, Thread)>),
     Listed {
         categories: Vec<(i64, Category)>,
         threads: Vec<(i64, Thread)>,
@@ -90,6 +101,12 @@ pub(crate) fn directory(
             categories: categories(tx, include_archived, after, limit(amount))?,
             threads: threads(tx, include_archived, after, limit(amount))?,
         },
+        Cmd::ListCategories { after } => Out::CategoryPage(categories(tx, false, after, (WORKSPACE_PAGE_SIZE + 1) as i64)?),
+        Cmd::ListThreads { category_id, after } => {
+            active_category(tx, category_id)?;
+            let rows = tx.query("SELECT seq,id,title,channel,archived FROM host_threads WHERE channel=$1 AND NOT archived AND seq>$2 ORDER BY seq LIMIT $3", &[&category_id,&after,&((WORKSPACE_PAGE_SIZE+1) as i64)])?;
+            Out::ThreadPage(rows.iter().map(|r| (r.get("seq"), thread(r))).collect())
+        }
         Cmd::CreateCategory { name } => {
             let row = tx.query_opt("INSERT INTO host_categories(id,name) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING id,name,archived", &[&new_id()?.to_string(), &label(name)?])?.ok_or(Error::Conflict("Category name already exists"))?;
             Out::Category(category(&row))

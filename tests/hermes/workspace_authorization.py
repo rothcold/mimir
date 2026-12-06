@@ -5,6 +5,7 @@ import json
 import os
 import weakref
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -18,7 +19,7 @@ from gateway.session_context import (
 )
 from hermes_cli.plugins import discover_plugins
 from rothcold_agent.adapter import RothcoldAgent
-from rothcold_agent.workspace_management import WorkspaceTurn, invoke
+from rothcold_agent.workspace_management import WorkspaceTurn, _valid_action, invoke
 
 
 async def assert_workspace_authorization(adapter_post, proof):
@@ -44,7 +45,8 @@ async def assert_workspace_authorization(adapter_post, proof):
                                                  user_id='owner', message_id=proof['turn']))
     live = asyncio.create_task(asyncio.Event().wait())
     entered = asyncio.Event()
-    actions = [{'operation': 'list'}, {'operation': 'create_category', 'name': 'Unauthorized boundary fixture'}]
+    actions = [{'operation': 'list'}, {'operation': 'list_categories'}, {'operation': 'list_threads', 'category_id': 'general'},
+               {'operation': 'create_category', 'name': 'Unauthorized boundary fixture'}]
     denied = {'error': 'Workspace management requires a live, admitted Rothcold owner turn.'}
 
     def rehydrate(*, platform=adapter.platform, chat_type='dm', internal=False, user_id='owner'):
@@ -72,6 +74,21 @@ async def assert_workspace_authorization(adapter_post, proof):
         # Positive control: the matching rehydrated owner event can read through the real bridge.
         before = await invoke_bound(rehydrate(), actions[0], actor_id='owner', cron_session='')
         assert set(before) == {'categories', 'threads'}
+        for action, key in [(actions[1], 'categories'), (actions[2], 'threads')]:
+            page = await invoke_bound(rehydrate(), {**action, 'cursor': '9223372036854775807'}, actor_id='owner', cron_session='')
+            assert page == {key: [], 'next_cursor': None}
+        vectors = json.loads((Path(__file__).resolve().parents[1] / 'fixtures/workspace-listing.json').read_text())
+        for action in vectors['valid']:
+            assert _valid_action(action), action
+        for action in vectors['invalid']:
+            reply = await invoke_bound(rehydrate(), action, actor_id='owner', cron_session='')
+            assert 'Invalid workspace operation arguments' in reply.get('error', ''), (action, reply)
+            # Bypass plugin validation, not authorization: the same accepted claim must reach the HTTP parser.
+            status, _ = await asyncio.to_thread(adapter_post, 'workspace', {**proof, 'action': action})
+            assert status == 400, (action, status)
+        reply = await invoke_bound(rehydrate(), {'operation': 'create_category', 'name': 'Bad cursor', 'cursor': '1'},
+                                   actor_id='owner', cron_session='')
+        assert 'Invalid workspace operation arguments' in reply.get('error', '')
         cases = [
             ('group', rehydrate(chat_type='group'), 'owner', ''),
             ('other platform', rehydrate(platform=Platform.SLACK), 'owner', ''),
@@ -117,7 +134,7 @@ async def assert_workspace_authorization(adapter_post, proof):
                 result = await request
             assert result == denied
 
-        assert posted == [('workspace', 'list')], posted
+        assert posted == [('workspace', action['operation']) for action in actions[:3]], posted
         assert await asyncio.to_thread(adapter_post, 'workspace', proof) == (200, before)
     finally:
         live.cancel()

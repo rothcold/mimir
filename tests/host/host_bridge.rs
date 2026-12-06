@@ -310,6 +310,241 @@ fn file_request(
 }
 
 #[tokio::test]
+async fn workspace_list_pages_filter_by_category_before_the_page_limit() {
+    use rothcold_host_store::{DirectoryCommand as D, DirectoryResult as R};
+    let (_temp, state, app) = hosted().await;
+    let turn = Uuid::new_v4();
+    let (grant, chat, category, titles) = state
+        .run(move |host| {
+            let store = host.store();
+            store.create_account(USER, PASSWORD)?;
+            let scope = store
+                .login_native(&PIN, USER, PASSWORD, "fixture owner")?
+                .scope;
+            let grant = store.issue_integration(&scope)?;
+            let chat = store
+                .enqueue(
+                    &scope,
+                    Enqueue::Start { channel: "general" },
+                    turn,
+                    "private opener",
+                    &[],
+                )?
+                .chat;
+            for _ in 0..128 {
+                store.directory(
+                    &scope,
+                    D::CreateThread {
+                        channel: "general",
+                        title: "Unrelated",
+                    },
+                )?;
+            }
+            let mut category = String::new();
+            for i in 1..=33 {
+                let R::Category(c) = store.directory(
+                    &scope,
+                    D::CreateCategory {
+                        name: &format!("Group {i}"),
+                    },
+                )?
+                else {
+                    panic!("fixture category")
+                };
+                category = c.id;
+            }
+            let mut titles = Vec::new();
+            for i in 0..34 {
+                let R::Thread(t) = store.directory(
+                    &scope,
+                    D::CreateThread {
+                        channel: &category,
+                        title: &format!("Report {i}"),
+                    },
+                )?
+                else {
+                    panic!("fixture thread")
+                };
+                if i == 0 {
+                    store.directory(
+                        &scope,
+                        D::ArchiveThread {
+                            id: t.id.parse().expect("fixture UUID"),
+                            archived: true,
+                        },
+                    )?;
+                } else {
+                    titles.push(json!({"id":t.id,"title":t.title,"category_id":category}));
+                }
+            }
+            Ok((grant, chat, category, titles))
+        })
+        .await
+        .expect("seed isolated directory");
+    let handle = connect(&app, &grant).await;
+    let row = claim(&app, &grant, &handle).await;
+    let body = |action: Value| json!({"chat":chat,"turn":turn,"capability":row["workspace_capability"],"action":action});
+    let list =
+        |action: Value, status| command(&app, &grant, &handle, "workspace", body(action), status);
+    list(
+        json!({"operation":"list_categories"}),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    command(
+        &app,
+        &grant,
+        &handle,
+        "admission",
+        json!({"id":turn,"accepted":true}),
+        StatusCode::OK,
+    )
+    .await;
+    let cat = list(json!({"operation":"list_categories"}), StatusCode::OK).await;
+    assert!(cat.get("threads").is_none());
+    assert_eq!(
+        cat["categories"].as_array().expect("category page").len(),
+        32
+    );
+    let rest = list(
+        json!({"operation":"list_categories","cursor":cat["next_cursor"]}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        rest["categories"][1],
+        json!({"id":category,"name":"Group 33"})
+    );
+    assert!(rest["next_cursor"].is_null());
+    let first = list(
+        json!({"operation":"list_threads","category_id":category}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(first["threads"], json!(titles[..32]));
+    let last = list(
+        json!({"operation":"list_threads","category_id":category,"cursor":first["next_cursor"]}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(last, json!({"threads":&titles[32..],"next_cursor":null}));
+    let mut fixture: Value =
+        serde_json::from_str(include_str!("../fixtures/workspace-listing.json"))
+            .expect("shared listing fixture");
+    let Value::Array(invalid) = fixture["invalid"].take() else {
+        panic!("fixture invalid cases")
+    };
+    assert!(!invalid.is_empty());
+    for action in invalid
+        .into_iter()
+        .chain([json!({"operation":"list_categories","target_id":category})])
+    {
+        list(action, StatusCode::BAD_REQUEST).await;
+    }
+    list(
+        json!({"operation":"list_threads","category_id":"missing"}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    list(
+        json!({"operation":"archive_category","target_id":category}),
+        StatusCode::OK,
+    )
+    .await;
+    list(
+        json!({"operation":"list_threads","category_id":category}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn workspace_list_reads_a_legacy_category_id() {
+    const LEGACY: &str = "Pre_v4-42";
+    let (_temp, state, app, dsn) = hosted_with_dsn().await;
+    let turn = Uuid::new_v4();
+    let (scope, grant, chat) = state
+        .run(move |host| {
+            let store = host.store();
+            store.create_account(USER, PASSWORD)?;
+            let scope = store
+                .login_native(&PIN, USER, PASSWORD, "fixture owner")?
+                .scope;
+            let grant = store.issue_integration(&scope)?;
+            let chat = store
+                .enqueue(
+                    &scope,
+                    Enqueue::Start { channel: "general" },
+                    turn,
+                    "private opener",
+                    &[],
+                )?
+                .chat;
+            Ok((scope, grant, chat))
+        })
+        .await
+        .expect("seed owner and claim");
+    let workspace = scope.account().as_uuid().simple();
+    tokio::task::spawn_blocking(move || -> Result<u64, postgres::Error> {
+        // Upgraded workspaces keep category IDs created before v4 UUIDs.
+        postgres::Client::connect(&dsn, postgres::NoTls)?.execute(
+            &format!(
+                "INSERT INTO rothcold_ws_{workspace}.host_categories (id,name) VALUES ($1,'Legacy')"
+            ),
+            &[&LEGACY],
+        )
+    })
+    .await
+    .expect("legacy seed worker")
+    .expect("legacy category row");
+    let thread = state
+        .run(move |host| {
+            match host.store().directory(
+                &scope,
+                rothcold_host_store::DirectoryCommand::CreateThread {
+                    channel: LEGACY,
+                    title: "Old notes",
+                },
+            )? {
+                rothcold_host_store::DirectoryResult::Thread(t) => Ok(t.id),
+                _ => panic!("fixture thread"),
+            }
+        })
+        .await
+        .expect("thread in legacy category");
+    let handle = connect(&app, &grant).await;
+    let row = claim(&app, &grant, &handle).await;
+    command(
+        &app,
+        &grant,
+        &handle,
+        "admission",
+        json!({"id":turn,"accepted":true}),
+        StatusCode::OK,
+    )
+    .await;
+    let list = |action: Value| {
+        command(
+            &app,
+            &grant,
+            &handle,
+            "workspace",
+            json!({"chat":chat,"turn":turn,"capability":row["workspace_capability"],"action":action}),
+            StatusCode::OK,
+        )
+    };
+    let categories = list(json!({"operation":"list_categories"})).await;
+    assert_eq!(
+        categories["categories"][1],
+        json!({"id":LEGACY,"name":"Legacy"})
+    );
+    assert_eq!(
+        list(json!({"operation":"list_threads","category_id":LEGACY})).await,
+        json!({"threads":[{"id":thread,"title":"Old notes","category_id":LEGACY}],"next_cursor":null})
+    );
+}
+
+#[tokio::test]
 async fn claim_files_workspace_fifo_and_late_final_use_the_originating_handle() {
     let (_temp, state, app) = hosted().await;
     let first = Uuid::new_v4();
@@ -1010,6 +1245,13 @@ async fn account_bound_ingress_keeps_identical_ids_files_profiles_and_live_decis
                         .chat,
                     turn
                 );
+                store.directory(
+                    scope,
+                    rothcold_host_store::DirectoryCommand::RenameCategory {
+                        id: "general",
+                        name,
+                    },
+                )?;
                 tokens.push(store.issue_integration(scope)?);
             }
             let token_b = tokens.pop().ok_or(Error::Storage)?;
@@ -1038,6 +1280,33 @@ async fn account_bound_ingress_keeps_identical_ids_files_profiles_and_live_decis
             StatusCode::OK,
         )
         .await;
+        let scoped = |action| json!({"chat":turn,"turn":turn,"capability":claimed["workspace_capability"],"action":action});
+        let categories = command(
+            &app,
+            token,
+            connection,
+            "workspace",
+            scoped(json!({"operation":"list_categories"})),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            categories,
+            json!({"categories":[{"id":"general","name":expected}],"next_cursor":null})
+        );
+        let threads = command(
+            &app,
+            token,
+            connection,
+            "workspace",
+            scoped(json!({"operation":"list_threads","category_id":"general"})),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            threads,
+            json!({"threads":[{"id":turn,"title":expected,"category_id":"general"}],"next_cursor":null})
+        );
     }
     for (token, connection, id, expected, body) in [
         (

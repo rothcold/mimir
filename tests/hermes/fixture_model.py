@@ -112,6 +112,8 @@ class Handler(BaseHTTPRequestHandler):
             ('archive_category', {'target_id': 'general'}),
             ('create_thread', {'target_id': 'general', 'name': 'Fixture empty thread'}),
             ('list', {}),
+            ('list_categories', {}),
+            ('list_threads', {'category_id': 'general'}),
         ]
         if results:
             assert set(results[0]) == {'categories', 'threads'} and {'id': 'general', 'name': 'General'} in results[0]['categories'], results
@@ -127,7 +129,12 @@ class Handler(BaseHTTPRequestHandler):
         assert all(row['id'] != thread for row in results[12]['threads']), results
         empty = results[11]['id']
         assert {'id': empty, 'title': 'Fixture empty thread', 'category_id': 'general'} in results[12]['threads'], results
-        print('Workspace fixture observed 13 real tool responses', flush=True)
+        assert set(results[13]) == {'categories', 'next_cursor'} and results[13]['next_cursor'] is None
+        assert results[13]['categories'] == results[12]['categories']
+        assert set(results[14]) == {'threads', 'next_cursor'} and results[14]['next_cursor'] is None
+        assert {'id': empty, 'title': 'Fixture empty thread', 'category_id': 'general'} in results[14]['threads']
+        assert all(set(t) == {'id', 'title', 'category_id'} and t['category_id'] == 'general' for t in results[14]['threads'])
+        print('Workspace fixture observed separate category and scoped thread lists', flush=True)
         return self.completion(json.dumps({'category': category, 'archived': thread, 'empty': empty}), stream=stream)
 
     def completion(self, text, *, stream=False, tool=None, tool_name='rothcold_workspace'):

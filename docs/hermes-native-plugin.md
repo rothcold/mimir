@@ -7,7 +7,7 @@ Use this for an operator-controlled local installation on the [qualified Hermes 
 From the root of the prepared handtest checkout, install the reviewed handtest build in the intended local Hermes profile and accept Hermes' enable prompt:
 
 ```sh
-hermes plugins install "file://$PWD/dist/rothcold_agent-869155d5b04b5a411223f84314007069cc3ba3f1-handtest.git" --ref 869155d5b04b5a411223f84314007069cc3ba3f1
+hermes plugins install "file://$PWD/dist/rothcold_agent-cb95efcf9198ac5d446d0b72205343e814f1bce1-handtest.git" --ref cb95efcf9198ac5d446d0b72205343e814f1bce1
 ```
 
 Once the Gateway loads the plugin, send `/rothcold-connect` in local Hermes chat. On a Host with connector code replacement, sending it again before activation retires the previous request and returns a new code. Use it in the intended account; an already activated connection must be disconnected in its own workspace. Upgrade the Host before the plugin: older Hosts reject the authenticated replacement request. No separate bootstrap, `release.json` edit, or visit to `/connect.md` is needed. The latter is an agent reference, not a human installation step. Installation alone neither starts pairing nor grants access. An existing generic installation is not automatically replaced: do not force an overwrite of a working profile.
@@ -24,7 +24,7 @@ From this project's root, run `script/build`. It checks the adapter-only wheel a
 Set `revision` to the full plugin commit approved for this build. The value below is for the current adapter bytes. For a download, obtain the expected SHA-256 of the bundle and the approved commit through an independent trusted channel; a digest computed from an untrusted download is not approval.
 
 ```sh
-revision=fca9299d1b8fd1518e04dfe6a85944aa69fffdb9
+revision=a69c57cc80cf0d6fe6a2848c4e8f34f95f2efbd4
 hermes plugins install "file://$(pwd)/dist/rothcold_agent-$revision.git" --ref "$revision"
 ```
 
