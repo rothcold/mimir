@@ -100,10 +100,17 @@ async function githubSignIn(page, { consent, occupied, username }) {
 	}
 	await settings(page).click();
 	await page.getByRole("region", { name: "Email address" }).waitFor();
-	assert.equal(await page.getByRole("heading", { name: "06 / Password" }).count(), 0);
+	await expectSetPassword(page);
 	await page.reload();
 	await page.getByRole("region", { name: "Email address" }).waitFor();
-	assert.equal(await page.getByRole("heading", { name: "06 / Password" }).count(), 0);
+	await expectSetPassword(page);
+}
+
+// A GitHub-only account has no password to change; Settings offers a first password instead.
+async function expectSetPassword(page) {
+	const section = page.getByRole("region", { name: "06 / Password", exact: true });
+	await expect(section.getByRole("button", { name: "Set password", exact: true })).toBeVisible();
+	assert.equal(await section.getByLabel("Current password", { exact: true }).count(), 0);
 }
 
 async function checkAccountSettings(page, { mode, hasPassword }) {
@@ -117,8 +124,9 @@ async function checkAccountSettings(page, { mode, hasPassword }) {
 		return;
 	}
 	await expect(email).toBeVisible();
-	if (hasPassword) await expect(changePassword).toBeVisible();
-	else await expect(changePassword).toHaveCount(0);
+	await expect(changePassword).toBeVisible();
+	if (hasPassword) await expect(page.getByRole("button", { name: "Change password", exact: true })).toBeVisible();
+	else await expectSetPassword(page);
 	const bind = email.getByRole("button", { name: "Send verification code" });
 	if (mode === "providers-disabled") {
 		await expect(email.getByText("Email changes are currently unavailable on this server.")).toBeVisible();

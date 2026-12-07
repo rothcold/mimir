@@ -208,6 +208,12 @@ pub enum Request {
         current_password: PasswordChangeSecret,
         new_password: PasswordChangeSecret,
     },
+    SetPassword {
+        new_password: PasswordChangeSecret,
+    },
+    DeleteAccount {
+        password: PasswordChangeSecret,
+    },
     SignupBegin {
         pin: Key,
         username: String,
@@ -497,6 +503,8 @@ pub enum Capability {
     AgentPairingV1,
     HistoryWindowV1,
     ChangePasswordV1,
+    SetPasswordV1,
+    DeleteAccountV1,
     HostedAccountMetadataV1,
     HostedRegistrationV1,
     HostedEmailOnlyV1,
@@ -565,6 +573,8 @@ pub enum Outcome {
         current: bool,
     },
     PasswordChanged,
+    PasswordSet,
+    AccountDeleted,
     SignupChallenge {
         challenge: String,
         expires_at: i64,

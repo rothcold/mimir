@@ -151,6 +151,8 @@ async function main() {
 			ROTHCOLD_NOISE_WS_BIND: `${address}:${wsPort}`,
 			ROTHCOLD_NOISE_WS_HOST: `${address}:${wsPort}`,
 			ROTHCOLD_NOISE_WS_ORIGIN: origin,
+			// Outside the data directory, as in production.
+			ROTHCOLD_HOST_DELETION_LEDGER: path.join(home, "deleted-accounts"),
 		};
 		const username = "fixture-owner";
 		const password = randomBytes(32).toString("base64url");

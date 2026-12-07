@@ -88,7 +88,7 @@ extension Workspace {
         if case .thread = next {
             if case .thread = panel {} else { threadBack = panel }
         }
-        if panel == .settings && next != .settings { resetAgentConnection(); passwordChangeError = nil; onboarding.bindingChallenge = nil }
+        if panel == .settings && next != .settings { resetAgentConnection(); passwordChangeError = nil; accountDeletionError = nil; onboarding.bindingChallenge = nil }
         panel = next
         seen.removeAll()
         clearThreadHistory()

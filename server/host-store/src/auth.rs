@@ -20,7 +20,7 @@ const DEVICE_LIFETIME: i64 = 30 * 24 * 60 * 60;
 const ACTIVITY_INTERVAL: i64 = 60;
 const LOGIN_LIMIT: i32 = 8;
 const LOGIN_WINDOW: i64 = 60;
-const MAX_PASSWORD_BYTES: usize = 512;
+pub(crate) const MAX_PASSWORD_BYTES: usize = 512;
 
 pub struct DeviceScope {
     account: AccountId,
@@ -538,7 +538,7 @@ pub(crate) fn replace_password(
     Ok(())
 }
 
-fn reserve_password_attempt(tx: &mut Transaction<'_>) -> Result<()> {
+pub(crate) fn reserve_password_attempt(tx: &mut Transaction<'_>) -> Result<()> {
     reserve_attempt(tx, "host_workspace")
 }
 
@@ -578,7 +578,7 @@ pub(crate) fn new_password(password: &str) -> Result<([u8; 16], Zeroizing<Key>)>
     let salt = random()?;
     Ok((salt, password_hash(password, &salt)?))
 }
-fn password_hash(password: &str, salt: &[u8]) -> Result<Zeroizing<Key>> {
+pub(crate) fn password_hash(password: &str, salt: &[u8]) -> Result<Zeroizing<Key>> {
     // Argon2id: 64 MiB, three passes, one lane (no unbounded enrollment parallelism).
     let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|_| Error::Storage)?;
     let mut output = Zeroizing::new([0; 32]);

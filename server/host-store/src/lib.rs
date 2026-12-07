@@ -4,6 +4,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use uuid::Uuid;
 
 mod auth;
+mod deletion;
 mod delivery;
 mod directory;
 mod files;

@@ -487,6 +487,42 @@ async function checkLostPasswordReceipt(primary, observer, current) {
 	assert.equal((await browserState(primary)).devices.length, 0);
 	assert.equal(forwarded, 1, "the password mutation is never replayed");
 	await signIn(primary, "Lost receipt recovery session", next);
+	return next;
+}
+
+async function checkAccountDeletion(primary, observer, current) {
+	await signIn(observer, "Deletion observer", current);
+	await settingsLink(primary).click();
+	const section = primary.getByRole("region", { name: "08 / Delete account", exact: true });
+	const field = section.getByLabel("Password", { exact: true });
+	const submit = (value) => field.fill(value).then(() => section.getByRole("button", { name: "Delete account permanently", exact: true }).click());
+	assert.equal(await field.getAttribute("type"), "password");
+	assert.equal(await field.getAttribute("autocomplete"), "current-password");
+	await submit(`wrong-${nonce}`);
+	await section.getByRole("alert").getByText("Password is incorrect").waitFor();
+	assert.equal(await field.inputValue(), "", "denied password is not retained by the form");
+	await settingsLink(primary).waitFor();
+	for (const width of [1100, 375]) {
+		await primary.setViewportSize({ width, height: 820 });
+		await section.evaluate((el) => el.scrollIntoView({ block: "start" }));
+		await themeScreens(primary, "official-settings-delete-account", [
+			[".settings-deletion h2"],
+			[".settings-deletion p"],
+			[".settings-deletion .password-error"],
+			[".settings-deletion .danger-action"],
+		]);
+	}
+	await primary.setViewportSize({ width: 1100, height: 820 });
+	await submit(current);
+	await waitForLogin(primary);
+	await primary.getByRole("status").getByText("Your account was deleted.").waitFor();
+	assert.equal((await browserState(primary)).devices.length, 0, "deleting browser removes its device key");
+	await waitForLogin(observer);
+	assert.equal(await turns(observer).count(), 0, "other browsers lose access and clear private content");
+	await primary.getByLabel("Username or verified email", { exact: true }).fill(username);
+	await primary.getByLabel("Password", { exact: true }).fill(current);
+	await primary.getByRole("button", { name: "Open workspace" }).click();
+	await primary.getByRole("status").getByText("Sign-in denied. Check your username and password.").waitFor();
 }
 
 async function main() {
@@ -575,8 +611,10 @@ async function main() {
 		assert.equal(await turns(page).count(), 0, "revoked session leaves no private history in the DOM");
 		if (checkpoint === "full") {
 			const next = await checkPasswordChange(primary, page, second);
-			await checkLostPasswordReceipt(primary, page, next);
+			const current = await checkLostPasswordReceipt(primary, page, next);
 			console.log("Hosted password Settings: masked fields, mismatch and wrong-password feedback, all-device revocation, new sign-in, lost receipt with no replay");
+			await checkAccountDeletion(primary, page, current);
+			console.log("Hosted account deletion: wrong-password feedback, other browsers signed out, sign-in denied afterwards");
 		}
 		console.log(`Hosted Chromium (${checkpoint}) passed: verified sign-in and proof restore, 48/128-turn history with warm reopen and prepend anchor, device revocation${checkpoint === "full" ? ", native legacy integration rotate/revoke" : ""}`);
 	} finally {

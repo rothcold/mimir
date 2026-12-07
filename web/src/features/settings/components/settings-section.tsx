@@ -9,6 +9,12 @@ export const sections = [
 	{ no: "05", id: "email-heading", title: "Email address", kind: "email" },
 	{ no: "06", id: "password-heading", title: "Password", kind: "password" },
 	{ no: "07", id: "device-list", title: "Device sessions", kind: "devices" },
+	{
+		no: "08",
+		id: "delete-account-heading",
+		title: "Delete account",
+		kind: "deletion",
+	},
 ] as const;
 export function SettingsSection({
 	section,

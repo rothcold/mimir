@@ -120,6 +120,34 @@ actor NativeAPI {
         }
     }
 
+    /// First password for an account without one. The device stays signed in.
+    func setPassword(newPassword: String) async throws {
+        guard selection.official, supports(.setPasswordV1) else { throw APIError.unsupportedCapability }
+        guard authenticated else { throw APIError.rejected(.unauthorized, "Sign in again to set a password.") }
+        guard newPassword.utf8.count <= 512 else {
+            throw APIError.rejected(.invalid, "Passwords must be at most 512 UTF-8 bytes.")
+        }
+        let _: EmptyResult = try await call(.setPassword(newPassword: newPassword), .passwordSet)
+    }
+
+    /// Deletes the account and its workspace. Closes this connection on success.
+    func deleteAccount(password: String) async throws {
+        guard selection.official, supports(.deleteAccountV1) else { throw APIError.unsupportedCapability }
+        guard authenticated else { throw APIError.rejected(.unauthorized, "Sign in again to delete your account.") }
+        guard !password.isEmpty, password.utf8.count <= 512 else {
+            throw APIError.rejected(.invalid, "Enter your password; passwords must be at most 512 UTF-8 bytes.")
+        }
+        try await transaction { link in
+            do {
+                let _: EmptyResult = try await link.call(.deleteAccount(password: password), .accountDeleted)
+                close()
+            } catch APIError.rejected(.storage, let detail) {
+                close()
+                throw APIError.rejected(.storage, detail)
+            }
+        }
+    }
+
     func integrationStatus() async throws -> IntegrationStatus {
         guard supports(.hermesIntegrationV1) else { throw APIError.unsupportedCapability }
         return try await call(.integrationStatus, .integrationStatus)

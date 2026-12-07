@@ -18,8 +18,14 @@ struct SettingsView<ChangeServer: View>: View {
     @State private var currentPassword = ""
     @State private var newPassword = ""
     @State private var confirmPassword = ""
+    @State private var deletionPassword = ""
+    @State private var confirmingDeletion = false
 
-    private enum PasswordField: String { case currentPassword, newPassword, confirmPassword }
+    private enum PasswordField: String { case currentPassword, newPassword, confirmPassword, deletionPassword }
+
+    private var hasPassword: Bool {
+        !workspace.supports(.hostedAccountMetadataV1) || workspace.onboarding.accountEmail?.hasPassword == true
+    }
 
     private var destinations: [SettingsDestination] {
         SettingsDestination.allCases.filter { section in
@@ -27,8 +33,11 @@ struct SettingsView<ChangeServer: View>: View {
             case .profile: workspace.profile != nil
             case .pairing: workspace.agentPairingAvailable
             case .email: workspace.isOfficialSession && (workspace.supports(.hostedAccountMetadataV1) || workspace.supports(.hostedRegistrationV1))
-            case .password: workspace.isOfficialSession && workspace.supports(.changePasswordV1) &&
-                (!workspace.supports(.hostedAccountMetadataV1) || workspace.onboarding.accountEmail?.hasPassword == true)
+            case .password: workspace.isOfficialSession && (hasPassword
+                ? workspace.supports(.changePasswordV1)
+                : workspace.onboarding.accountEmail != nil && workspace.supports(.setPasswordV1))
+            case .deletion: workspace.isOfficialSession && workspace.supports(.hostedAccountMetadataV1) &&
+                workspace.onboarding.accountEmail != nil && workspace.supports(.deleteAccountV1)
             case .connection, .appearance, .devices: true
             }
         }
@@ -65,8 +74,9 @@ struct SettingsView<ChangeServer: View>: View {
                 case .profile: accountSection
                 case .pairing: pairingSection
                 case .email: AccountEmailForm(workspace: workspace, palette: palette)
-                case .password: passwordSection
+                case .password: if hasPassword { passwordSection } else { setPasswordSection }
                 case .devices: deviceSection
+                case .deletion: deletionSection
                 }
             }
         }
@@ -105,6 +115,67 @@ struct SettingsView<ChangeServer: View>: View {
         .disabled(workspace.busy)
         .onDisappear { clearPasswords() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { clearPasswords() } }
+    }
+
+    private var setPasswordSection: some View {
+        VStack(alignment: .leading, spacing: MeridianSize.space3) {
+            Text("This account signs in with GitHub and has no password. Set one to sign in with your username or email, or to confirm account deletion. Your devices stay signed in.")
+                .font(.callout).foregroundStyle(palette.mutedForeground)
+            passwordField("New password", value: $newPassword, field: .newPassword)
+            passwordField("Confirm password", value: $confirmPassword, field: .confirmPassword)
+            Text("At least 12 characters and at most 512 bytes.").font(.caption).foregroundStyle(palette.mutedForeground)
+            if let error = workspace.passwordChangeError {
+                MeridianAlert(text: error, tone: .error, palette: palette)
+                    .accessibilityIdentifier("passwordChangeError")
+            }
+            Button("Set password") {
+                let next = newPassword, confirm = confirmPassword
+                clearPasswords()
+                passwordFocus = nil
+                Task { await workspace.setPassword(newPassword: next, confirmPassword: confirm) }
+            }
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+        }
+        .disabled(workspace.busy)
+        .onDisappear { clearPasswords() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { clearPasswords() } }
+    }
+
+    private var deletionSection: some View {
+        VStack(alignment: .leading, spacing: MeridianSize.space3) {
+            Text("Deleting your account removes your workspace at once: categories, threads, messages, attachments, signed-in devices and the Hermes authorization. Connected devices and Hermes lose access immediately. You cannot undo this.")
+                .font(.callout).foregroundStyle(palette.mutedForeground)
+            Text("Encrypted backups can keep a copy for up to 30 days. Then it is removed. A restored backup does not bring the account back.")
+                .font(.callout).foregroundStyle(palette.mutedForeground)
+            if hasPassword {
+                passwordField("Password", value: $deletionPassword, field: .deletionPassword)
+                if let error = workspace.accountDeletionError {
+                    MeridianAlert(text: error, tone: .error, palette: palette)
+                        .accessibilityIdentifier("accountDeletionError")
+                }
+                Button("Delete account permanently", role: .destructive) {
+                    passwordFocus = nil
+                    confirmingDeletion = true
+                }
+                .buttonStyle(ActionStyle(palette: palette))
+                .accessibilityIdentifier("deleteAccount")
+            } else {
+                Text("Set a password in 06 / Password first. You use it to confirm.")
+                    .font(.callout).foregroundStyle(palette.mutedForeground)
+            }
+        }
+        .confirmationDialog("Delete your account permanently?", isPresented: $confirmingDeletion, titleVisibility: .visible) {
+            Button("Delete account", role: .destructive) {
+                let password = deletionPassword
+                deletionPassword = ""
+                Task { await workspace.deleteAccount(password: password) }
+            }
+        } message: {
+            Text("Your workspace and all of its data are deleted at once.")
+        }
+        .disabled(workspace.busy)
+        .onDisappear { deletionPassword = ""; confirmingDeletion = false }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { deletionPassword = ""; confirmingDeletion = false } }
     }
 
     private func passwordField(_ title: String, value: Binding<String>, field: PasswordField) -> some View {

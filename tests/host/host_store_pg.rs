@@ -17,6 +17,9 @@ mod isolation;
 #[path = "host_store_pairing.rs"]
 mod pairing;
 
+#[path = "host_store_deletion.rs"]
+mod deletion;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn new_database() -> TestResult<Config> {

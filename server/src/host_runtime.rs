@@ -23,6 +23,7 @@ const DATABASE_URL: &str = "ROTHCOLD_HOST_DATABASE_URL";
 const INTEGRATION_BIND: &str = "ROTHCOLD_HOST_INTEGRATION_BIND";
 const INTEGRATION_HOST: &str = "ROTHCOLD_HOST_INTEGRATION_HOST";
 const PAIRING: &str = "ROTHCOLD_HOST_AGENT_PAIRING";
+const DELETION_LEDGER: &str = "ROTHCOLD_HOST_DELETION_LEDGER";
 const MAX_PASSWORD: usize = 512;
 
 pub(super) async fn run() -> io::Result<()> {
@@ -160,6 +161,10 @@ async fn serve() -> io::Result<()> {
         config.browser.as_ref().map(|browser| browser.origin()),
         &integration_host,
     )?;
+    // Unset: owners cannot delete their accounts, because a restore could bring them back.
+    let deletion_ledger = env::var_os(DELETION_LEDGER)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
     let dsn = required(DATABASE_URL)?;
     let onboarding =
         HostedOnboarding::preflight(config.browser.as_ref().map(|browser| browser.origin()))?;
@@ -178,7 +183,7 @@ async fn serve() -> io::Result<()> {
     } else {
         None
     };
-    let state = HostedState::open_with_pairing(dsn, dir, pairing)
+    let state = HostedState::open_with_pairing(dsn, dir, pairing, deletion_ledger)
         .await
         .map_err(service_error)?;
     state

@@ -59,8 +59,12 @@ pub(super) async fn serve(
                     Capability::HermesIntegrationV1,
                     Capability::HistoryWindowV1,
                     Capability::ChangePasswordV1,
+                    Capability::SetPasswordV1,
                     Capability::HostedAccountMetadataV1,
                 ];
+                if host.account_deletion() {
+                    capabilities.push(Capability::DeleteAccountV1);
+                }
                 if host.pairing_origin().is_some() {
                     capabilities.push(Capability::AgentPairingV1);
                 }
@@ -150,7 +154,9 @@ pub(super) async fn serve(
                 if is_logout && outcome.is_ok()
                     || matches!(
                         &outcome,
-                        Ok(Outcome::Revoked { current: true } | Outcome::PasswordChanged)
+                        Ok(Outcome::Revoked { current: true }
+                            | Outcome::PasswordChanged
+                            | Outcome::AccountDeleted)
                     )
                 {
                     device = None;
@@ -363,6 +369,14 @@ fn execute(
         } => {
             store.change_password(scope, current_password.as_str(), new_password.as_str())?;
             Outcome::PasswordChanged
+        }
+        Request::SetPassword { new_password } => {
+            store.set_password(scope, new_password.as_str())?;
+            Outcome::PasswordSet
+        }
+        Request::DeleteAccount { password } => {
+            host.delete_account(scope, password.as_str())?;
+            Outcome::AccountDeleted
         }
         Request::Logout => {
             store.logout(scope)?;

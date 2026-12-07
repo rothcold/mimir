@@ -53,9 +53,10 @@ async fn hosted_with_pairing(origin: Option<String>) -> (TempDir, HostedState, R
     .expect("database setup worker");
     let temp = tempfile::tempdir().expect("disposable working directory");
     let dsn = format!("host={socket} user=postgres dbname={database}");
-    let state = HostedState::open_with_pairing(dsn.clone(), temp.path().join("private"), origin)
-        .await
-        .expect("open hosted workspace");
+    let state =
+        HostedState::open_with_pairing(dsn.clone(), temp.path().join("private"), origin, None)
+            .await
+            .expect("open hosted workspace");
     let app = router(state.clone(), Authority::from_static(AUTHORITY), false);
     (temp, state, app, dsn)
 }

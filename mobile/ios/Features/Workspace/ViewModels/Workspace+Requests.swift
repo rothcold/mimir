@@ -102,6 +102,7 @@ extension Workspace {
         clearThreadHistory()
         resetAgentConnection()
         passwordChangeError = nil
+        accountDeletionError = nil
         inboxGeneration += 1
         inbox = []
         devices = []

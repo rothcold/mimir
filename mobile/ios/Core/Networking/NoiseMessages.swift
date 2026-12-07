@@ -78,7 +78,7 @@ struct NativeRequest: Encodable, Sendable {
         case emailBindVerify = "email_bind_verify", emailBindResend = "email_bind_resend"
         case githubBegin = "github_begin", githubExchange = "github_exchange", githubEnroll = "github_enroll"
         case resume = "resume_native"
-        case changePassword = "change_password"
+        case changePassword = "change_password", setPassword = "set_password", deleteAccount = "delete_account"
         case integrationStatus = "integration_status"
         case issueIntegration = "issue_integration"
         case revokeIntegration = "revoke_integration"
@@ -198,6 +198,8 @@ struct NativeRequest: Encodable, Sendable {
     static func changePassword(currentPassword: String, newPassword: String) -> Self {
         Self(type: .changePassword, currentPassword: currentPassword, newPassword: newPassword)
     }
+    static func setPassword(newPassword: String) -> Self { Self(type: .setPassword, newPassword: newPassword) }
+    static func deleteAccount(password: String) -> Self { Self(type: .deleteAccount, password: password) }
     static var integrationStatus: Self { Self(type: .integrationStatus) }
     static var issueIntegration: Self { Self(type: .issueIntegration) }
     static var revokeIntegration: Self { Self(type: .revokeIntegration) }
@@ -271,6 +273,7 @@ enum OutcomeKind: String, Decodable, Sendable {
     case recoveryChallenge = "recovery_challenge", passwordRecovered = "password_recovered"
     case signupChallenge = "signup_challenge", signupVerified = "signup_verified", emailBindChallenge = "email_bind_challenge"
     case accountEmail = "account_email", githubAuthorize = "github_authorize", githubVerified = "github_verified"
+    case passwordSet = "password_set", accountDeleted = "account_deleted"
     case passwordChanged = "password_changed", integrationStatus = "integration_status", integrationIssued = "integration_issued"
     case latestHistory = "latest_history", historyChanges = "history_changes", historyReset = "history_reset"
     case agentPairPreview = "agent_pair_preview", agentPairProgress = "agent_pair_progress", agentConnection = "agent_connection"
@@ -300,6 +303,7 @@ enum Capability: String, Codable, Sendable, Hashable {
     case agentPairingV1 = "agent_pairing_v1"
     case historyWindowV1 = "history_window_v1"
     case changePasswordV1 = "change_password_v1", passwordRecoveryV1 = "password_recovery_v1"
+    case setPasswordV1 = "set_password_v1", deleteAccountV1 = "delete_account_v1"
     case unknown
 
     init(from decoder: any Decoder) throws {

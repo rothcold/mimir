@@ -8,13 +8,19 @@ import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type { Report } from "../../../utils/report.ts";
 export function PasswordSettings({
 	server,
+	hasPassword,
 	signedOut,
+	passwordSet,
 }: {
 	server: WorkspaceClient;
+	hasPassword: boolean;
 	signedOut: Report;
+	passwordSet: () => void;
 }) {
 	const [error, setError] = useState("");
 	const { busy, submit } = useSubmit(setError);
+	if (!hasPassword)
+		return <SetPassword server={server} passwordSet={passwordSet} />;
 	return (
 		<>
 			<p>
@@ -86,6 +92,76 @@ export function PasswordSettings({
 				<div className="settings-actions">
 					<Button type="submit" disabled={busy}>
 						Change password
+					</Button>
+				</div>
+			</form>
+		</>
+	);
+}
+
+function SetPassword({
+	server,
+	passwordSet,
+}: {
+	server: WorkspaceClient;
+	passwordSet: () => void;
+}) {
+	const [error, setError] = useState("");
+	const { busy, submit } = useSubmit(setError);
+	return (
+		<>
+			<p>
+				This account signs in with GitHub and has no password. Set one to sign
+				in with your username or email, or to confirm account deletion. Your
+				devices stay signed in.
+			</p>
+			<form
+				method="post"
+				noValidate
+				onSubmit={submit(async (form) => {
+					const data = new FormData(form);
+					const fields = {
+						new_password: String(data.get("new_password") ?? ""),
+					};
+					const matches = fields.new_password === data.get("confirm_password");
+					for (const key of ["new_password", "confirm_password"])
+						data.delete(key);
+					form.reset();
+					if (!matches) throw new Error("Passwords do not match.");
+					await server.setPassword(fields);
+					passwordSet();
+				})}
+			>
+				<Label className="gate-field" htmlFor="set-password">
+					New password
+					<Input
+						id="set-password"
+						name="new_password"
+						type="password"
+						autoComplete="new-password"
+						aria-describedby="set-password-policy"
+						required
+						disabled={busy}
+					/>
+				</Label>
+				<p id="set-password-policy">
+					At least 12 characters and at most 512 bytes.
+				</p>
+				<Label className="gate-field" htmlFor="set-password-confirm">
+					Confirm password
+					<Input
+						id="set-password-confirm"
+						name="confirm_password"
+						type="password"
+						autoComplete="new-password"
+						required
+						disabled={busy}
+					/>
+				</Label>
+				{error && <Alert className="password-error">{error}</Alert>}
+				<div className="settings-actions">
+					<Button type="submit" disabled={busy}>
+						Set password
 					</Button>
 				</div>
 			</form>

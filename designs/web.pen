@@ -44757,6 +44757,962 @@
           }
         }
       ]
+    },
+    {
+      "type": "frame",
+      "id": "Del1",
+      "x": 0,
+      "y": 19804,
+      "name": "S.H8 · Delete account / Desktop",
+      "theme": {
+        "Chart": "Night"
+      },
+      "clip": true,
+      "width": 1240,
+      "height": 840,
+      "fill": "$background",
+      "layout": "none",
+      "children": [
+        {
+          "type": "rectangle",
+          "id": "Del2",
+          "x": 0,
+          "y": 0,
+          "name": "Instrument header",
+          "fill": "$masthead",
+          "width": 1240,
+          "height": 64
+        },
+        {
+          "type": "rectangle",
+          "id": "Del3",
+          "x": 0,
+          "y": 63,
+          "name": "Rule",
+          "fill": "$border",
+          "width": 1240,
+          "height": 1
+        },
+        {
+          "id": "Del4",
+          "type": "ref",
+          "ref": "Yn9hk",
+          "name": "Workspace mark",
+          "x": 17,
+          "y": 10
+        },
+        {
+          "type": "text",
+          "id": "Del5",
+          "x": 74,
+          "y": 14,
+          "name": "Brand",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 138,
+          "content": "rothcold",
+          "fontFamily": "Inter",
+          "fontSize": 23,
+          "fontWeight": "650",
+          "letterSpacing": -0.85
+        },
+        {
+          "type": "text",
+          "id": "Del6",
+          "x": 75,
+          "y": 41,
+          "name": "WORKSPACE",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 130,
+          "content": "WORKSPACE",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 9,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "rectangle",
+          "id": "Del7",
+          "x": 229,
+          "y": 0,
+          "name": "Rule",
+          "fill": "$border",
+          "width": 1,
+          "height": 64
+        },
+        {
+          "type": "text",
+          "id": "Del8",
+          "x": 254,
+          "y": 13,
+          "name": "WORKSPACE",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 120,
+          "content": "WORKSPACE",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 9,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "text",
+          "id": "Del9",
+          "x": 254,
+          "y": 31,
+          "name": "Location",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 394,
+          "content": "Settings",
+          "fontFamily": "Inter",
+          "fontSize": 15,
+          "fontWeight": "550"
+        },
+        {
+          "id": "Del10",
+          "type": "ref",
+          "ref": "e9yCBD",
+          "name": "Find workspace",
+          "x": 867,
+          "y": 11
+        },
+        {
+          "type": "ref",
+          "id": "Del11",
+          "ref": "QmotR",
+          "name": "Settings · hit area",
+          "x": 1171,
+          "y": 10
+        },
+        {
+          "type": "frame",
+          "id": "Del12",
+          "x": 0,
+          "y": 64,
+          "name": "Global index strip",
+          "width": 1240,
+          "height": 52,
+          "fill": "$card",
+          "layout": "none",
+          "children": [
+            {
+              "type": "icon",
+              "id": "Del13",
+              "x": 64,
+              "y": 16,
+              "name": "layers",
+              "width": 17,
+              "height": 17,
+              "icon": "layers",
+              "library": "lucide",
+              "fill": "$body"
+            },
+            {
+              "type": "text",
+              "id": "Del14",
+              "x": 89,
+              "y": 13,
+              "name": "Threads",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 78,
+              "content": "Threads",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "icon",
+              "id": "Del15",
+              "x": 188,
+              "y": 16,
+              "name": "inbox",
+              "width": 17,
+              "height": 17,
+              "icon": "inbox",
+              "library": "lucide",
+              "fill": "$body"
+            },
+            {
+              "type": "text",
+              "id": "Del16",
+              "x": 213,
+              "y": 13,
+              "name": "Inbox",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 61,
+              "content": "Inbox",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "icon",
+              "id": "Del17",
+              "x": 306,
+              "y": 16,
+              "name": "archive",
+              "width": 17,
+              "height": 17,
+              "icon": "archive",
+              "library": "lucide",
+              "fill": "$body"
+            },
+            {
+              "type": "text",
+              "id": "Del18",
+              "x": 331,
+              "y": 13,
+              "name": "Archived",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 95,
+              "content": "Archived",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "Del19",
+              "x": 0,
+              "y": 51,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 1240,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "Del20",
+          "x": 64,
+          "y": 147,
+          "name": "WORKSPACE    /    CONFIGURATION",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 1057,
+          "content": "WORKSPACE    /    CONFIGURATION",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 10,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "text",
+          "id": "Del21",
+          "x": 64,
+          "y": 168,
+          "name": "Page heading",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 1032,
+          "content": "Settings",
+          "fontFamily": "Inter",
+          "fontSize": 34,
+          "fontWeight": "600",
+          "letterSpacing": -0.8
+        },
+        {
+          "type": "frame",
+          "id": "Del22",
+          "x": 64,
+          "y": 247,
+          "name": "Settings index",
+          "width": "$settings-index-max",
+          "height": 486,
+          "fill": "$card",
+          "layout": "none",
+          "children": [
+            {
+              "type": "text",
+              "id": "Del23",
+              "x": 16,
+              "y": 18,
+              "name": "SECTION INDEX",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 189,
+              "content": "SECTION INDEX",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 11,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "rectangle",
+              "id": "Del24",
+              "x": 14,
+              "y": 65,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "Del25",
+              "x": 17,
+              "y": 86,
+              "name": "01",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "01",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Del26",
+              "x": 54,
+              "y": 80,
+              "name": "Connection",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Connection",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "Del27",
+              "x": 14,
+              "y": 127,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "Del28",
+              "x": 17,
+              "y": 148,
+              "name": "02",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "02",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Del29",
+              "x": 54,
+              "y": 142,
+              "name": "Appearance",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Appearance",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "Del30",
+              "x": 14,
+              "y": 189,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "Del31",
+              "x": 17,
+              "y": 210,
+              "name": "03",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "03",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Del32",
+              "x": 54,
+              "y": 204,
+              "name": "Profile",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Profile",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "Del33",
+              "x": 14,
+              "y": 251,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "Del34",
+              "x": 17,
+              "y": 272,
+              "name": "04",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "04",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Del35",
+              "x": 54,
+              "y": 266,
+              "name": "Connect agent",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Connect agent",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "Del36",
+              "x": 17,
+              "y": 312,
+              "name": "05",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "05",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Del37",
+              "x": 54,
+              "y": 306,
+              "name": "Email address",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Email address",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "Del38",
+              "x": 17,
+              "y": 352,
+              "name": "06",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "06",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Del39",
+              "x": 54,
+              "y": 346,
+              "name": "Password",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Password",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "Del40",
+              "x": 17,
+              "y": 392,
+              "name": "07",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "07",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Del41",
+              "x": 54,
+              "y": 386,
+              "name": "Device sessions",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Device sessions",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "Del42",
+              "x": 17,
+              "y": 432,
+              "name": "08",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "08",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "Del43",
+              "x": 54,
+              "y": 426,
+              "name": "Delete account",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Delete account",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            }
+          ],
+          "cornerRadius": "$radius-panel"
+        },
+        {
+          "type": "ref",
+          "id": "Del44",
+          "ref": "Wui3",
+          "name": "05 / Email address",
+          "x": 309,
+          "y": 230,
+          "width": 891,
+          "height": 136,
+          "descendants": {
+            "Wui1": {
+              "content": "05 / Email address"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "Del45",
+              "name": "Content",
+              "width": 859,
+              "height": 77,
+              "layout": "none",
+              "x": 16,
+              "y": 48,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Del46",
+                  "content": "Verified email: owner@example.test",
+                  "name": "Verified email: owner@example.test",
+                  "x": 0,
+                  "y": 0,
+                  "fontSize": 14,
+                  "fontFamily": "Inter",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "ref",
+                  "id": "Del47",
+                  "ref": "Mdn12",
+                  "name": "New email address",
+                  "x": 0,
+                  "y": 32,
+                  "width": 416,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn11": {
+                      "content": "New email address"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "ref",
+          "id": "Del48",
+          "ref": "Wui3",
+          "name": "08 / Delete account",
+          "x": 309,
+          "y": 382,
+          "width": 891,
+          "height": 279,
+          "descendants": {
+            "Wui1": {
+              "content": "08 / Delete account"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "Del49",
+              "name": "Content",
+              "width": 859,
+              "height": 215,
+              "layout": "none",
+              "x": 16,
+              "y": 48,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Del50",
+                  "x": 0,
+                  "y": 0,
+                  "name": "Deleting your account removes your workspace at once. Connec",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 416,
+                  "content": "Deleting your account removes your workspace at once. Connected devices and Hermes lose access immediately. You cannot undo this. Encrypted backups can keep a copy for up to 30 days.",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "Del51",
+                  "x": 0,
+                  "y": 76,
+                  "name": "Password",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 200,
+                  "content": "Password",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "ref",
+                  "id": "Del52",
+                  "ref": "Mdn12",
+                  "name": "Password field",
+                  "x": 0,
+                  "y": 99,
+                  "width": 416,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn11": {
+                      "content": ""
+                    }
+                  }
+                },
+                {
+                  "type": "ref",
+                  "id": "Del53",
+                  "ref": "Mdn9",
+                  "name": "Delete account permanently",
+                  "x": 0,
+                  "y": 163,
+                  "width": 236,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn10": {
+                      "content": "Delete account permanently"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "Del54",
+      "x": 1300,
+      "y": 19804,
+      "name": "S.H8 · Delete account / Narrow",
+      "theme": {
+        "Chart": "Night"
+      },
+      "clip": true,
+      "width": 390,
+      "height": 844,
+      "fill": "$background",
+      "layout": "none",
+      "children": [
+        {
+          "type": "rectangle",
+          "id": "Del55",
+          "x": 0,
+          "y": 0,
+          "name": "Instrument header",
+          "fill": "$masthead",
+          "width": 390,
+          "height": 58
+        },
+        {
+          "type": "rectangle",
+          "id": "Del56",
+          "x": 0,
+          "y": 57,
+          "name": "Rule",
+          "fill": "$border",
+          "width": 390,
+          "height": 1
+        },
+        {
+          "type": "ref",
+          "id": "Del57",
+          "ref": "yVbLn",
+          "name": "Open workspace · hit area",
+          "x": 3,
+          "y": 7
+        },
+        {
+          "type": "text",
+          "id": "Del58",
+          "x": 52,
+          "y": 17,
+          "name": "Brand / location",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 173,
+          "content": "rothcold",
+          "fontFamily": "Inter",
+          "fontSize": 18,
+          "fontWeight": "600"
+        },
+        {
+          "type": "ref",
+          "id": "Del59",
+          "ref": "scf2q",
+          "name": "Search · hit area",
+          "x": 292,
+          "y": 7
+        },
+        {
+          "type": "ref",
+          "id": "Del60",
+          "ref": "QmotR",
+          "name": "Settings · hit area",
+          "x": 340,
+          "y": 7
+        },
+        {
+          "type": "text",
+          "id": "Del61",
+          "x": 16,
+          "y": 82,
+          "name": "WORKSPACE    /    CONFIGURATION",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 303,
+          "content": "WORKSPACE    /    CONFIGURATION",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 10,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "text",
+          "id": "Del62",
+          "x": 16,
+          "y": 103,
+          "name": "Page heading",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 313,
+          "content": "Settings",
+          "fontFamily": "Inter",
+          "fontSize": 27,
+          "fontWeight": "600",
+          "letterSpacing": -0.8
+        },
+        {
+          "type": "ref",
+          "id": "Del63",
+          "ref": "Wui3",
+          "name": "05 / Email address",
+          "x": 16,
+          "y": 154,
+          "width": 358,
+          "height": 136,
+          "descendants": {
+            "Wui1": {
+              "content": "05 / Email address"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "Del64",
+              "name": "Content",
+              "width": 326,
+              "height": 77,
+              "layout": "none",
+              "x": 16,
+              "y": 48,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Del65",
+                  "content": "Verified email: owner@example.test",
+                  "name": "Verified email: owner@example.test",
+                  "x": 0,
+                  "y": 0,
+                  "fontSize": 14,
+                  "fontFamily": "Inter",
+                  "fontWeight": "500",
+                  "fill": "$foreground"
+                },
+                {
+                  "type": "ref",
+                  "id": "Del66",
+                  "ref": "Mdn12",
+                  "name": "New email address",
+                  "x": 0,
+                  "y": 32,
+                  "width": 326,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn11": {
+                      "content": "New email address"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "ref",
+          "id": "Del67",
+          "ref": "Wui3",
+          "name": "08 / Delete account",
+          "x": 16,
+          "y": 306,
+          "width": 358,
+          "height": 279,
+          "descendants": {
+            "Wui1": {
+              "content": "08 / Delete account"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "Del68",
+              "name": "Content",
+              "width": 326,
+              "height": 215,
+              "layout": "none",
+              "x": 16,
+              "y": 48,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Del69",
+                  "x": 0,
+                  "y": 0,
+                  "name": "Deleting your account removes your workspace at once. Connec",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 326,
+                  "content": "Deleting your account removes your workspace at once. Connected devices and Hermes lose access immediately. You cannot undo this. Encrypted backups can keep a copy for up to 30 days.",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "Del70",
+                  "x": 0,
+                  "y": 76,
+                  "name": "Password",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 200,
+                  "content": "Password",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "ref",
+                  "id": "Del71",
+                  "ref": "Mdn12",
+                  "name": "Password field",
+                  "x": 0,
+                  "y": 99,
+                  "width": 326,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn11": {
+                      "content": ""
+                    }
+                  }
+                },
+                {
+                  "type": "ref",
+                  "id": "Del72",
+                  "ref": "Mdn9",
+                  "name": "Delete account permanently",
+                  "x": 0,
+                  "y": 163,
+                  "width": 236,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn10": {
+                      "content": "Delete account permanently"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   ],
   "themes": {

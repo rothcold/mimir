@@ -54,6 +54,28 @@ extension IOSNoiseHarness {
             guard let url = URL(string: invalid) else { throw CheckFailed(description: "Invalid fixture URL") }
             try verify((try? intent.code(from: url, now: now)) == nil, "reject foreign or ambiguous callback")
         }
+        try accountVectors(encoder: encoder, decoder: decoder)
         print("Native M3 wire vectors and callback validation passed")
+    }
+
+    private static func accountVectors(encoder: JSONEncoder, decoder: JSONDecoder) throws {
+        let url = URL(filePath: "server/noise-protocol/vectors/host-account-v1.json")
+        guard let vectors = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [[String: Any]]],
+              let requests = vectors["requests"], let outcomes = vectors["outcomes"] else { throw CheckFailed(description: "Missing account vectors") }
+        let actual: [NativeRequest] = [.setPassword(newPassword: "vector-new-password"), .deleteAccount(password: "vector-password")]
+        try verify(actual.count == requests.count, "account request vector count")
+        for (index, request) in actual.enumerated() {
+            let encoded = try JSONSerialization.jsonObject(with: encoder.encode(request)) as? NSDictionary
+            try verify(encoded?.isEqual(to: requests[index]) == true, "account wire vector \(index)")
+        }
+        guard let status = outcomes.first(where: { $0["type"] as? String == "status" }) else {
+            throw CheckFailed(description: "Missing account status vector")
+        }
+        let decoded = try decoder.decode(ServiceStatus.self, from: JSONSerialization.data(withJSONObject: status))
+        try verify(decoded.capabilities.contains(.setPasswordV1) && decoded.capabilities.contains(.deleteAccountV1),
+                   "account capabilities decode")
+        for kind in ["password_set", "account_deleted"] {
+            try verify(outcomes.contains { $0["type"] as? String == kind } && OutcomeKind(rawValue: kind) != nil, "outcome \(kind)")
+        }
     }
 }

@@ -9,6 +9,7 @@ import { HermesConnectionSettings } from "../../agent-pairing/index.ts";
 import { AppearanceSettings } from "./appearance-settings.tsx";
 import { EmailSettings } from "./email-settings.tsx";
 import { PasswordSettings } from "./password-settings.tsx";
+import { DeleteAccountSettings } from "./delete-account-settings.tsx";
 
 import { LegalLinks } from "../../../components/legal-links.tsx";
 
@@ -34,10 +35,18 @@ export function DeviceSettings({
 	const [devices, setDevices] = useState<Devices>();
 	const { busy, submit } = useSubmit(report);
 	const pairingOrigin = server.pairingOrigin;
+	const hasPassword =
+		!server.supportsAccountMetadata || account?.has_password === true;
 	const passwordChange =
 		server.selection.official &&
-		server.supports("change_password_v1") &&
-		(!server.supportsAccountMetadata || account?.has_password === true);
+		(hasPassword
+			? server.supports("change_password_v1")
+			: account !== undefined && server.supports("set_password_v1"));
+	const deletion =
+		server.selection.official &&
+		server.supportsAccountMetadata &&
+		account !== undefined &&
+		server.supports("delete_account_v1");
 	useEffect(() => {
 		let active = true;
 		void server.devices().then(
@@ -67,9 +76,23 @@ export function DeviceSettings({
 			/>
 		),
 		password: passwordChange && (
-			<PasswordSettings server={server} signedOut={logout} />
+			<PasswordSettings
+				server={server}
+				hasPassword={hasPassword}
+				signedOut={logout}
+				passwordSet={() =>
+					account && updateAccount({ ...account, has_password: true })
+				}
+			/>
 		),
 		devices: deviceList(),
+		deletion: deletion && (
+			<DeleteAccountSettings
+				server={server}
+				hasPassword={hasPassword}
+				signedOut={logout}
+			/>
+		),
 	};
 	const visible = sections.filter(
 		({ kind }) => kind === "devices" || content[kind],

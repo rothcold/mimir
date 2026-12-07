@@ -328,3 +328,30 @@ fn host_agent_pairing_v1_vectors_round_trip_without_ambient_authority() -> TestR
     }
     Ok(())
 }
+
+#[test]
+fn host_account_vectors_round_trip_and_reject_extra_credentials() -> TestResult {
+    let samples: Value = serde_json::from_str(include_str!("../vectors/host-account-v1.json"))?;
+    for sample in array(&samples["outcomes"])? {
+        let decoded: Outcome = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(decoded)?, *sample);
+    }
+    for sample in array(&samples["requests"])? {
+        let decoded: Request = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(&decoded)?, *sample);
+        // The authenticated device names the account; nothing else may select or prove it.
+        for key in [
+            "username",
+            "pin",
+            "id",
+            "current_password",
+            "confirm_password",
+            "token",
+        ] {
+            let mut extra = sample.clone();
+            extra[key] = json!("synthetic extra field");
+            assert!(serde_json::from_value::<Request>(extra).is_err(), "{key}");
+        }
+    }
+    Ok(())
+}

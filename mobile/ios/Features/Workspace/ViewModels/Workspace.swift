@@ -53,6 +53,7 @@ final class Workspace {
     var agentNotice: String?
     var agentDisconnecting = false
     var passwordChangeError: String?
+    var accountDeletionError: String?
     var capabilities: Set<Capability> = []
     let onboarding = HostedOnboarding()
     let officialSelection: ServerSelection?

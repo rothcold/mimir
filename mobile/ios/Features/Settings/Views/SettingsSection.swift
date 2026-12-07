@@ -8,6 +8,7 @@ enum SettingsDestination: String, CaseIterable, Identifiable {
     case email = "05 / Email address"
     case password = "06 / Password"
     case devices = "07 / Device sessions"
+    case deletion = "08 / Delete account"
 
     var id: Self { self }
 }

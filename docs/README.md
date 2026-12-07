@@ -4,6 +4,7 @@
 - [Wire, security boundaries, and server startup](noise-client-contract.md)
 - [Newest-first hosted history, session caches and Mac handoff](thread-history-plan.md)
 - [Official Host M0–M2 acceptance ledger](host-m0-m2-progress.md), [manual checks](host-m0-m2-manual-checks.md) and [isolated workspace operations](host-handtest.md)
+- [Hosted account deletion, first password and deletion ledger](host-account-deletion.md)
 - [Web wiring and disposable Chromium checks](noise-web.md)
 - [iPhone wiring, host and disposable simulator checks](noise-ios.md)
 - [Release acceptance plan](ios-first-plan.md), [transport decision](adr/0002-noise-client-transport.md), and [historical HTTPS M0](ios-m0-runbook.md)

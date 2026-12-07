@@ -1499,3 +1499,127 @@ fn normal_binary_negotiates_pairing_and_only_reports_connected_after_claim() -> 
     ));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires script/test-host-runtime disposable PG 17 and network namespace"]
+fn normal_binary_deletes_accounts_and_the_ledger_blocks_a_restored_backup() -> io::Result<()> {
+    use rothcold_host_store::postgres::{Client as PgClient, NoTls};
+    use std::os::unix::fs::DirBuilderExt;
+    let socket = disposable_pg_socket()?;
+    let pg =
+        |database: &str| format!("host={socket} user=postgres dbname={database} sslmode=disable");
+    let live = format!("deletion_{}", Uuid::new_v4().simple());
+    let backup = format!("{live}_backup");
+    let mut root = PgClient::connect(&pg("postgres"), NoTls).map_err(io::Error::other)?;
+    root.batch_execute(&format!("CREATE DATABASE {live}"))
+        .map_err(io::Error::other)?;
+    let temp = tempfile::tempdir()?;
+    let workspace = Workspace {
+        binary: BINARY.into(),
+        dir: temp.path().join("workspace"),
+        dsn: pg(&live),
+    };
+    let pin = workspace.pin()?;
+    workspace.administer(&["create-account", USERNAME], PASSWORD)?;
+    let delete = |password: &str| Request::DeleteAccount {
+        password: PasswordChangeSecret::new(password.into()),
+    };
+
+    // Without a ledger the Host does not offer deletion and refuses the request.
+    let (server, addr, _, _) = workspace.serve()?;
+    let (mut client, _, _) = login(addr, pin, PASSWORD)?;
+    let Outcome::Status { capabilities, .. } = request(&mut client, Request::Status)? else {
+        panic!("hosted status")
+    };
+    assert!(capabilities.contains(&Capability::SetPasswordV1));
+    assert!(!capabilities.contains(&Capability::DeleteAccountV1));
+    denied(&mut client, delete(PASSWORD), ErrorCode::Invalid)?;
+    drop(server);
+
+    let inside = workspace
+        .command()
+        .env(
+            "ROTHCOLD_HOST_DELETION_LEDGER",
+            workspace.dir.join("deleted-accounts"),
+        )
+        .output()?;
+    assert!(!inside.status.success());
+    assert!(String::from_utf8_lossy(&inside.stderr).contains("outside the Host data directory"));
+    let ledger_dir = temp.path().join("ledger");
+    fs::DirBuilder::new().mode(0o700).create(&ledger_dir)?;
+    let ledger = ledger_dir.join("deleted-accounts");
+    let with_ledger = |dsn: &str| {
+        let mut command = workspace.command();
+        command
+            .env("ROTHCOLD_HOST_DATABASE_URL", dsn)
+            .env("ROTHCOLD_HOST_DELETION_LEDGER", &ledger);
+        workspace.serve_with(command)
+    };
+
+    let (server, addr, _, _) = with_ledger(&workspace.dsn)?;
+    assert_eq!(fs::read(&ledger)?, b"");
+    let (mut owner, _, _) = login(addr, pin, PASSWORD)?;
+    let (second, _, _) = login(addr, pin, PASSWORD)?;
+    let Outcome::Status { capabilities, .. } = request(&mut owner, Request::Status)? else {
+        panic!("hosted status")
+    };
+    assert!(capabilities.contains(&Capability::DeleteAccountV1));
+    owner.upload(
+        v1::UploadPurpose::Turn,
+        "fixture.txt".into(),
+        b"deleted bytes",
+    )?;
+    let files = workspace.attachments()?;
+    let account = files
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("account directory"))?
+        .to_owned();
+    // A backup taken before the deletion, with the account still in it.
+    drop((owner, second, server));
+    root.batch_execute(&format!("CREATE DATABASE {backup} TEMPLATE {live}"))
+        .map_err(io::Error::other)?;
+
+    let (server, addr, _, _) = with_ledger(&workspace.dsn)?;
+    let (mut owner, _, _) = login(addr, pin, PASSWORD)?;
+    let (mut second, _, _) = login(addr, pin, PASSWORD)?;
+    denied(
+        &mut owner,
+        delete("wrong synthetic password"),
+        ErrorCode::Invalid,
+    )?;
+    assert!(matches!(
+        request(&mut owner, delete(PASSWORD))?,
+        Outcome::AccountDeleted
+    ));
+    // The session that deleted the account is signed out; other devices lose access at once.
+    denied(&mut owner, Request::Me, ErrorCode::Unauthorized)?;
+    denied(&mut second, Request::Me, ErrorCode::Unauthorized)?;
+    assert_eq!(fs::read_to_string(&ledger)?, format!("{account}\n"));
+    assert!(!workspace.dir.join("workspaces").join(&account).exists());
+    let mut retry = Client::connect(addr, pin)?;
+    denied(
+        &mut retry,
+        password_login(pin, PASSWORD),
+        ErrorCode::Unauthorized,
+    )?;
+    drop((owner, second, retry, server));
+
+    // Restoring the old database does not bring the account back.
+    let (server, addr, _, _) = with_ledger(&pg(&backup))?;
+    let mut restored = Client::connect(addr, pin)?;
+    denied(
+        &mut restored,
+        password_login(pin, PASSWORD),
+        ErrorCode::Unauthorized,
+    )?;
+    drop((restored, server));
+    let mut db = PgClient::connect(&pg(&backup), NoTls).map_err(io::Error::other)?;
+    let accounts: i64 = db
+        .query_one("SELECT count(*) FROM rothcold_host.accounts", &[])
+        .map_err(io::Error::other)?
+        .get(0);
+    assert_eq!(accounts, 0);
+    Ok(())
+}

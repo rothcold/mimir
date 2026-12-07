@@ -10,8 +10,10 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 use uuid::Uuid;
 
 mod approvals;
+mod ledger;
 pub(crate) use approvals::ApprovalCard;
 use approvals::{ApprovalDecision, Approvals, MAX_LIVE_CARDS};
+use ledger::DeletionLedger;
 use tokio::sync::{mpsc, oneshot};
 
 const WORKSPACE_QUEUE: usize = 16;
@@ -27,12 +29,14 @@ pub struct HostedState {
     queue: mpsc::Sender<Operation<HostedStore>>,
     pairing_queue: Option<mpsc::Sender<Operation<Store>>>,
     pairing_origin: Option<Arc<str>>,
+    account_deletion: bool,
 }
 
 pub struct HostedStore {
     store: Store,
     data_dir: PathBuf,
     legacy_file_account: Option<AccountId>,
+    ledger: Option<DeletionLedger>,
     catalogs: HashMap<AccountId, (Instant, Integration, SlashCatalog)>,
     approvals: HashMap<AccountId, Approvals>,
 }
@@ -44,14 +48,18 @@ pub(crate) enum DeliveryPoll {
 
 impl HostedState {
     pub async fn open(dsn: String, data_dir: PathBuf) -> Result<Self, HostedError> {
-        Self::open_with_pairing(dsn, data_dir, None).await
+        Self::open_with_pairing(dsn, data_dir, None, None).await
     }
 
+    /// With a deletion ledger path, accounts listed there are deleted again before serving,
+    /// and owners can delete their accounts.
     pub async fn open_with_pairing(
         dsn: String,
         data_dir: PathBuf,
         pairing_origin: Option<String>,
+        deletion_ledger: Option<PathBuf>,
     ) -> Result<Self, HostedError> {
+        let account_deletion = deletion_ledger.is_some();
         let pairing_dsn = pairing_origin.as_ref().map(|_| dsn.clone());
         let pairing_enabled = pairing_dsn.is_some();
         let (queue, mut jobs) = mpsc::channel::<Operation<HostedStore>>(WORKSPACE_QUEUE);
@@ -67,14 +75,19 @@ impl HostedState {
                         store.install_pairing_schema()?;
                     }
                     let legacy_file_account = store.legacy_file_account()?;
-                    store.recover_after_restart()?;
-                    Ok(HostedStore {
+                    let mut host = HostedStore {
                         store,
                         data_dir,
                         legacy_file_account,
+                        ledger: None,
                         catalogs: HashMap::new(),
                         approvals: HashMap::new(),
-                    })
+                    };
+                    if let Some(path) = deletion_ledger {
+                        host.open_ledger(&path)?;
+                    }
+                    host.store.recover_after_restart()?;
+                    Ok(host)
                 })();
                 let mut host = match initialized {
                     Ok(host) => host,
@@ -100,11 +113,16 @@ impl HostedState {
             queue,
             pairing_queue,
             pairing_origin: pairing_origin.map(Arc::from),
+            account_deletion,
         })
     }
 
     pub fn pairing_origin(&self) -> Option<&str> {
         self.pairing_origin.as_deref()
+    }
+
+    pub fn account_deletion(&self) -> bool {
+        self.account_deletion
     }
 
     pub async fn run<T: Send + 'static>(
@@ -180,6 +198,72 @@ async fn open_pairing_worker(dsn: String) -> Result<mpsc::Sender<Operation<Store
 impl HostedStore {
     pub fn store(&mut self) -> &mut Store {
         &mut self.store
+    }
+
+    fn open_ledger(&mut self, path: &Path) -> Result<(), HostedError> {
+        let opened = DeletionLedger::open(path, &self.data_dir).map_err(|err| {
+            eprintln!("{err}");
+            HostedError::Storage
+        })?;
+        if opened.created {
+            eprintln!(
+                "WARNING: deletion ledger {} did not exist and was created empty. Accounts deleted before now are not checked; a restored backup can contain them.",
+                path.display()
+            );
+        }
+        let purged = self.store.purge_deleted_accounts(&opened.accounts)?;
+        if !purged.is_empty() {
+            eprintln!(
+                "Deleted {} account(s) listed in the deletion ledger",
+                purged.len()
+            );
+        }
+        for account in opened.accounts {
+            self.remove_account_files(account);
+        }
+        self.ledger = Some(opened.ledger);
+        Ok(())
+    }
+
+    /// Deletes the account after the password check. Connected devices and Hermes lose access
+    /// at commit because every operation first resolves the account.
+    pub fn delete_account(
+        &mut self,
+        scope: &DeviceScope,
+        password: &str,
+    ) -> Result<(), HostedError> {
+        let ledger = self.ledger.as_mut().ok_or(HostedError::Invalid(
+            "Account deletion is not enabled on this Host",
+        ))?;
+        let account = self.store.delete_account(scope, password, |account| {
+            // Unconfirmed in the ledger means not confirmed to the owner.
+            ledger
+                .record(account.as_uuid())
+                .map_err(|_| HostedError::Storage)
+        })?;
+        self.reset_consumer(account);
+        self.remove_account_files(account.as_uuid());
+        Ok(())
+    }
+
+    /// Best effort after commit; the ledger repeats it on the next start.
+    fn remove_account_files(&mut self, account: Uuid) {
+        let dir = if self.legacy_file_account.map(AccountId::as_uuid) == Some(account) {
+            self.legacy_file_account = None;
+            self.data_dir.join("attachments")
+        } else {
+            self.data_dir
+                .join("workspaces")
+                .join(account.simple().to_string())
+        };
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => (),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => eprintln!(
+                "Could not remove files of deleted account {}; they are removed again on the next start",
+                account.simple()
+            ),
+        }
     }
 
     pub fn device_attachment_storage(

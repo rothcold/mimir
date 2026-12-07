@@ -43,7 +43,7 @@ impl AccountId {
         self.0
     }
 
-    fn schema(self) -> String {
+    pub(crate) fn schema(self) -> String {
         format!("rothcold_ws_{}", self.0.simple())
     }
 }
