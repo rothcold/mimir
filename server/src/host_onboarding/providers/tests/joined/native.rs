@@ -111,6 +111,7 @@ fn signup(pin: Key, email: &str, username: &str) -> Request {
         email: email.into(),
         username: username.into(),
         password: PasswordChangeSecret::new(PASSWORD.into()),
+        invite: None,
     }
 }
 
@@ -129,6 +130,7 @@ fn enroll(pin: Key, proof: &str, username: Option<&str>) -> Request {
         client_nonce: NONCE,
         proof: proof.into(),
         username: username.map(str::to_owned),
+        invite: None,
         device: OnboardingDevice::Native {
             name: "fixture native github device".into(),
         },
@@ -292,6 +294,90 @@ async fn email_signup(
         matches!(client.call(Request::AccountEmail).await?, Outcome::AccountEmail { email: Some(value), has_password: true } if value == EMAIL)
     );
     Ok(credential)
+}
+
+/// Invite mode on the real handlers: an existing account invites, a new email account redeems.
+async fn invites(
+    state: &HostedState,
+    workspace: &Path,
+    cfg: &PgConfig,
+    pin: Key,
+    inviter: Key,
+) -> TestResult {
+    let ProvidersFixture {
+        mut onboarding,
+        mut mail,
+        _tasks,
+    } = providers_fixture("https://official.example.test").await?;
+    onboarding.invites = true;
+    let (addr, _listener) = listen(
+        state.clone(),
+        noise::identity::load_required(workspace)?,
+        Some(onboarding),
+    )
+    .await?;
+    sql(cfg, "DELETE FROM rothcold_onboarding.rate_limits").await?;
+    let mut guest = Client::connect(addr, pin).await?;
+    assert!(
+        matches!(guest.call(Request::Status).await?, Outcome::Status { capabilities, .. } if capabilities.contains(&Capability::HostedInvitesV1))
+    );
+    guest
+        .reject(Request::Invites {}, ErrorCode::Unauthorized)
+        .await?;
+    guest
+        .reject(
+            signup(pin, "invitee@example.test", "invitee-fixture"),
+            ErrorCode::Invalid,
+        )
+        .await?;
+    let mut owner = Client::connect(addr, pin).await?;
+    owner
+        .call(Request::ResumeNative {
+            pin,
+            credential: inviter,
+        })
+        .await?;
+    let Outcome::InviteCreated { code, invite } = owner.call(Request::InviteCreate {}).await?
+    else {
+        return Err("missing created invite".into());
+    };
+    assert!(code.ends_with(&invite.hint));
+    let with_invite = |code: &str| Request::SignupBegin {
+        pin,
+        email: "invitee@example.test".into(),
+        username: "invitee-fixture".into(),
+        password: PasswordChangeSecret::new(PASSWORD.into()),
+        invite: Some(code.into()),
+    };
+    let Outcome::SignupChallenge { challenge, .. } = guest.call(with_invite(&code)).await? else {
+        return Err("missing invited signup challenge".into());
+    };
+    let mail_code = receive_code(&mut mail, "invitee@example.test").await?;
+    assert!(matches!(
+        guest
+            .call(Request::SignupVerify {
+                pin,
+                challenge,
+                code: mail_code,
+            })
+            .await?,
+        Outcome::SignupVerified
+    ));
+    let Outcome::Invites {
+        allowance: 3,
+        available: 2,
+        invites,
+    } = owner.call(Request::Invites {}).await?
+    else {
+        return Err("unexpected invite list".into());
+    };
+    assert!(
+        matches!(invites.as_slice(), [listed] if listed.id == invite.id && listed.redeemed_at.is_some())
+    );
+    owner
+        .reject(Request::InviteRevoke { id: invite.id }, ErrorCode::Missing)
+        .await?;
+    Ok(())
 }
 
 async fn github_signup(client: &mut Client, cfg: &PgConfig, pin: Key) -> TestResult<Key> {
@@ -565,6 +651,10 @@ async fn run() -> TestResult {
     let mut github = Client::connect(addr, pin).await?;
     let github_credential = github_signup(&mut github, &cfg, pin).await?;
     bind_email(&mut github, &mut mail, &cfg).await?;
+    github
+        .reject(Request::Invites {}, ErrorCode::Unauthorized)
+        .await?;
+    invites(&state, &workspace, &cfg, pin, email_credential).await?;
     drop(_enabled);
     drop(_tasks);
     let (disabled_addr, _disabled) =

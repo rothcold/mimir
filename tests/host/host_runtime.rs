@@ -737,6 +737,11 @@ fn invalid_onboarding_config_leaves_v6_usable() -> io::Result<()> {
     };
     let entries_before = workspace_entries()?;
     let old_binary = std::mem::replace(&mut workspace.binary, BINARY.into());
+    let mut invites_only = workspace.command();
+    invites_only.env("ROTHCOLD_HOST_INVITES", "1");
+    let output = invites_only.output()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ROTHCOLD_HOST_INVITES=1 requires"));
     let mut command = workspace.command();
     command
         .env("ROTHCOLD_HOST_REGISTRATION", "1")

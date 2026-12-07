@@ -17,6 +17,9 @@ use std::{
 use tokio::net::TcpListener;
 
 mod health;
+mod invites;
+
+const USAGE: &str = "Usage: rothcold-agent [noise-pin | health live|ready | create-account USERNAME | reset-password [USERNAME] | invite create [DAYS] | invite list | invite revoke ID | invite allowance USERNAME COUNT]";
 
 const DATA_DIR: &str = "ROTHCOLD_HOST_DATA_DIR";
 const DATABASE_URL: &str = "ROTHCOLD_HOST_DATABASE_URL";
@@ -27,7 +30,7 @@ const DELETION_LEDGER: &str = "ROTHCOLD_HOST_DELETION_LEDGER";
 const MAX_PASSWORD: usize = 512;
 
 pub(super) async fn run() -> io::Result<()> {
-    let args: Vec<OsString> = env::args_os().skip(1).take(3).collect();
+    let args: Vec<OsString> = env::args_os().skip(1).take(5).collect();
     match args.as_slice() {
         [] => serve().await,
         [command] if command == "noise-pin" => identity::print_pin(&data_dir()?),
@@ -51,9 +54,16 @@ pub(super) async fn run() -> io::Result<()> {
                 .to_owned();
             administer(AccountAdministration::Reset(Some(name))).await
         }
-        _ => Err(io::Error::other(
-            "Usage: rothcold-agent [noise-pin | health live|ready | create-account USERNAME | reset-password [USERNAME]]",
-        )),
+        [command, rest @ ..] if command == "invite" => {
+            let rest = rest
+                .iter()
+                .map(|arg| arg.to_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| io::Error::other("Invalid invite arguments"))?;
+            let command = invites::parse(&rest).ok_or_else(|| io::Error::other(USAGE))?;
+            invites::run(required(DATABASE_URL)?, command).await
+        }
+        _ => Err(io::Error::other(USAGE)),
     }
 }
 

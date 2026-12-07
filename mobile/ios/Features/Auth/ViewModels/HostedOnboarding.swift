@@ -7,6 +7,9 @@ import Observation
     var recoveryChallenge: RecoveryChallenge?
     var bindingChallenge: EmailChallenge?
     var accountEmail: AccountEmail?
+    var invites: InviteList?
+    /// Shown once after creation; the server keeps only a hash.
+    var createdInvite: String?
     fileprivate var enrollment: Enrollment?
     var usernameDeadline: Int64? { enrollment?.verified.needsUsername == true ? enrollment?.verified.expiresAt : nil }
 
@@ -23,8 +26,16 @@ import Observation
         recovering = false
         recoveryChallenge = nil
         accountEmail = nil
+        invites = nil
+        createdInvite = nil
         enrollment = nil
     }
+}
+
+/// Typed invite: 12 characters, optional dashes after each group of four. `nil` if malformed.
+func normalizedInvite(_ value: String) -> String? {
+    let code = value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    return code.range(of: "^[0-9A-Z]{4}-?[0-9A-Z]{4}-?[0-9A-Z]{4}$", options: .regularExpression) == nil ? nil : code
 }
 
 extension Workspace {
@@ -36,11 +47,22 @@ extension Workspace {
         }
     }
 
-    func beginSignup(username: String, password: String, email: String) async {
+    /// New accounts need an invite on this server.
+    var invitesRequired: Bool { isOfficialSession && supports(.hostedRegistrationV1) && supports(.hostedInvitesV1) }
+
+    func beginSignup(username: String, password: String, email: String, invite: String) async {
+        let required = invitesRequired
         await use(on: .signIn) { api in
+            let code = try Self.invite(invite, required: required)
             onboarding.signupChallenge = try await api.registration(.signup(pin: api.selection.pin, username: username,
-                password: password, email: email), .signupChallenge)
+                password: password, email: email, invite: code), .signupChallenge)
         }
+    }
+
+    private static func invite(_ value: String, required: Bool) throws -> String? {
+        guard required else { return nil }
+        guard let code = normalizedInvite(value) else { throw APIError.rejected(.invalid, "Enter the 12-character invite code.") }
+        return code
     }
 
     func verifySignup(code: String) async {
@@ -120,16 +142,23 @@ extension Workspace {
         if onboarding.enrollment?.verified.needsUsername == false { await finishGitHub(username: nil) }
     }
 
-    func finishGitHub(username: String?) async {
+    func finishGitHub(username: String?, invite: String = "") async {
         guard !busy, let pending = onboarding.enrollment, pending.verified.needsUsername == (username != nil) else { return }
         onboarding.enrollment = nil
+        let required = invitesRequired
         await signIn(passwordLogin: false) { api in
             guard pending.api === api, Date().timeIntervalSince1970 < Double(pending.verified.expiresAt) else {
                 throw APIError.rejected(.invalid, "GitHub verification expired. Start again.")
             }
+            let code: String?
+            do { code = username == nil ? nil : try Self.invite(invite, required: required) }
+            catch { onboarding.enrollment = pending; throw error }
             do {
                 return try await api.enrollGitHub(.githubEnroll(pin: api.selection.pin, nonce: pending.nonce,
-                    proof: pending.verified.proof, username: username, name: pending.name))
+                    proof: pending.verified.proof, username: username, invite: code, name: pending.name))
+            } catch APIError.rejected(.invalid, "Invalid or expired invite") where username != nil {
+                onboarding.enrollment = pending
+                throw APIError.rejected(.invalid, "This invite is not valid or has expired. Ask for a new one.")
             } catch APIError.rejected(.conflict, "Hosted username already exists") where username != nil {
                 onboarding.enrollment = pending
                 throw APIError.rejected(.conflict, "That username is unavailable. Choose another.")
@@ -138,6 +167,22 @@ extension Workspace {
                 throw APIError.rejected(.invalid, "Usernames cannot contain @. Choose another.")
             }
         }
+    }
+
+    func loadInvites() async {
+        await use { api in onboarding.invites = try await api.invites() }
+    }
+
+    func createInvite() async {
+        await use { api in
+            let created = try await api.createInvite()
+            onboarding.createdInvite = created.code
+            onboarding.invites = try await api.invites()
+        }
+    }
+
+    func revokeInvite(id: String) async {
+        await use { api in onboarding.invites = try await api.revokeInvite(id: id) }
     }
 
     func beginBinding(email: String) async {

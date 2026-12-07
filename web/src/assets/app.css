@@ -2451,6 +2451,12 @@ header {
 	gap: var(--space-3);
 	min-width: 0;
 }
+.invite-created {
+	display: grid;
+	gap: var(--space-3);
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
 .hermes-connection-title {
 	display: flex;
 	align-items: center;

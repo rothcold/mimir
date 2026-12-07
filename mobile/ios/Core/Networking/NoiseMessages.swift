@@ -79,6 +79,7 @@ struct NativeRequest: Encodable, Sendable {
         case githubBegin = "github_begin", githubExchange = "github_exchange", githubEnroll = "github_enroll"
         case resume = "resume_native"
         case changePassword = "change_password", setPassword = "set_password", deleteAccount = "delete_account"
+        case invites, inviteCreate = "invite_create", inviteRevoke = "invite_revoke"
         case integrationStatus = "integration_status"
         case issueIntegration = "issue_integration"
         case revokeIntegration = "revoke_integration"
@@ -132,6 +133,7 @@ struct NativeRequest: Encodable, Sendable {
     private var clientNonce: [UInt8]?
     private var state: String?
     private var proof: String?
+    private var invite: String?
     private struct NativeDevice: Encodable, Sendable { let type = "native"; let name: String }
     private var device: NativeDevice?
     private var currentPassword: String?
@@ -165,8 +167,9 @@ struct NativeRequest: Encodable, Sendable {
     static func loginPassword(pin: Data, username: String, password: String, name: String) -> Self {
         Self(type: .loginPassword, name: name, pin: Array(pin), username: username, password: password)
     }
-    static func signup(pin: Data, username: String, password: String, email: String) -> Self {
-        Self(type: .signupBegin, pin: Array(pin), username: username, password: password, email: email)
+    /// Send `invite` only when the server advertises `hosted_invites_v1`.
+    static func signup(pin: Data, username: String, password: String, email: String, invite: String?) -> Self {
+        Self(type: .signupBegin, pin: Array(pin), username: username, password: password, email: email, invite: invite)
     }
     static func verifyBinding(_ challenge: String, code: String) -> Self {
         Self(type: .emailBindVerify, challenge: challenge, code: code)
@@ -191,15 +194,18 @@ struct NativeRequest: Encodable, Sendable {
     static func githubExchange(pin: Data, nonce: [UInt8], state: String, code: String) -> Self {
         Self(type: .githubExchange, pin: Array(pin), code: code, clientNonce: nonce, state: state)
     }
-    static func githubEnroll(pin: Data, nonce: [UInt8], proof: String, username: String?, name: String) -> Self {
+    static func githubEnroll(pin: Data, nonce: [UInt8], proof: String, username: String?, invite: String?, name: String) -> Self {
         Self(type: .githubEnroll, pin: Array(pin), username: .some(username), clientNonce: nonce,
-             proof: proof, device: NativeDevice(name: name))
+             proof: proof, invite: invite, device: NativeDevice(name: name))
     }
     static func changePassword(currentPassword: String, newPassword: String) -> Self {
         Self(type: .changePassword, currentPassword: currentPassword, newPassword: newPassword)
     }
     static func setPassword(newPassword: String) -> Self { Self(type: .setPassword, newPassword: newPassword) }
     static func deleteAccount(password: String) -> Self { Self(type: .deleteAccount, password: password) }
+    static var invites: Self { Self(type: .invites) }
+    static var inviteCreate: Self { Self(type: .inviteCreate) }
+    static func inviteRevoke(id: String) -> Self { Self(type: .inviteRevoke, id: id) }
     static var integrationStatus: Self { Self(type: .integrationStatus) }
     static var issueIntegration: Self { Self(type: .issueIntegration) }
     static var revokeIntegration: Self { Self(type: .revokeIntegration) }
@@ -274,6 +280,7 @@ enum OutcomeKind: String, Decodable, Sendable {
     case signupChallenge = "signup_challenge", signupVerified = "signup_verified", emailBindChallenge = "email_bind_challenge"
     case accountEmail = "account_email", githubAuthorize = "github_authorize", githubVerified = "github_verified"
     case passwordSet = "password_set", accountDeleted = "account_deleted"
+    case invites, inviteCreated = "invite_created"
     case passwordChanged = "password_changed", integrationStatus = "integration_status", integrationIssued = "integration_issued"
     case latestHistory = "latest_history", historyChanges = "history_changes", historyReset = "history_reset"
     case agentPairPreview = "agent_pair_preview", agentPairProgress = "agent_pair_progress", agentConnection = "agent_connection"
@@ -304,6 +311,7 @@ enum Capability: String, Codable, Sendable, Hashable {
     case historyWindowV1 = "history_window_v1"
     case changePasswordV1 = "change_password_v1", passwordRecoveryV1 = "password_recovery_v1"
     case setPasswordV1 = "set_password_v1", deleteAccountV1 = "delete_account_v1"
+    case hostedInvitesV1 = "hosted_invites_v1"
     case unknown
 
     init(from decoder: any Decoder) throws {
@@ -334,6 +342,17 @@ struct CreatedThread: Decodable, Sendable {
 struct QueuedTurn: Decodable, Sendable { let id: String; let fresh: Bool; let sentAt: Int64? }
 struct IntegrationStatus: Decodable, Sendable { let bound: Bool; let lastSeen: Int64? }
 struct IntegrationIssued: Decodable, Sendable { let token: String }
+
+/// The code itself is returned only once, by `invite_create`.
+struct Invite: Decodable, Sendable, Identifiable, Equatable {
+    let id: String
+    let hint: String
+    let createdAt: Int64
+    let expiresAt: Int64
+    let redeemedAt: Int64?
+}
+struct InviteList: Decodable, Sendable, Equatable { let allowance: Int; let available: Int; let invites: [Invite] }
+struct CreatedInvite: Decodable, Sendable { let code: String; let invite: Invite }
 
 struct Device: Decodable, Sendable, Identifiable {
     let id: String

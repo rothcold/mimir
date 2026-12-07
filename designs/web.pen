@@ -45713,6 +45713,1112 @@
           }
         }
       ]
+    },
+    {
+      "type": "frame",
+      "id": "InvD1",
+      "x": 0,
+      "y": 20744,
+      "name": "S.H9 · Invites / Desktop",
+      "theme": {
+        "Chart": "Night"
+      },
+      "clip": true,
+      "width": 1240,
+      "height": 840,
+      "fill": "$background",
+      "layout": "none",
+      "children": [
+        {
+          "type": "rectangle",
+          "id": "InvD2",
+          "x": 0,
+          "y": 0,
+          "name": "Instrument header",
+          "fill": "$masthead",
+          "width": 1240,
+          "height": 64
+        },
+        {
+          "type": "rectangle",
+          "id": "InvD3",
+          "x": 0,
+          "y": 63,
+          "name": "Rule",
+          "fill": "$border",
+          "width": 1240,
+          "height": 1
+        },
+        {
+          "id": "InvD4",
+          "type": "ref",
+          "ref": "Yn9hk",
+          "name": "Workspace mark",
+          "x": 17,
+          "y": 10
+        },
+        {
+          "type": "text",
+          "id": "InvD5",
+          "x": 74,
+          "y": 14,
+          "name": "Brand",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 138,
+          "content": "rothcold",
+          "fontFamily": "Inter",
+          "fontSize": 23,
+          "fontWeight": "650",
+          "letterSpacing": -0.85
+        },
+        {
+          "type": "text",
+          "id": "InvD6",
+          "x": 75,
+          "y": 41,
+          "name": "WORKSPACE",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 130,
+          "content": "WORKSPACE",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 9,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "rectangle",
+          "id": "InvD7",
+          "x": 229,
+          "y": 0,
+          "name": "Rule",
+          "fill": "$border",
+          "width": 1,
+          "height": 64
+        },
+        {
+          "type": "text",
+          "id": "InvD8",
+          "x": 254,
+          "y": 13,
+          "name": "WORKSPACE",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 120,
+          "content": "WORKSPACE",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 9,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "text",
+          "id": "InvD9",
+          "x": 254,
+          "y": 31,
+          "name": "Location",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 394,
+          "content": "Settings",
+          "fontFamily": "Inter",
+          "fontSize": 15,
+          "fontWeight": "550"
+        },
+        {
+          "id": "InvD10",
+          "type": "ref",
+          "ref": "e9yCBD",
+          "name": "Find workspace",
+          "x": 867,
+          "y": 11
+        },
+        {
+          "type": "ref",
+          "id": "InvD11",
+          "ref": "QmotR",
+          "name": "Settings · hit area",
+          "x": 1171,
+          "y": 10
+        },
+        {
+          "type": "frame",
+          "id": "InvD12",
+          "x": 0,
+          "y": 64,
+          "name": "Global index strip",
+          "width": 1240,
+          "height": 52,
+          "fill": "$card",
+          "layout": "none",
+          "children": [
+            {
+              "type": "icon",
+              "id": "InvD13",
+              "x": 64,
+              "y": 16,
+              "name": "layers",
+              "width": 17,
+              "height": 17,
+              "icon": "layers",
+              "library": "lucide",
+              "fill": "$body"
+            },
+            {
+              "type": "text",
+              "id": "InvD14",
+              "x": 89,
+              "y": 13,
+              "name": "Threads",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 78,
+              "content": "Threads",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "icon",
+              "id": "InvD15",
+              "x": 188,
+              "y": 16,
+              "name": "inbox",
+              "width": 17,
+              "height": 17,
+              "icon": "inbox",
+              "library": "lucide",
+              "fill": "$body"
+            },
+            {
+              "type": "text",
+              "id": "InvD16",
+              "x": 213,
+              "y": 13,
+              "name": "Inbox",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 61,
+              "content": "Inbox",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "icon",
+              "id": "InvD17",
+              "x": 306,
+              "y": 16,
+              "name": "archive",
+              "width": 17,
+              "height": 17,
+              "icon": "archive",
+              "library": "lucide",
+              "fill": "$body"
+            },
+            {
+              "type": "text",
+              "id": "InvD18",
+              "x": 331,
+              "y": 13,
+              "name": "Archived",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 95,
+              "content": "Archived",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "InvD19",
+              "x": 0,
+              "y": 51,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 1240,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "InvD20",
+          "x": 64,
+          "y": 147,
+          "name": "WORKSPACE    /    CONFIGURATION",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 1057,
+          "content": "WORKSPACE    /    CONFIGURATION",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 10,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "text",
+          "id": "InvD21",
+          "x": 64,
+          "y": 168,
+          "name": "Page heading",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 1032,
+          "content": "Settings",
+          "fontFamily": "Inter",
+          "fontSize": 34,
+          "fontWeight": "600",
+          "letterSpacing": -0.8
+        },
+        {
+          "type": "frame",
+          "id": "InvD22",
+          "x": 64,
+          "y": 247,
+          "name": "Settings index",
+          "width": "$settings-index-max",
+          "height": 526,
+          "fill": "$card",
+          "layout": "none",
+          "children": [
+            {
+              "type": "text",
+              "id": "InvD23",
+              "x": 16,
+              "y": 18,
+              "name": "SECTION INDEX",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 189,
+              "content": "SECTION INDEX",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 11,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "rectangle",
+              "id": "InvD24",
+              "x": 14,
+              "y": 65,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "InvD25",
+              "x": 17,
+              "y": 86,
+              "name": "01",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "01",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "InvD26",
+              "x": 54,
+              "y": 80,
+              "name": "Connection",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Connection",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "InvD27",
+              "x": 14,
+              "y": 127,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "InvD28",
+              "x": 17,
+              "y": 148,
+              "name": "02",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "02",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "InvD29",
+              "x": 54,
+              "y": 142,
+              "name": "Appearance",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Appearance",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "InvD30",
+              "x": 14,
+              "y": 189,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "InvD31",
+              "x": 17,
+              "y": 210,
+              "name": "03",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "03",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "InvD32",
+              "x": 54,
+              "y": 204,
+              "name": "Profile",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Profile",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "rectangle",
+              "id": "InvD33",
+              "x": 14,
+              "y": 251,
+              "name": "Rule",
+              "fill": "$border",
+              "width": 190,
+              "height": 1
+            },
+            {
+              "type": "text",
+              "id": "InvD34",
+              "x": 17,
+              "y": 272,
+              "name": "04",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "04",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "InvD35",
+              "x": 54,
+              "y": 266,
+              "name": "Connect agent",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Connect agent",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "InvD36",
+              "x": 17,
+              "y": 312,
+              "name": "05",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "05",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "InvD37",
+              "x": 54,
+              "y": 306,
+              "name": "Email address",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Email address",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "InvD38",
+              "x": 17,
+              "y": 352,
+              "name": "06",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "06",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "InvD39",
+              "x": 54,
+              "y": 346,
+              "name": "Password",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Password",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "InvD40",
+              "x": 17,
+              "y": 392,
+              "name": "07",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "07",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "InvD41",
+              "x": 54,
+              "y": 386,
+              "name": "Device sessions",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Device sessions",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "InvD42",
+              "x": 17,
+              "y": 432,
+              "name": "08",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "08",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "InvD43",
+              "x": 54,
+              "y": 426,
+              "name": "Delete account",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Delete account",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "InvC13",
+              "x": 17,
+              "y": 472,
+              "name": "09",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 28,
+              "content": "09",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "text",
+              "id": "InvC14",
+              "x": 54,
+              "y": 466,
+              "name": "Invites",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 145,
+              "content": "Invites",
+              "lineHeight": 1.46,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            }
+          ],
+          "cornerRadius": "$radius-panel"
+        },
+        {
+          "type": "ref",
+          "id": "InvD48",
+          "ref": "Wui3",
+          "name": "09 / Invites",
+          "x": 309,
+          "y": 230,
+          "width": 891,
+          "height": 495,
+          "descendants": {
+            "Wui1": {
+              "content": "09 / Invites"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "InvD49",
+              "name": "Content",
+              "width": 859,
+              "height": 431,
+              "layout": "none",
+              "x": 16,
+              "y": 48,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "InvC1",
+                  "x": 0,
+                  "y": 0,
+                  "name": "Each invite lets one person create an account. It works once",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 859,
+                  "content": "Each invite lets one person create an account. It works once and expires after 14 days. Unused invites you revoke, or that expire, can be replaced.",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "InvC2",
+                  "x": 0,
+                  "y": 44,
+                  "name": "2 of 3 invites available.",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 859,
+                  "content": "2 of 3 invites available.",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "InvC3",
+                  "x": 0,
+                  "y": 76,
+                  "name": "Invite link",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 200,
+                  "content": "Invite link",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "ref",
+                  "id": "InvC4",
+                  "ref": "Mdn12",
+                  "name": "https://agent.rothcold.me/#invite=K7QM-3XPD-9RTW",
+                  "x": 0,
+                  "y": 99,
+                  "width": 859,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn11": {
+                      "content": "https://agent.rothcold.me/#invite=K7QM-3XPD-9RTW"
+                    }
+                  }
+                },
+                {
+                  "type": "text",
+                  "id": "InvC5",
+                  "x": 0,
+                  "y": 155,
+                  "name": "Code K7QM-3XPD-9RTW. Copy it now: it is shown only once.",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 859,
+                  "content": "Code K7QM-3XPD-9RTW. Copy it now: it is shown only once.",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "ref",
+                  "id": "InvC6",
+                  "ref": "Mdn7",
+                  "name": "Copy link",
+                  "x": 0,
+                  "y": 187,
+                  "width": 140,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn8": {
+                      "content": "Copy link"
+                    }
+                  }
+                },
+                {
+                  "type": "ref",
+                  "id": "InvC7",
+                  "ref": "Mdn5",
+                  "name": "Create invite",
+                  "x": 0,
+                  "y": 247,
+                  "width": 160,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn6": {
+                      "content": "Create invite"
+                    }
+                  }
+                },
+                {
+                  "type": "text",
+                  "id": "InvC8",
+                  "x": 0,
+                  "y": 311,
+                  "name": "Invite …9RTW",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 739,
+                  "content": "Invite …9RTW",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "InvC9",
+                  "x": 0,
+                  "y": 333,
+                  "name": "Unused · Expires 12/22/2026, 10:00 AM",
+                  "fill": "$muted-foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 739,
+                  "content": "Unused · Expires 12/22/2026, 10:00 AM",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "ref",
+                  "id": "InvC10",
+                  "ref": "Mdn9",
+                  "name": "Revoke",
+                  "x": 749,
+                  "y": 311,
+                  "width": 110,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn10": {
+                      "content": "Revoke"
+                    }
+                  }
+                },
+                {
+                  "type": "text",
+                  "id": "InvC11",
+                  "x": 0,
+                  "y": 371,
+                  "name": "Invite …WXYZ",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 739,
+                  "content": "Invite …WXYZ",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "InvC12",
+                  "x": 0,
+                  "y": 393,
+                  "name": "Used 12/7/2026, 9:12 AM",
+                  "fill": "$muted-foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 739,
+                  "content": "Used 12/7/2026, 9:12 AM",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "InvN54",
+      "x": 1300,
+      "y": 20744,
+      "name": "S.H9 · Invites / Narrow",
+      "theme": {
+        "Chart": "Night"
+      },
+      "clip": true,
+      "width": 390,
+      "height": 844,
+      "fill": "$background",
+      "layout": "none",
+      "children": [
+        {
+          "type": "rectangle",
+          "id": "InvN55",
+          "x": 0,
+          "y": 0,
+          "name": "Instrument header",
+          "fill": "$masthead",
+          "width": 390,
+          "height": 58
+        },
+        {
+          "type": "rectangle",
+          "id": "InvN56",
+          "x": 0,
+          "y": 57,
+          "name": "Rule",
+          "fill": "$border",
+          "width": 390,
+          "height": 1
+        },
+        {
+          "type": "ref",
+          "id": "InvN57",
+          "ref": "yVbLn",
+          "name": "Open workspace · hit area",
+          "x": 3,
+          "y": 7
+        },
+        {
+          "type": "text",
+          "id": "InvN58",
+          "x": 52,
+          "y": 17,
+          "name": "Brand / location",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 173,
+          "content": "rothcold",
+          "fontFamily": "Inter",
+          "fontSize": 18,
+          "fontWeight": "600"
+        },
+        {
+          "type": "ref",
+          "id": "InvN59",
+          "ref": "scf2q",
+          "name": "Search · hit area",
+          "x": 292,
+          "y": 7
+        },
+        {
+          "type": "ref",
+          "id": "InvN60",
+          "ref": "QmotR",
+          "name": "Settings · hit area",
+          "x": 340,
+          "y": 7
+        },
+        {
+          "type": "text",
+          "id": "InvN61",
+          "x": 16,
+          "y": 82,
+          "name": "WORKSPACE    /    CONFIGURATION",
+          "fill": "$muted-foreground",
+          "textGrowth": "fixed-width",
+          "width": 303,
+          "content": "WORKSPACE    /    CONFIGURATION",
+          "fontFamily": "IBM Plex Mono",
+          "fontSize": 10,
+          "fontWeight": "500",
+          "letterSpacing": 0.7
+        },
+        {
+          "type": "text",
+          "id": "InvN62",
+          "x": 16,
+          "y": 103,
+          "name": "Page heading",
+          "fill": "$foreground",
+          "textGrowth": "fixed-width",
+          "width": 313,
+          "content": "Settings",
+          "fontFamily": "Inter",
+          "fontSize": 27,
+          "fontWeight": "600",
+          "letterSpacing": -0.8
+        },
+        {
+          "type": "ref",
+          "id": "InvN67",
+          "ref": "Wui3",
+          "name": "09 / Invites",
+          "x": 16,
+          "y": 154,
+          "width": 358,
+          "height": 527,
+          "descendants": {
+            "Wui1": {
+              "content": "09 / Invites"
+            },
+            "Wui2": {
+              "type": "frame",
+              "id": "InvN68",
+              "name": "Content",
+              "width": 326,
+              "height": 463,
+              "layout": "none",
+              "x": 16,
+              "y": 48,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "InvC15",
+                  "x": 0,
+                  "y": 0,
+                  "name": "Each invite lets one person create an account. It works once",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 326,
+                  "content": "Each invite lets one person create an account. It works once and expires after 14 days. Unused invites you revoke, or that expire, can be replaced.",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "InvC16",
+                  "x": 0,
+                  "y": 64,
+                  "name": "2 of 3 invites available.",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 326,
+                  "content": "2 of 3 invites available.",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "InvC17",
+                  "x": 0,
+                  "y": 96,
+                  "name": "Invite link",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 200,
+                  "content": "Invite link",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "ref",
+                  "id": "InvC18",
+                  "ref": "Mdn12",
+                  "name": "https://agent.rothcold.me/#invite=K7QM-3XPD-9RTW",
+                  "x": 0,
+                  "y": 119,
+                  "width": 326,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn11": {
+                      "content": "https://agent.rothcold.me/#invite=K7QM-3XPD-9RTW"
+                    }
+                  }
+                },
+                {
+                  "type": "text",
+                  "id": "InvC19",
+                  "x": 0,
+                  "y": 175,
+                  "name": "Code K7QM-3XPD-9RTW. Copy it now: it is shown only once.",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 326,
+                  "content": "Code K7QM-3XPD-9RTW. Copy it now: it is shown only once.",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "ref",
+                  "id": "InvC20",
+                  "ref": "Mdn7",
+                  "name": "Copy link",
+                  "x": 0,
+                  "y": 219,
+                  "width": 140,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn8": {
+                      "content": "Copy link"
+                    }
+                  }
+                },
+                {
+                  "type": "ref",
+                  "id": "InvC21",
+                  "ref": "Mdn5",
+                  "name": "Create invite",
+                  "x": 0,
+                  "y": 279,
+                  "width": 160,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn6": {
+                      "content": "Create invite"
+                    }
+                  }
+                },
+                {
+                  "type": "text",
+                  "id": "InvC22",
+                  "x": 0,
+                  "y": 343,
+                  "name": "Invite …9RTW",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 206,
+                  "content": "Invite …9RTW",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "InvC23",
+                  "x": 0,
+                  "y": 365,
+                  "name": "Unused · Expires 12/22/2026, 10:00 AM",
+                  "fill": "$muted-foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 206,
+                  "content": "Unused · Expires 12/22/2026, 10:00 AM",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "ref",
+                  "id": "InvC24",
+                  "ref": "Mdn9",
+                  "name": "Revoke",
+                  "x": 216,
+                  "y": 343,
+                  "width": 110,
+                  "height": 44,
+                  "descendants": {
+                    "Mdn10": {
+                      "content": "Revoke"
+                    }
+                  }
+                },
+                {
+                  "type": "text",
+                  "id": "InvC25",
+                  "x": 0,
+                  "y": 403,
+                  "name": "Invite …WXYZ",
+                  "fill": "$foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 206,
+                  "content": "Invite …WXYZ",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "InvC26",
+                  "x": 0,
+                  "y": 425,
+                  "name": "Used 12/7/2026, 9:12 AM",
+                  "fill": "$muted-foreground",
+                  "textGrowth": "fixed-width",
+                  "width": 206,
+                  "content": "Used 12/7/2026, 9:12 AM",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500"
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   ],
   "themes": {

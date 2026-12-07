@@ -219,6 +219,9 @@ pub enum Request {
         username: String,
         password: PasswordChangeSecret,
         email: String,
+        /// Required only when the server advertises `hosted_invites_v1`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invite: Option<String>,
     },
     SignupResend {
         pin: Key,
@@ -244,6 +247,11 @@ pub enum Request {
         new_password: PasswordChangeSecret,
     },
     AccountEmail,
+    Invites {},
+    InviteCreate {},
+    InviteRevoke {
+        id: String,
+    },
     EmailBindBegin {
         email: String,
     },
@@ -269,6 +277,9 @@ pub enum Request {
         client_nonce: Key,
         proof: String,
         username: Option<String>,
+        /// Required for a new account when the server advertises `hosted_invites_v1`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invite: Option<String>,
         device: OnboardingDevice,
     },
     Logout,
@@ -509,6 +520,7 @@ pub enum Capability {
     HostedRegistrationV1,
     HostedEmailOnlyV1,
     PasswordRecoveryV1,
+    HostedInvitesV1,
     #[serde(other)]
     Unknown,
 }
@@ -591,6 +603,15 @@ pub enum Outcome {
     AccountEmail {
         email: Option<String>,
         has_password: bool,
+    },
+    Invites {
+        allowance: u32,
+        available: u32,
+        invites: Vec<Invite>,
+    },
+    InviteCreated {
+        code: String,
+        invite: Invite,
     },
     EmailBindChallenge {
         challenge: String,
@@ -758,6 +779,18 @@ impl From<Cursor> for String {
     fn from(cursor: Cursor) -> Self {
         cursor.0.to_string()
     }
+}
+
+/// An invite created by the signed-in account. The code itself is returned only once.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invite {
+    pub id: String,
+    /// Last four characters of the code.
+    pub hint: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub redeemed_at: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

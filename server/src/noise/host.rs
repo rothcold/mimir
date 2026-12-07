@@ -74,6 +74,9 @@ pub(super) async fn serve(
                     if onboarding.email_only() {
                         capabilities.push(Capability::HostedEmailOnlyV1);
                     }
+                    if onboarding.invites() {
+                        capabilities.push(Capability::HostedInvitesV1);
+                    }
                 }
                 Ok(Outcome::Status {
                     service: "rothcold-agent".into(),
@@ -130,6 +133,14 @@ pub(super) async fn serve(
                         Some(onboarding) => {
                             onboarding
                                 .account(host, request, pin, session.scope.clone())
+                                .await
+                        }
+                        None => Err(HostedError::Unauthorized),
+                    },
+                    request if HostedOnboarding::invite_request(&request) => match onboarding {
+                        Some(onboarding) => {
+                            onboarding
+                                .invite(host, request, session.scope.clone())
                                 .await
                         }
                         None => Err(HostedError::Unauthorized),

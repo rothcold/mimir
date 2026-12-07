@@ -4,7 +4,7 @@ const { readFile, writeFile } = require("node:fs/promises");
 const { randomBytes } = require("node:crypto");
 const { join } = require("node:path");
 const { chromium, expect } = require(`${process.env.PLAYWRIGHT_DIR}/test`);
-const { signup, bindEmail, githubSignIn, checkAccountSettings, expectSignupLegalLinks } = require("./browser-host-onboarding-helpers.cjs");
+const { signup, bindEmail, githubSignIn, checkAccountSettings, expectSignupLegalLinks, inviteSignup } = require("./browser-host-onboarding-helpers.cjs");
 const { switchAccounts } = require("./browser-host-account-switch.cjs");
 
 const origin = process.env.FIXTURE_ORIGIN;
@@ -320,6 +320,28 @@ async function main() {
 		await expect(login(page)).toBeVisible();
 		await emailContext.close();
 		console.log("Chromium passed email-only SMTP signup and password login; the pending GitHub callback was discarded.");
+
+		stage = "restart with invites required; Alpha invites a new account by link";
+		await writeFile(join(scratch, "invite-restart"), "", { flag: "wx" });
+		await expect.poll(() => readFile(join(scratch, "invite-ready")).then(() => true, () => false),
+			{ timeout: 30_000 }).toBe(true);
+		const inviteContext = await browser.newContext({ viewport: { width: 1120, height: 850 } });
+		observeNetwork(inviteContext, traffic);
+		const invitee = await inviteContext.newPage();
+		invitee.setDefaultTimeout(12_000);
+		await invitee.goto(origin);
+		await create(invitee).click();
+		await expect(invitee.getByLabel("Invite code", { exact: true })).toHaveValue("");
+		await expect(invitee.getByText("Registration is by invitation.", { exact: false })).toBeVisible();
+		const invited = { username: "fixture-invited", password, email: "invited@example.test" };
+		const invites = await inviteSignup(observer, invitee, origin, invited, emailCode);
+		await submitPassword(invitee, invited.username, "Invited browser");
+		await settings(invitee).waitFor();
+		await observer.reload();
+		await settings(observer).click();
+		await expect(invites.getByText(/^Used /)).toBeVisible();
+		await inviteContext.close();
+		console.log("Chromium passed invite-only registration: the owner created and revoked invites and a guest registered from the link.");
 
 		stage = "restart without providers and resume both existing browser devices";
 		await writeFile(join(scratch, "disable-registration"), "", { flag: "wx" });

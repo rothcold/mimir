@@ -9,7 +9,15 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod invites;
 mod recovery;
+pub use invites::{
+    CreatedInvite, DEFAULT_INVITE_ALLOWANCE, Invite, InviteList, MAX_INVITE_ALLOWANCE,
+    MAX_INVITE_DAYS, OperatorInvite,
+};
+use invites::{
+    INVALID_INVITE, INVITE_REQUIRED, invite_hash, invite_rate, invite_usable, redeem_invite,
+};
 pub use recovery::RecoveryChallenge;
 
 const EMAIL_TTL: i64 = 15 * 60;
@@ -119,6 +127,7 @@ pub struct Onboarding<'a> {
     store: &'a mut Store,
     key: &'a OnboardingKey,
     pin: &'a Key,
+    invites: bool,
 }
 
 impl Store {
@@ -164,12 +173,18 @@ impl Store {
         )?
         .as_slice()
         {
-            [1] => tx.batch_execute(include_str!("../onboarding/002.sql"))?,
-            [1, 2] => (),
+            [1] => {
+                tx.batch_execute(include_str!("../onboarding/002.sql"))?;
+                tx.batch_execute(include_str!("../onboarding/003.sql"))?;
+            }
+            [1, 2] => tx.batch_execute(include_str!("../onboarding/003.sql"))?,
+            [1, 2, 3] => (),
             _ => return Err(Error::Conflict("Unsupported onboarding schema")),
         }
-        if !table_owned(&mut tx, "rothcold_onboarding", "password_recoveries")? {
-            return Err(Error::Conflict("Unsupported onboarding schema"));
+        for table in ["password_recoveries", "invites", "invite_allowances"] {
+            if !table_owned(&mut tx, "rothcold_onboarding", table)? {
+                return Err(Error::Conflict("Unsupported onboarding schema"));
+            }
         }
         tx.query("SELECT account, email, email_key, github_id FROM rothcold_onboarding.account_identities LIMIT 0", &[])?;
         tx.commit()?;
@@ -200,24 +215,38 @@ impl Store {
             store: self,
             key,
             pin,
+            invites: false,
         }
     }
 }
 
 impl Onboarding<'_> {
+    /// Require a valid invite for every new account. Existing accounts are unaffected.
+    pub fn require_invites(mut self, required: bool) -> Self {
+        self.invites = required;
+        self
+    }
+
+    /// The submitted invite is ignored unless invites are required.
     pub fn signup_begin(
         &mut self,
         email: &str,
         username: &str,
         password: &str,
+        invite: Option<&str>,
     ) -> Result<MailChallenge> {
         auth::validate_new_username(username)?;
         auth::validate_new_password(password)?;
-        self.mail_begin(email, Some((username, password)), |_| Ok(None))
+        let invite = match (self.invites, invite) {
+            (false, _) => None,
+            (true, None) => return Err(INVITE_REQUIRED),
+            (true, Some(code)) => Some(invite_hash(code)?),
+        };
+        self.mail_begin(email, Some((username, password)), invite, |_| Ok(None))
     }
 
     pub fn bind_begin(&mut self, scope: &DeviceScope, email: &str) -> Result<MailChallenge> {
-        self.mail_begin(email, None, |tx| {
+        self.mail_begin(email, None, None, |tx| {
             auth::account_for_live_device_tx(tx, scope).map(Some)
         })
     }
@@ -226,6 +255,7 @@ impl Onboarding<'_> {
         &mut self,
         email: &str,
         signup: Option<(&str, &str)>,
+        invite: Option<Key>,
         account: impl FnOnce(&mut Transaction<'_>) -> Result<Option<Uuid>>,
     ) -> Result<MailChallenge> {
         let mut tx = self.store.client.transaction()?;
@@ -233,6 +263,14 @@ impl Onboarding<'_> {
         let account = account(&mut tx)?;
         let now = auth::now();
         purge(&mut tx, now)?;
+        if let Some(invite) = &invite {
+            invite_rate(&mut tx, self.key, now)?;
+            if !invite_usable(&mut tx, invite, now)? {
+                // Keep the counted attempt.
+                tx.commit()?;
+                return Err(INVALID_INVITE);
+            }
+        }
         if tx
             .query_one(
                 "SELECT count(*) FROM rothcold_onboarding.email_challenges",
@@ -253,6 +291,7 @@ impl Onboarding<'_> {
         };
         let salt = salt.as_ref().map(|value| &value[..]);
         let verifier = verifier.as_ref().map(|value| &value[..]);
+        let invite = invite.as_ref().map(|value| &value[..]);
         let token = random::<32>()?;
         let id = self.key.mac(b"mail-id", &[self.pin, &token]);
         let code = mail_code()?;
@@ -260,8 +299,8 @@ impl Onboarding<'_> {
         let expires_at = now + EMAIL_TTL;
         let resend_at = now + RESEND_WAIT;
         tx.execute("INSERT INTO rothcold_onboarding.email_challenges \
-            (id,email,account,username,salt,verifier,code,expires_at,resend_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-            &[&&id[..], &email, &account, &username, &salt, &verifier, &&code_hash[..], &expires_at, &resend_at])?;
+            (id,email,account,username,salt,verifier,code,expires_at,resend_at,invite) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            &[&&id[..], &email, &account, &username, &salt, &verifier, &&code_hash[..], &expires_at, &resend_at, &invite])?;
         tx.commit()?;
         Ok(MailChallenge {
             challenge: URL_SAFE_NO_PAD.encode(token),
@@ -322,6 +361,7 @@ impl Onboarding<'_> {
     }
 
     pub fn signup_verify(&mut self, challenge: &str, code: &str) -> Result<()> {
+        let invites = self.invites;
         self.mail_verify(
             challenge,
             code,
@@ -330,10 +370,18 @@ impl Onboarding<'_> {
                 if email_taken(tx, email, None)? {
                     return Err(Error::Conflict("Email is already bound"));
                 }
+                let invite: Option<&[u8]> = row.get("invite");
+                if invites && invite.is_none() {
+                    // Started before the operator required invites.
+                    return Err(Error::Conflict("An invite is required; start again"));
+                }
                 let username: &str = row.get("username");
                 let salt: &[u8] = row.get("salt");
                 let verifier: &[u8] = row.get("verifier");
                 let account = auth::provision_onboarding_tx(tx, username, Some((salt, verifier)))?;
+                if let Some(invite) = invite {
+                    redeem_invite(tx, invite, account, auth::now())?;
+                }
                 write_email(tx, account, email)
             },
         )
@@ -542,6 +590,7 @@ impl Onboarding<'_> {
         client_nonce: &Key,
         proof: &str,
         username: Option<&str>,
+        invite: Option<&str>,
         enrollment: GithubEnrollment<'_>,
     ) -> Result<GithubDevice> {
         let token = token(proof)?;
@@ -563,8 +612,22 @@ impl Onboarding<'_> {
             let account = match (linked_account(&mut nested, github_id)?, username) {
                 (Some(account), None) => account,
                 (None, Some(username)) if auth::valid_username(username) => {
+                    // Each proof allows a bounded number of attempts, so invite guesses stay limited.
+                    let invite = match (self.invites, invite) {
+                        (false, _) => None,
+                        (true, None) => return Err(INVITE_REQUIRED),
+                        (true, Some(code)) => Some(invite_hash(code)?),
+                    };
+                    if let Some(invite) = &invite
+                        && !invite_usable(&mut nested, invite, now)?
+                    {
+                        return Err(INVALID_INVITE);
+                    }
                     let account = auth::provision_onboarding_tx(&mut nested, username, None)?;
                     nested.execute("INSERT INTO rothcold_onboarding.account_identities (account,github_id) VALUES ($1,$2)", &[&account, &github_id])?;
+                    if let Some(invite) = invite {
+                        redeem_invite(&mut nested, &invite, account, now)?;
+                    }
                     account
                 }
                 (Some(_), Some(_)) => {
@@ -669,7 +732,7 @@ fn purge(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
     ] {
         tx.execute(sql, &[&now])?;
     }
-    Ok(())
+    invites::purge_invites(tx, now)
 }
 
 fn rate(tx: &mut Transaction<'_>, bucket: Key, now: i64, window: i64, limit: i32) -> Result<()> {

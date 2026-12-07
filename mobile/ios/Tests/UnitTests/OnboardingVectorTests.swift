@@ -6,14 +6,14 @@ extension IOSNoiseHarness {
         guard let vectors = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [[String: Any]]],
               let requests = vectors["requests"], let outcomes = vectors["outcomes"] else { throw CheckFailed(description: "Missing vectors") }
         let pin = Data(1...32), nonce = Array(pin.reversed()), token = String(repeating: "A", count: 43)
-        let actual: [NativeRequest] = [.signup(pin: pin, username: "fixture-owner", password: "vector-password", email: "owner@example.test"),
+        let actual: [NativeRequest] = [.signup(pin: pin, username: "fixture-owner", password: "vector-password", email: "owner@example.test", invite: nil),
             .resend(pin: pin, challenge: token), .verifySignup(pin: pin, challenge: token, code: "01234567"),
             .recovery(pin: pin, email: "owner@example.test"), .resendRecovery(pin: pin, challenge: token),
             .finishRecovery(pin: pin, challenge: token, code: "01234567", newPassword: "vector-new-password"), .accountEmail,
             .bindEmail("other@example.test"), .resend(pin: nil, challenge: token), .verifyBinding(token, code: "01234567"),
             .githubBegin(pin: pin, nonce: nonce), .githubExchange(pin: pin, nonce: nonce, state: token, code: "vector-code"),
-            .githubEnroll(pin: pin, nonce: nonce, proof: token, username: "fixture-only", name: "Fixture iPhone"),
-            .githubEnroll(pin: pin, nonce: nonce, proof: token, username: nil, name: "Fixture iPhone")]
+            .githubEnroll(pin: pin, nonce: nonce, proof: token, username: "fixture-only", invite: nil, name: "Fixture iPhone"),
+            .githubEnroll(pin: pin, nonce: nonce, proof: token, username: nil, invite: nil, name: "Fixture iPhone")]
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         try verify(actual.count == requests.count, "M3 request vector count")
@@ -55,6 +55,7 @@ extension IOSNoiseHarness {
             try verify((try? intent.code(from: url, now: now)) == nil, "reject foreign or ambiguous callback")
         }
         try accountVectors(encoder: encoder, decoder: decoder)
+        try inviteVectors(encoder: encoder, decoder: decoder)
         print("Native M3 wire vectors and callback validation passed")
     }
 
@@ -77,5 +78,34 @@ extension IOSNoiseHarness {
         for kind in ["password_set", "account_deleted"] {
             try verify(outcomes.contains { $0["type"] as? String == kind } && OutcomeKind(rawValue: kind) != nil, "outcome \(kind)")
         }
+    }
+
+    private static func inviteVectors(encoder: JSONEncoder, decoder: JSONDecoder) throws {
+        let url = URL(filePath: "server/noise-protocol/vectors/host-invites-v1.json")
+        guard let vectors = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [[String: Any]]],
+              let requests = vectors["requests"], let guest = vectors["guest_requests"], let outcomes = vectors["outcomes"]
+        else { throw CheckFailed(description: "Missing invite vectors") }
+        let pin = Data(1...32), nonce = Array(pin.reversed()), token = String(repeating: "A", count: 43)
+        let actual: [NativeRequest] = [.invites, .inviteCreate, .inviteRevoke(id: "00000000-0000-4000-8000-000000000001")]
+        let guestActual: [NativeRequest] = [
+            .signup(pin: pin, username: "fixture-invitee", password: "vector-password", email: "invitee@example.test", invite: "ABCD-EFGH-JKMN"),
+            .githubEnroll(pin: pin, nonce: nonce, proof: token, username: "fixture-invitee", invite: "ABCD-EFGH-JKMN", name: "Fixture iPhone")]
+        try verify(actual.count == requests.count && guestActual.count == guest.count, "invite request vector count")
+        for (index, request) in (actual + guestActual).enumerated() {
+            let encoded = try JSONSerialization.jsonObject(with: encoder.encode(request)) as? NSDictionary
+            try verify(encoded?.isEqual(to: (requests + guest)[index]) == true, "invite wire vector \(index)")
+        }
+        guard let status = outcomes.first(where: { $0["type"] as? String == "status" }),
+              let list = outcomes.first(where: { $0["type"] as? String == "invites" }),
+              let created = outcomes.first(where: { $0["type"] as? String == "invite_created" })
+        else { throw CheckFailed(description: "Missing invite outcome vectors") }
+        let decoded = try decoder.decode(ServiceStatus.self, from: JSONSerialization.data(withJSONObject: status))
+        try verify(decoded.capabilities.contains(.hostedInvitesV1), "invite capability decode")
+        let invites = try decoder.decode(InviteList.self, from: JSONSerialization.data(withJSONObject: list))
+        try verify(invites.available == 1 && invites.invites.count == 2 && invites.invites[0].redeemedAt == nil
+                   && invites.invites[1].redeemedAt == 1796650000, "invite list decode")
+        let receipt = try decoder.decode(CreatedInvite.self, from: JSONSerialization.data(withJSONObject: created))
+        try verify(receipt.code == "ABCD-EFGH-JKMN" && receipt.invite.hint == "JKMN", "created invite decode")
+        try verify(normalizedInvite(" abcd-efghjkmn ") == "ABCD-EFGHJKMN" && normalizedInvite("ABCD-EFGH") == nil, "invite normalization")
     }
 }

@@ -58,6 +58,7 @@ import {
 	accountEmailOutcomes,
 	hostedAccountMetadata,
 	hostedEmailOnly,
+	hostedInvites,
 	hostedRegistration,
 	passwordRecovery,
 	type OnboardingRequests,
@@ -239,6 +240,10 @@ export class WorkspaceClient {
 			this.selection.official && this.supports(hostedRegistration),
 		);
 	}
+	/** New accounts need an invite; signed-in accounts can create them. */
+	get supportsInvites() {
+		return this.supportsOnboarding && this.supports(hostedInvites);
+	}
 	get supportsGitHubSignIn() {
 		return this.supportsOnboarding && !this.supports(hostedEmailOnly);
 	}
@@ -323,6 +328,7 @@ export class WorkspaceClient {
 		client_nonce: number[];
 		proof: string;
 		username?: string;
+		invite?: string;
 	}) {
 		const link = await this.#onboardingLink(() => this.supportsGitHubSignIn);
 		const device = await createBrowserDevice();

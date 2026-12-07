@@ -113,6 +113,52 @@ async function expectSetPassword(page) {
 	assert.equal(await section.getByLabel("Current password", { exact: true }).count(), 0);
 }
 
+// The owner creates and revokes invites; a guest opens the link and registers with it.
+async function inviteSignup(owner, guest, origin, { username, password, email }, readCode) {
+	await owner.reload();
+	await settings(owner).click();
+	const section = owner.getByRole("region", { name: "09 / Invites", exact: true });
+	await expect(section).toContainText("3 of 3 invites available.");
+	await submit(section, "Create invite");
+	const link = await section.getByLabel("Invite link", { exact: true }).inputValue();
+	const prefix = `${origin}/#invite=`;
+	assert.ok(link.startsWith(prefix));
+	const code = link.slice(prefix.length);
+	assert.match(code, /^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+	await expect(section).toContainText("2 of 3 invites available.");
+	await screens(owner, "invite-created");
+	await submit(section, "Create invite");
+	await expect(section).toContainText("1 of 3 invites available.");
+	// The newest invite is listed first; revoking it returns its slot.
+	await section.getByRole("button", { name: /^Revoke invite ending / }).first().click();
+	await expect(section).toContainText("2 of 3 invites available.");
+	await expect(section.getByRole("button", { name: /^Revoke invite ending / })).toHaveCount(1);
+
+	await guest.goto(link);
+	await expect(guest).toHaveURL(`${origin}/`);
+	await expect(guest.getByRole("heading", { name: "Create your account" })).toBeVisible();
+	await expectSignupLegalLinks(guest);
+	const invite = guest.getByLabel("Invite code", { exact: true });
+	await expect(invite).toHaveValue(code);
+	await screens(guest, "invite-signup");
+	await guest.getByLabel("Username", { exact: true }).fill(username);
+	await guest.getByLabel("Email address", { exact: true }).fill(email);
+	await invite.fill("0000-0000-0000");
+	await guest.getByLabel("Password", { exact: true }).fill(password);
+	await submit(guest, "Send verification code");
+	await expect(guest.locator("#notice")).toContainText("Invalid or expired invite");
+	await invite.fill(code.toLowerCase());
+	await guest.getByLabel("Password", { exact: true }).fill(password);
+	await submit(guest, "Send verification code");
+	await expect(codeInput(guest)).toBeFocused();
+	await codeInput(guest).fill(await readCode(email));
+	await codeInput(guest).press("Enter");
+	await signIn(guest).waitFor();
+	await expect(guest.locator("#notice")).toContainText("Email verified");
+	assert.equal(await guest.evaluate(() => sessionStorage.getItem("rothcold.invite")), null);
+	return section;
+}
+
 async function checkAccountSettings(page, { mode, hasPassword }) {
 	await page.reload();
 	await settings(page).click();
@@ -137,4 +183,4 @@ async function checkAccountSettings(page, { mode, hasPassword }) {
 	}
 }
 
-module.exports = { signup, bindEmail, githubSignIn, checkAccountSettings, expectSignupLegalLinks };
+module.exports = { signup, bindEmail, githubSignIn, checkAccountSettings, expectSignupLegalLinks, inviteSignup };

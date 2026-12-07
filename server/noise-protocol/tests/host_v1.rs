@@ -355,3 +355,35 @@ fn host_account_vectors_round_trip_and_reject_extra_credentials() -> TestResult 
     }
     Ok(())
 }
+
+#[test]
+fn host_invite_vectors_round_trip_and_stay_account_scoped() -> TestResult {
+    let samples: Value = serde_json::from_str(include_str!("../vectors/host-invites-v1.json"))?;
+    for sample in array(&samples["outcomes"])? {
+        let decoded: Outcome = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(decoded)?, *sample);
+    }
+    for sample in array(&samples["requests"])? {
+        let decoded: Request = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(&decoded)?, *sample);
+        // The authenticated device names the issuer; a request cannot choose another account.
+        for key in ["username", "account", "issuer", "allowance", "code"] {
+            let mut extra = sample.clone();
+            extra[key] = json!("synthetic extra field");
+            assert!(serde_json::from_value::<Request>(extra).is_err(), "{key}");
+        }
+    }
+    for sample in array(&samples["guest_requests"])? {
+        let decoded: Request = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(&decoded)?, *sample);
+        // Older clients omit the invite; it must stay optional on the wire.
+        let mut without = sample.clone();
+        without
+            .as_object_mut()
+            .ok_or("vector is not an object")?
+            .remove("invite");
+        let decoded: Request = serde_json::from_value(without.clone())?;
+        assert_eq!(serde_json::to_value(&decoded)?, without);
+    }
+    Ok(())
+}

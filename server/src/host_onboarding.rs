@@ -3,11 +3,14 @@
 use rothcold_agent::host_state::{HostedError, HostedState};
 use rothcold_host_store::{
     BrowserProof, DeviceScope,
-    onboarding::{AccountEmail, GithubDevice, GithubEnrollment, MailChallenge, OnboardingKey},
+    onboarding::{
+        AccountEmail, GithubDevice, GithubEnrollment, Invite, InviteList, MailChallenge,
+        OnboardingKey,
+    },
 };
 use rothcold_noise_protocol::{
     Key,
-    v1::{OnboardingDevice, Outcome, Request},
+    v1::{self, OnboardingDevice, Outcome, Request},
 };
 use std::{env, io, sync::Arc};
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -17,6 +20,7 @@ mod providers;
 
 const REGISTRATION: &str = "ROTHCOLD_HOST_REGISTRATION";
 const ONBOARDING_KEY: &str = "ROTHCOLD_HOST_ONBOARDING_KEY";
+const INVITES: &str = "ROTHCOLD_HOST_INVITES";
 
 pub(crate) struct HostedOnboarding {
     key: Arc<OnboardingKey>,
@@ -24,6 +28,7 @@ pub(crate) struct HostedOnboarding {
     mail_slots: Semaphore,
     recovery_slots: Arc<Semaphore>,
     exchange_slots: Semaphore,
+    invites: bool,
 }
 
 pub(crate) enum GuestOutcome {
@@ -39,16 +44,30 @@ impl HostedOnboarding {
     /// Validate opted-in settings before workspace changes, without contacting providers.
     /// Expose these handlers only after the Hosted isolation schema is ready.
     pub(crate) fn preflight(browser_origin: Option<&str>) -> io::Result<Option<Self>> {
-        let github_enabled = match env::var(REGISTRATION) {
-            Err(env::VarError::NotPresent) => return Ok(None),
-            Ok(value) if value == "0" => return Ok(None),
+        let invites = match env::var(INVITES) {
+            Err(env::VarError::NotPresent) => false,
+            Ok(value) if value == "0" => false,
             Ok(value) if value == "1" => true,
-            Ok(value) if value == "email" => false,
+            _ => return Err(io::Error::other(format!("{INVITES} must be 0 or 1"))),
+        };
+        let github_enabled = match env::var(REGISTRATION) {
+            Err(env::VarError::NotPresent) => None,
+            Ok(value) if value == "0" => None,
+            Ok(value) if value == "1" => Some(true),
+            Ok(value) if value == "email" => Some(false),
             _ => {
                 return Err(io::Error::other(format!(
                     "{REGISTRATION} must be 0, 1 or email"
                 )));
             }
+        };
+        let Some(github_enabled) = github_enabled else {
+            if invites {
+                return Err(io::Error::other(format!(
+                    "{INVITES}=1 requires {REGISTRATION}"
+                )));
+            }
+            return Ok(None);
         };
         let origin = browser_origin.ok_or_else(|| {
             io::Error::other("Registration requires a configured official Web Origin")
@@ -66,11 +85,58 @@ impl HostedOnboarding {
             mail_slots: Semaphore::new(4),
             recovery_slots: Arc::new(Semaphore::new(4)),
             exchange_slots: Semaphore::new(8),
+            invites,
         }))
     }
 
     pub(crate) fn email_only(&self) -> bool {
         self.providers.github.is_none()
+    }
+
+    pub(crate) fn invites(&self) -> bool {
+        self.invites
+    }
+
+    pub(crate) fn invite_request(request: &Request) -> bool {
+        matches!(
+            request,
+            Request::Invites {} | Request::InviteCreate {} | Request::InviteRevoke { .. }
+        )
+    }
+
+    /// Authenticated invite management, offered only when invites are required.
+    pub(crate) async fn invite(
+        &self,
+        host: &HostedState,
+        request: Request,
+        scope: Arc<DeviceScope>,
+    ) -> Result<Outcome, HostedError> {
+        if !self.invites {
+            return Err(HostedError::Unauthorized);
+        }
+        match request {
+            Request::Invites {} => host
+                .run(move |host| host.store().invites(&scope))
+                .await
+                .map(invite_list),
+            Request::InviteCreate {} => {
+                let created = host
+                    .run(move |host| host.store().create_invite(&scope))
+                    .await?;
+                Ok(Outcome::InviteCreated {
+                    code: created.code,
+                    invite: invite(created.invite),
+                })
+            }
+            Request::InviteRevoke { id } => {
+                let id = uuid::Uuid::parse_str(&id)
+                    .map_err(|_| HostedError::Invalid("Invalid invite"))?;
+                host.run(move |host| host.store().revoke_invite(&scope, id))
+                    .await
+                    .map(invite_list)
+            }
+            _ => Err(HostedError::Unauthorized),
+        }
     }
 
     pub(crate) fn guest_request(request: &Request) -> bool {
@@ -120,8 +186,9 @@ impl HostedOnboarding {
                 username,
                 password,
                 email,
+                invite,
             } if requested == pin => {
-                self.signup_begin(host, pin, username, password, email)
+                self.signup_begin(host, pin, username, password, email, invite)
                     .await?
             }
             Request::SignupResend {
@@ -135,9 +202,11 @@ impl HostedOnboarding {
             } if requested == pin => {
                 let key = self.key.clone();
                 let code = Zeroizing::new(code);
+                let invites = self.invites;
                 host.run(move |host| {
                     host.store()
                         .onboarding(&key, &pin)
+                        .require_invites(invites)
                         .signup_verify(&challenge, &code)
                 })
                 .await?;
@@ -204,9 +273,11 @@ impl HostedOnboarding {
                 client_nonce,
                 proof,
                 username,
+                invite,
                 device,
             } if requested == pin && !self.email_only() => {
                 let key = self.key.clone();
+                let invites = self.invites;
                 let nonce = Zeroizing::new(client_nonce);
                 let proof = Zeroizing::new(proof);
                 let result = host
@@ -230,12 +301,16 @@ impl HostedOnboarding {
                             },
                             _ => return Err(HostedError::Unauthorized),
                         };
-                        host.store().onboarding(&key, &pin).github_enroll(
-                            &nonce,
-                            &proof,
-                            username.as_deref(),
-                            enrollment,
-                        )
+                        host.store()
+                            .onboarding(&key, &pin)
+                            .require_invites(invites)
+                            .github_enroll(
+                                &nonce,
+                                &proof,
+                                username.as_deref(),
+                                invite.as_deref(),
+                                enrollment,
+                            )
                     })
                     .await?;
                 let (outcome, device_id, scope) = match result {
@@ -320,17 +395,18 @@ impl HostedOnboarding {
         username: String,
         password: rothcold_noise_protocol::v1::PasswordChangeSecret,
         email: String,
+        invite: Option<String>,
     ) -> Result<Outcome, HostedError> {
         validate_email(&email)?;
         let _slot = provider_slot(&self.mail_slots)?;
         let key = self.key.clone();
+        let invites = self.invites;
         let challenge = host
             .run(move |host| {
-                host.store().onboarding(&key, &pin).signup_begin(
-                    &email,
-                    &username,
-                    password.as_str(),
-                )
+                host.store()
+                    .onboarding(&key, &pin)
+                    .require_invites(invites)
+                    .signup_begin(&email, &username, password.as_str(), invite.as_deref())
             })
             .await?;
         Ok(self.deliver(challenge, false).await)
@@ -482,6 +558,24 @@ impl HostedOnboarding {
             needs_username: proof.needs_username,
             expires_at: proof.expires_at,
         })
+    }
+}
+
+fn invite(value: Invite) -> v1::Invite {
+    v1::Invite {
+        id: value.id.to_string(),
+        hint: value.hint,
+        created_at: value.created_at,
+        expires_at: value.expires_at,
+        redeemed_at: value.redeemed_at,
+    }
+}
+
+fn invite_list(value: InviteList) -> Outcome {
+    Outcome::Invites {
+        allowance: u32::try_from(value.allowance).unwrap_or(0),
+        available: u32::try_from(value.available).unwrap_or(0),
+        invites: value.invites.into_iter().map(invite).collect(),
     }
 }
 

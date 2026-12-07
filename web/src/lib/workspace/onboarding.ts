@@ -2,6 +2,7 @@ export const hostedRegistration = "hosted_registration_v1";
 export const hostedEmailOnly = "hosted_email_only_v1";
 export const passwordRecovery = "password_recovery_v1";
 export const hostedAccountMetadata = "hosted_account_metadata_v1";
+export const hostedInvites = "hosted_invites_v1";
 
 export type EmailChallenge = {
 	challenge: string;
@@ -24,7 +25,7 @@ type Empty = Record<string, never>;
 type Code = { challenge: string; code: string };
 export type OnboardingRequests = {
 	signup_begin: [
-		{ username: string; password: string; email: string },
+		{ username: string; password: string; email: string; invite?: string },
 		"signup_challenge",
 		EmailChallenge,
 	];
@@ -75,6 +76,35 @@ export type AccountEmailCommands = {
 		EmailChallenge,
 	];
 	email_bind_verify: [Code, "account_email", AccountEmail];
+};
+
+export type Invite = {
+	id: string;
+	/** Last four characters of the code. */
+	hint: string;
+	created_at: number;
+	expires_at: number;
+	redeemed_at: number | null;
+};
+
+export type InviteList = {
+	allowance: number;
+	available: number;
+	invites: Invite[];
+};
+
+export type InviteCommands = {
+	invites: [Empty, "invites", InviteList];
+	invite_create: [Empty, "invite_created", { code: string; invite: Invite }];
+	invite_revoke: [{ id: string }, "invites", InviteList];
+};
+
+export const inviteOutcomes: {
+	[K in keyof InviteCommands]: InviteCommands[K][1];
+} = {
+	invites: "invites",
+	invite_create: "invite_created",
+	invite_revoke: "invites",
 };
 
 export const accountEmailOutcomes: {

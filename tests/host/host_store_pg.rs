@@ -20,6 +20,9 @@ mod pairing;
 #[path = "host_store_deletion.rs"]
 mod deletion;
 
+#[path = "host_store_invites.rs"]
+mod invites;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn new_database() -> TestResult<Config> {

@@ -38,6 +38,7 @@ struct SettingsView<ChangeServer: View>: View {
                 : workspace.onboarding.accountEmail != nil && workspace.supports(.setPasswordV1))
             case .deletion: workspace.isOfficialSession && workspace.supports(.hostedAccountMetadataV1) &&
                 workspace.onboarding.accountEmail != nil && workspace.supports(.deleteAccountV1)
+            case .invites: workspace.invitesRequired
             case .connection, .appearance, .devices: true
             }
         }
@@ -77,6 +78,7 @@ struct SettingsView<ChangeServer: View>: View {
                 case .password: if hasPassword { passwordSection } else { setPasswordSection }
                 case .devices: deviceSection
                 case .deletion: deletionSection
+                case .invites: inviteSection
                 }
             }
         }
@@ -282,6 +284,43 @@ struct SettingsView<ChangeServer: View>: View {
                 }
             }
         }
+    }
+
+    private var inviteSection: some View {
+        VStack(alignment: .leading, spacing: MeridianSize.space3) {
+            Text("Each invite lets one person create an account. It works once and expires after 14 days. Unused invites you revoke, or that expire, can be replaced.")
+                .font(.callout).foregroundStyle(palette.mutedForeground)
+            if let list = workspace.onboarding.invites {
+                Text("\(list.available) of \(list.allowance) invites available.").font(.callout)
+            }
+            if let code = workspace.onboarding.createdInvite {
+                Text(verbatim: code).font(.body.monospaced().weight(.semibold)).textSelection(.enabled)
+                    .accessibilityIdentifier("createdInvite")
+                Text("Copy or share it now: it is shown only once.").font(.caption).foregroundStyle(palette.mutedForeground)
+                ShareLink("Share invite", item: "Create your Rothcold account with invite code \(code)")
+                    .buttonStyle(ActionStyle(palette: palette))
+            }
+            Button("Create invite") { Task { await workspace.createInvite() } }
+                .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+                .disabled((workspace.onboarding.invites?.available ?? 0) < 1)
+            ForEach(workspace.onboarding.invites?.invites ?? []) { invite in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: "Invite …\(invite.hint)").font(.callout.bold()).foregroundStyle(palette.foreground)
+                    if let used = invite.redeemedAt {
+                        Text("Used \(Date(timeIntervalSince1970: Double(used)), format: .dateTime.month().day().hour().minute())").font(.caption)
+                    } else {
+                        Text("Unused · Expires \(Date(timeIntervalSince1970: Double(invite.expiresAt)), format: .dateTime.year().month(.abbreviated).day())")
+                            .font(.caption).foregroundStyle(palette.mutedForeground)
+                        Button("Revoke invite ending \(invite.hint)", role: .destructive) {
+                            Task { await workspace.revokeInvite(id: invite.id) }
+                        }
+                        .buttonStyle(ActionStyle(palette: palette))
+                    }
+                }
+            }
+        }
+        .disabled(workspace.busy)
+        .task { await workspace.loadInvites() }
     }
 
     private var deviceSection: some View {

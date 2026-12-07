@@ -148,6 +148,24 @@ actor NativeAPI {
         }
     }
 
+    /// New accounts need an invite; signed-in accounts manage their own.
+    var invitesRequired: Bool { selection.official && supports(.hostedRegistrationV1) && supports(.hostedInvitesV1) }
+
+    func invites() async throws -> InviteList {
+        guard invitesRequired, authenticated else { throw APIError.unsupportedCapability }
+        return try await call(.invites, .invites)
+    }
+
+    func createInvite() async throws -> CreatedInvite {
+        guard invitesRequired, authenticated else { throw APIError.unsupportedCapability }
+        return try await call(.inviteCreate, .inviteCreated)
+    }
+
+    func revokeInvite(id: String) async throws -> InviteList {
+        guard invitesRequired, authenticated else { throw APIError.unsupportedCapability }
+        return try await call(.inviteRevoke(id: id), .invites)
+    }
+
     func integrationStatus() async throws -> IntegrationStatus {
         guard supports(.hermesIntegrationV1) else { throw APIError.unsupportedCapability }
         return try await call(.integrationStatus, .integrationStatus)

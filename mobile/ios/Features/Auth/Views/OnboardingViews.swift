@@ -19,6 +19,7 @@ struct HostedSignup: View {
     @State private var username = ""
     @State private var password = ""
     @State private var email = ""
+    @State private var invite = ""
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -31,13 +32,17 @@ struct HostedSignup: View {
             OnboardingField(label: "Email address", value: $email, palette: palette, email: true)
             SecureField("New password", text: $password, prompt: Text("New password").foregroundStyle(palette.mutedForeground)).textContentType(.newPassword)
                 .modifier(InputStyle(palette: palette, focused: false))
+            if workspace.invitesRequired {
+                Text(invitesOnly).foregroundStyle(palette.mutedForeground)
+                InviteField(value: $invite, palette: palette)
+            }
             Button("Send verification code") {
                 let submitted = password
                 password = ""
-                Task { await workspace.beginSignup(username: username, password: submitted, email: email) }
+                Task { await workspace.beginSignup(username: username, password: submitted, email: email, invite: invite) }
             }
             .buttonStyle(ActionStyle(palette: palette, variant: .primary))
-            .disabled(email.isEmpty || username.isEmpty || password.isEmpty)
+            .disabled(email.isEmpty || username.isEmpty || password.isEmpty || (workspace.invitesRequired && invite.isEmpty))
         }
         Button("Back to sign in") { workspace.cancelOnboarding(); close() }.buttonStyle(ActionStyle(palette: palette))
             .onChange(of: workspace.onboarding.signupChallenge?.challenge) { old, new in if old != nil && new == nil { close() } }
@@ -121,14 +126,20 @@ struct GitHubUsernameForm: View {
     let palette: Palette
     let expiresAt: Int64
     @State private var username = ""
+    @State private var invite = ""
 
     var body: some View {
         Text("Choose a site username").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
         Text("Choose a unique username without @. No email address is required.").foregroundStyle(palette.mutedForeground)
         HostedLegalLinks()
         OnboardingField(label: "Site username", value: $username, palette: palette)
-        Button("Create workspace") { Task { await workspace.finishGitHub(username: username) } }
-            .buttonStyle(ActionStyle(palette: palette, variant: .primary)).disabled(username.isEmpty)
+        if workspace.invitesRequired {
+            Text(invitesOnly).foregroundStyle(palette.mutedForeground)
+            InviteField(value: $invite, palette: palette)
+        }
+        Button("Create workspace") { Task { await workspace.finishGitHub(username: username, invite: invite) } }
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+            .disabled(username.isEmpty || (workspace.invitesRequired && invite.isEmpty))
         Button("Cancel") { workspace.cancelOnboarding() }.buttonStyle(ActionStyle(palette: palette))
             .task(id: expiresAt) {
                 do { try await Task.sleep(for: .seconds(max(0, Double(expiresAt) - Date().timeIntervalSince1970))) }
@@ -164,6 +175,21 @@ struct AccountEmailForm: View {
                 }
             }
         }.disabled(workspace.busy)
+    }
+}
+
+private let invitesOnly = "Registration is by invitation. Enter the invite code you received."
+
+private struct InviteField: View {
+    @Binding var value: String
+    let palette: Palette
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Invite code", text: $value, prompt: Text("XXXX-XXXX-XXXX").foregroundStyle(palette.mutedForeground))
+            .textInputAutocapitalization(.characters).autocorrectionDisabled().textContentType(.oneTimeCode)
+            .accessibilityLabel("Invite code")
+            .focused($focused).modifier(InputStyle(palette: palette, focused: focused))
     }
 }
 

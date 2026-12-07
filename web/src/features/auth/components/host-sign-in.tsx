@@ -27,6 +27,11 @@ import {
 } from "../model/github-callback.ts";
 import { PasswordRecovery } from "./password-recovery.tsx";
 import { githubUsernameCorrection } from "../model/github-username-error.ts";
+import {
+	clearPendingInvite,
+	normalizeInvite,
+	pendingInvite,
+} from "../model/invite-link.ts";
 
 type Stage =
 	| { page: "login" | "signup" | "recovery" | "github_callback" }
@@ -52,9 +57,15 @@ export function HostedSignIn({
 	busy: boolean;
 	children: (actions: ReactNode, busy: boolean) => ReactNode;
 }) {
+	// An invite link opens registration directly.
 	const [stage, setStage] = useState<Stage>({
-		page: callback ? "github_callback" : "login",
+		page: callback
+			? "github_callback"
+			: !pairing && client.supportsInvites && pendingInvite()
+				? "signup"
+				: "login",
 	});
+	const invites = client.supportsInvites;
 	const callbackRef = useRef(callback);
 	const heading = useRef<HTMLHeadingElement>(null);
 	const previousPage = useRef(stage.page);
@@ -192,14 +203,15 @@ export function HostedSignIn({
 						report("GitHub sign-in expired. Start again to choose a username.");
 						return;
 					}
-					const username = String(
-						new FormData(form).get("username") ?? "",
-					).trim();
+					const fields = new FormData(form);
+					const username = String(fields.get("username") ?? "").trim();
+					const invite = inviteField(fields, invites);
 					try {
 						await client.enrollGitHub({
 							client_nonce: stage.nonce,
 							proof: stage.proof.proof,
 							username,
+							...(invite && { invite }),
 						});
 					} catch (error) {
 						if (client.signal.aborted) return;
@@ -208,14 +220,22 @@ export function HostedSignIn({
 								? githubUsernameCorrection(error.code, error.message)
 								: undefined;
 						if (correction) throw new Error(correction);
+						if (
+							error instanceof NoiseError &&
+							error.code === "invalid" &&
+							error.message === "Invalid or expired invite"
+						)
+							throw new Error(inviteRejected);
 						setStage({ page: "login" });
 						report(
 							"GitHub sign-in could not be completed. Start again with Continue with GitHub.",
 						);
 						return;
 					}
+					clearPendingInvite();
 					onEnrolled();
 				})}
+				invites={invites}
 			/>
 		);
 	if (stage.page === "signup_code")
@@ -239,6 +259,7 @@ export function HostedSignIn({
 							challenge: stage.challenge.challenge,
 							code,
 						});
+						clearPendingInvite();
 						setStage({ page: "login" });
 						report(
 							"Email verified. Sign in with your new username and password.",
@@ -268,16 +289,19 @@ export function HostedSignIn({
 				Choose a username without @ and verify your email to open your
 				workspace.
 			</p>
+			{invites && <p>{invitesOnly}</p>}
 			<LegalLinks />
 			<form
 				method="post"
 				onSubmit={submit(async (form) => {
 					const fields = new FormData(form);
 					const email = String(fields.get("email") ?? "").trim();
+					const invite = inviteField(fields, invites);
 					const request = client.onboarding("signup_begin", {
 						username: String(fields.get("username") ?? "").trim(),
 						password: String(fields.get("password") ?? ""),
 						email,
+						...(invite && { invite }),
 					});
 					fields.delete("password");
 					const password = form.elements.namedItem("password");
@@ -318,6 +342,7 @@ export function HostedSignIn({
 						maxLength={254}
 					/>
 				</div>
+				{invites && <InviteInput id="signup-invite" />}
 				<div className="rename-actions">
 					<Button type="submit" disabled={busy}>
 						Send verification code
@@ -336,14 +361,48 @@ export function HostedSignIn({
 	);
 }
 
+const invitesOnly =
+	"Registration is by invitation. Enter the invite code you received.";
+const inviteRejected =
+	"This invite is not valid or has expired. Ask for a new one.";
+
+/** `undefined` when the server does not use invites. Throws for a malformed code. */
+function inviteField(fields: FormData, invites: boolean) {
+	if (!invites) return undefined;
+	const invite = normalizeInvite(String(fields.get("invite") ?? ""));
+	if (!invite) throw new Error("Enter the 12-character invite code.");
+	return invite;
+}
+
+function InviteInput({ id }: { id: string }) {
+	return (
+		<div className="gate-field">
+			<Label htmlFor={id}>Invite code</Label>
+			<Input
+				id={id}
+				name="invite"
+				autoComplete="off"
+				autoCapitalize="characters"
+				spellCheck={false}
+				placeholder="XXXX-XXXX-XXXX"
+				defaultValue={pendingInvite()}
+				required
+				maxLength={32}
+			/>
+		</div>
+	);
+}
+
 function GitHubUsername({
 	busy,
 	cancel,
 	submit,
+	invites,
 }: {
 	busy: boolean;
 	cancel: () => void;
 	submit: SubmitEventHandler<HTMLFormElement>;
+	invites: boolean;
 }) {
 	const username = useRef<HTMLInputElement>(null);
 	useEffect(() => {
@@ -357,6 +416,7 @@ function GitHubUsername({
 				GitHub verified your identity. Choose a unique username without @. No
 				email is needed.
 			</p>
+			{invites && <p>{invitesOnly}</p>}
 			<LegalLinks />
 			<form method="post" onSubmit={submit}>
 				<div className="gate-field">
@@ -370,6 +430,7 @@ function GitHubUsername({
 						maxLength={128}
 					/>
 				</div>
+				{invites && <InviteInput id="github-invite" />}
 				<div className="rename-actions">
 					<Button type="submit" disabled={busy}>
 						Open workspace

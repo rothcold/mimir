@@ -219,7 +219,13 @@ def run(directory, node, shots):
             with process(directory, 'host-email', [test_host], env=email_env) as host:
                 wait_port(host, ws_port, 'email-only Host')
                 (directory / 'email-only-ready').touch()
-                wait_for_restart('disable-registration', 110)
+                wait_for_restart('invite-restart', 110)
+
+            invite_env = registration_env | {'ROTHCOLD_HOST_INVITES': '1'}
+            with process(directory, 'host-invites', [test_host], env=invite_env) as host:
+                wait_port(host, ws_port, 'invite-only Host')
+                (directory / 'invite-ready').touch()
+                wait_for_restart('disable-registration', 90)
         disabled = fixed.enter_context(process(directory, 'host-off', [normal_host], env=host_env | {
             'ROTHCOLD_HOST_REGISTRATION': '0',
         }))

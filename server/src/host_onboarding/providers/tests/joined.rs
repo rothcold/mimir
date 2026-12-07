@@ -111,6 +111,7 @@ async fn providers_fixture(origin: &str) -> TestResult<ProvidersFixture> {
             mail_slots: Semaphore::new(4),
             recovery_slots: Arc::new(Semaphore::new(4)),
             exchange_slots: Semaphore::new(8),
+            invites: false,
         },
         mail,
         _tasks: tasks,

@@ -35,5 +35,5 @@ def settings_sections(platform):
 
 if __name__ == "__main__":
     web, ios = settings_sections("web"), settings_sections("mobile")
-    assert ios == web and len(ios) == 8, f"Settings mismatch: Web {sorted(web)}; iPhone {sorted(ios)}"
-    print("Pencil: native screen instances and all eight Settings sections match the Web contract.")
+    assert ios == web and len(ios) == 9, f"Settings mismatch: Web {sorted(web)}; iPhone {sorted(ios)}"
+    print("Pencil: native screen instances and all nine Settings sections match the Web contract.")

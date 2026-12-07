@@ -10,6 +10,7 @@ import { AppearanceSettings } from "./appearance-settings.tsx";
 import { EmailSettings } from "./email-settings.tsx";
 import { PasswordSettings } from "./password-settings.tsx";
 import { DeleteAccountSettings } from "./delete-account-settings.tsx";
+import { InviteSettings } from "./invite-settings.tsx";
 
 import { LegalLinks } from "../../../components/legal-links.tsx";
 
@@ -93,6 +94,7 @@ export function DeviceSettings({
 				signedOut={logout}
 			/>
 		),
+		invites: server.supportsInvites && <InviteSettings server={server} />,
 	};
 	const visible = sections.filter(
 		({ kind }) => kind === "devices" || content[kind],

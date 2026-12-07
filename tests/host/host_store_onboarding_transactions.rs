@@ -205,14 +205,15 @@ fn new_accounts_reject_address_shaped_usernames() -> TestResult {
         store.onboarding(&key, &PIN).signup_begin(
             "new@example.test",
             "owner@example.test",
-            PASSWORD
+            PASSWORD,
+            None
         ),
         Err(Error::Invalid("Usernames cannot contain @"))
     ));
     assert!(matches!(
         store
             .onboarding(&key, &PIN)
-            .signup_begin("new@example.test", "bad name ", PASSWORD),
+            .signup_begin("new@example.test", "bad name ", PASSWORD, None),
         Err(Error::Invalid("Invalid username"))
     ));
     let mut tx = db.transaction()?;
