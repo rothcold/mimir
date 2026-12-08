@@ -89,7 +89,7 @@ class PairStore:
     def _check_root(self):
         info = self.root.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError('Rothcold pairing state directory is not private')
+            raise ValueError('Mimir pairing state directory is not private')
 
     def _open(self, path, flags):
         fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
@@ -97,7 +97,7 @@ class PairStore:
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
                 or stat.S_IMODE(info.st_mode) != 0o600):
             os.close(fd)
-            raise ValueError('Rothcold pairing state file is not private')
+            raise ValueError('Mimir pairing state file is not private')
         return fd
 
     @contextmanager
@@ -115,13 +115,13 @@ class PairStore:
         with os.fdopen(self._open(path, os.O_RDONLY), 'rb') as stream:
             body = stream.read(STATE_LIMIT + 1)
         if len(body) > STATE_LIMIT:
-            raise ValueError('Invalid Rothcold pairing state')
+            raise ValueError('Invalid Mimir pairing state')
         try:
             value = json.loads(body)
         except (ValueError, RecursionError):
-            raise ValueError('Invalid Rothcold pairing state') from None
+            raise ValueError('Invalid Mimir pairing state') from None
         if not isinstance(value, dict):
-            raise TypeError('Invalid Rothcold pairing state')
+            raise TypeError('Invalid Mimir pairing state')
         return value
 
     def _write(self, path, value):
@@ -139,10 +139,10 @@ class PairStore:
     def origins(self):
         config = self._read(self.settings)
         if set(config) != {'site_origin', 'integration_origin'}:
-            raise ValueError('Invalid Rothcold pairing release settings')
+            raise ValueError('Invalid Mimir pairing release settings')
         site, integration = config['site_origin'], config['integration_origin']
         if not isinstance(site, str) or not isinstance(integration, str):
-            raise TypeError('Invalid Rothcold pairing release origins')
+            raise TypeError('Invalid Mimir pairing release origins')
         return _https_origin(site), _https_origin(integration)
 
     def provision(self, site, integration):
@@ -155,7 +155,7 @@ class PairStore:
                 self._write(self.settings, {'site_origin': str(site), 'integration_origin': str(integration)})
             else:
                 if previous != (site, integration):
-                    raise ValueError('The profile already has a different Rothcold setup')
+                    raise ValueError('The profile already has a different Mimir setup')
 
     def snapshot(self):
         try:
@@ -171,7 +171,7 @@ class PairStore:
             fields = {'phase', 'code', 'expires', 'interval', 'next_poll', secret}
             if phase == 'candidate' and 'device_code' in state:
                 if not _printable(state['device_code'], 32, 512):
-                    raise ValueError('Invalid Rothcold pairing state')
+                    raise ValueError('Invalid Mimir pairing state')
                 fields.add('device_code')
             if (set(state) == fields
                     and isinstance(state['code'], str) and CODE.fullmatch(state['code'])
@@ -181,7 +181,7 @@ class PairStore:
                 return state
         elif state == {}:
             return state
-        raise ValueError('Invalid Rothcold pairing state')
+        raise ValueError('Invalid Mimir pairing state')
 
     def confirm(self, config):
         with self.locked():
@@ -221,14 +221,14 @@ class PairStore:
             if backoff is not None:
                 raise PairStartLimited(backoff)
             if not isinstance(result, dict):
-                raise TypeError('Invalid Rothcold pairing response')
+                raise TypeError('Invalid Mimir pairing response')
             code, device = result.get('user_code'), result.get('device_code')
             ttl, interval = result.get('expires_in'), result.get('interval')
             if (not isinstance(code, str) or not CODE.fullmatch(code) or not _printable(device, 32, 512)
                     or type(ttl) is not int or not 1 <= ttl <= 600
                     or type(interval) is not int or not 1 <= interval <= 60
                     or result.get('verification_uri_complete') != public_url(site, code)):
-                raise ValueError('Invalid Rothcold pairing response')
+                raise ValueError('Invalid Mimir pairing response')
             self._write(self.state, {'phase': 'pending', 'expires': now + ttl, 'interval': interval,
                                      'next_poll': ceil(time.time() + interval), 'code': code, 'device_code': device})
             return public_url(site, code), code

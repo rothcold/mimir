@@ -84,7 +84,7 @@ struct WorkspaceView: View {
             MeridianMark()
             if workspace.screen == .workspace {
                 Button { Task { await workspace.navigate(.directory) } } label: {
-                    Text("Rothcold Agent").font(.headline).foregroundStyle(palette.foreground)
+                    Text("Mimir").font(.headline).foregroundStyle(palette.foreground)
                         .lineLimit(2).minimumScaleFactor(0.75)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
@@ -97,7 +97,7 @@ struct WorkspaceView: View {
                 topButton("Inbox", icon: "tray", panel: .inbox)
                 topButton("Settings", icon: "gearshape", panel: .settings)
             } else {
-                Text("Rothcold Agent").font(.headline).foregroundStyle(palette.foreground)
+                Text("Mimir").font(.headline).foregroundStyle(palette.foreground)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
             }

@@ -43,11 +43,11 @@ def hosted_config():
     if mode == 'selfhost' and endpoint is None and token is None:
         return None
     if mode != 'hosted' or not _printable(token, 32, 512) or not isinstance(endpoint, str):
-        raise ValueError('Invalid Rothcold Agent connection settings')
+        raise ValueError('Invalid Mimir connection settings')
     try:
         origin = _https_origin(endpoint)
     except ValueError:
-        raise ValueError('Rothcold integration endpoint must be an HTTPS origin') from None
+        raise ValueError('Mimir integration endpoint must be an HTTPS origin') from None
     return IntegrationConfig(origin, token)
 
 
@@ -78,7 +78,7 @@ class HostedTransport:
         if connection is not None:
             headers[CONNECTION_HEADER] = connection
         elif route != 'connect':
-            raise ClientError('No active Rothcold integration connection')
+            raise ClientError('No active Mimir integration connection')
         return self.client.request(method, self.origin / 'integration/v1' / route,
                                    headers=headers, allow_redirects=False, **body)
 
@@ -87,7 +87,7 @@ class HostedTransport:
         result = await self.post('connect', body)
         connection = result.get('connection') if isinstance(result, dict) else None
         if not _printable(connection, 1, 512):
-            raise ClientError('Invalid Rothcold integration connection response')
+            raise ClientError('Invalid Mimir integration connection response')
         return connection
 
     async def post(self, route, data, connection=None):
@@ -98,25 +98,25 @@ class HostedTransport:
     def check_status(response: ClientResponse):
         if not 200 <= response.status < 300:
             response.raise_for_status()
-            raise ClientError('Unexpected Rothcold integration response status')
+            raise ClientError('Unexpected Mimir integration response status')
 
     @classmethod
     async def json_response(cls, response: ClientResponse):
         cls.check_status(response)
         if response.content_type != 'application/json':
-            raise ClientError('Invalid Rothcold integration response type')
+            raise ClientError('Invalid Mimir integration response type')
         body = await cls._bounded_body(response, JSON_LIMIT)
         try:
             return json.loads(body)
         except (ValueError, RecursionError):
-            raise ClientError('Invalid Rothcold integration response') from None
+            raise ClientError('Invalid Mimir integration response') from None
 
     def attachment(self, attachment_id, turn, connection):
         try:
             if str(UUID(attachment_id)) != attachment_id:
                 raise ValueError
         except (ValueError, TypeError, AttributeError):
-            raise ClientError('Invalid Rothcold attachment ID') from None
+            raise ClientError('Invalid Mimir attachment ID') from None
         return self.request('GET', 'attachments/' + attachment_id, connection=connection,
                             headers={TURN_HEADER: turn})
 
@@ -124,19 +124,19 @@ class HostedTransport:
     async def attachment_bytes(cls, response, size):
         cls.check_status(response)
         if response.content_length is not None and response.content_length != size:
-            raise ClientError('Incorrect Rothcold attachment size')
+            raise ClientError('Incorrect Mimir attachment size')
         data = await cls._bounded_body(response, size)
         if len(data) != size:
-            raise ClientError('Incorrect Rothcold attachment size')
+            raise ClientError('Incorrect Mimir attachment size')
         return bytes(data)
 
     @staticmethod
     async def _bounded_body(response, maximum):
         if response.content_length is not None and response.content_length > maximum:
-            raise ClientError('Rothcold integration response exceeds size limit')
+            raise ClientError('Mimir integration response exceeds size limit')
         data = bytearray()
         async for chunk in response.content.iter_chunked(65536):
             if len(data) + len(chunk) > maximum:
-                raise ClientError('Rothcold integration response exceeds size limit')
+                raise ClientError('Mimir integration response exceeds size limit')
             data.extend(chunk)
         return data

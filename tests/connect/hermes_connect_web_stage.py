@@ -121,7 +121,7 @@ class HermesConnectWebStageTest(unittest.TestCase):
             })
             for text in (SITE, INTEGRATION, 'separate trusted channel', 'sha256sum --check --strict',
                          'separate local terminal outside Hermes', 'Hermes venv Python',
-                         "provisions only the approved origins", 'Only explicit Allow/Replace in Rothcold grants workspace access'):
+                         "provisions only the approved origins", 'Only explicit Allow/Replace in Mimir grants workspace access'):
                 self.assertIn(text.encode(), guide)
             self.assertNotIn(b'gh release', guide)
             self.assertIn(b'trusted site\'s `/connect` page', guide)

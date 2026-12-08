@@ -21,13 +21,13 @@ def register(ctx):
         except FileNotFoundError:
             # Never attach an old pending request or grant to new origins.
             if store.state.exists() or store.state.is_symlink() or store.settings.is_symlink():
-                raise ValueError('Cannot bind existing Rothcold state to handtest.') from None
+                raise ValueError('Cannot bind existing Mimir state to handtest.') from None
             store.provision(*expected)
         else:
             if configured != expected:
                 # Migrate only this environment's unused IP binding, never a grant or pending request.
                 with store.locked():
                     if store.origins() != (_https_origin(SITE), _https_origin(PREVIOUS_CONNECTOR)) or store.snapshot():
-                        raise ValueError('The profile is configured for a different Rothcold environment or has pairing state.')
+                        raise ValueError('The profile is configured for a different Mimir environment or has pairing state.')
                     store._write(store.settings, {'site_origin': SITE, 'integration_origin': CONNECTOR})
     register_adapter(ctx)

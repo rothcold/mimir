@@ -42,7 +42,7 @@ async function emailCode(address) {
 	// Read the delivered RFC822 message, not Host metadata, logs, or SQL. Never log the code.
 	const message = await readFile(join(scratch, "mail", `${address}.eml`), "utf8");
 	const body = message.slice(message.indexOf("\r\n\r\n") + 4);
-	const code = /^Your Rothcold Host verification code is: (\d{8})\r?$/m.exec(body)?.[1];
+	const code = /^Your Mimir verification code is: (\d{8})\r?$/m.exec(body)?.[1];
 	assert.ok(code, "Missing verification code in the delivered message");
 	return code;
 }
@@ -308,7 +308,7 @@ async function main() {
 		await emailPage.getByRole("button", {name: "Request recovery code"}).click();
 		await expect(emailPage.getByText("If this address belongs", {exact: false})).toBeVisible();
 		await screens(emailPage, "password-recovery");
-		await expect.poll(async () => (await readFile(join(scratch, "mail", `${secondEmail}.eml`), "utf8")).includes("Subject: Reset your Rothcold Host password")).toBe(true);
+		await expect.poll(async () => (await readFile(join(scratch, "mail", `${secondEmail}.eml`), "utf8")).includes("Subject: Reset your Mimir password")).toBe(true);
 		const replacement = randomBytes(32).toString("base64url");
 		await emailPage.getByLabel("Verification code", {exact: true}).fill(await emailCode(secondEmail));
 		await emailPage.getByLabel("New password", {exact: true}).fill(replacement);

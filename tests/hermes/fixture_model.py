@@ -93,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
         results = [json.loads(m['content']) for m in history if m['role'] == 'tool']
         if 'WORKSPACE_FIXTURE_DENIED' in text:
             if results:
-                assert results == [{'error': 'Workspace management requires a live, admitted Rothcold owner turn.'}], results
+                assert results == [{'error': 'Workspace management requires a live, admitted Mimir owner turn.'}], results
                 return self.completion('Workspace denied by handler.', stream=stream)
             return self.completion(None, stream=stream, tool=(0, {'operation': 'create_category', 'name': 'Forbidden fixture'}))
         category = results[1].get('id') if len(results) > 1 else None

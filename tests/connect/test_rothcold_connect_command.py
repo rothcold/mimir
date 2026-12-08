@@ -42,7 +42,7 @@ class RothcoldConnectCommandTest(unittest.TestCase):
         source = object()
         with patch.object(connect_module, '_authorized_local_source', return_value=True):
             result = connect_command('', source=source, platform='local', session_id='session', session_key='key')
-        self.assertEqual(result, 'Please enter this verification code in your Rothcold Agent workspace.\nABCD-EFGH')
+        self.assertEqual(result, 'Please enter this verification code in your Mimir workspace.\nABCD-EFGH')
         self.assertEqual(len(PairStore.instances), 1)
         self.assertEqual(PairStore.instances[0].home, Path('/disposable/profile'))
 
@@ -87,7 +87,7 @@ class RothcoldConnectCommandTest(unittest.TestCase):
             connect_module, 'has_manual_config', return_value=True
         ):
             result = connect_command('', source=object(), platform='local', session_id='session', session_key='key')
-        self.assertEqual(result, 'Rothcold pairing is unavailable while manual adapter configuration is present.')
+        self.assertEqual(result, 'Mimir pairing is unavailable while manual adapter configuration is present.')
         self.assertEqual(PairStore.instances, [])
 
 

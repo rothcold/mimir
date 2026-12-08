@@ -507,7 +507,7 @@ tools:
             install(options | {'HERMES_SESSION_PLATFORM': 'telegram', 'HERMES_SESSION_CHAT_TYPE': 'dm',
                                'HERMES_SESSION_ACTOR_ID': 'other', 'HERMES_SESSION_USER_ID': 'owner'})
             assert 'profile do not match' in install(options | {'HERMES_SESSION_PROFILE': 'other'})
-            assert 'already uses manual Rothcold configuration' in install(options | {'ROTHCOLD_AGENT_MODE': 'hosted'})
+            assert 'already uses manual Mimir configuration' in install(options | {'ROTHCOLD_AGENT_MODE': 'hosted'})
             corrupt = TMP / 'tampered'
             corrupt.mkdir()
             (corrupt / wheel.name).write_bytes(wheel.read_bytes() + b'bad')
@@ -538,7 +538,7 @@ tools:
             manifest = plugin / 'plugin.yaml'
             original_manifest = manifest.read_bytes()
             manifest.write_bytes(original_manifest + b'# changed\n')
-            assert 'different Rothcold adapter' in install()
+            assert 'different Mimir adapter' in install()
             assert manifest.read_bytes() == original_manifest + b'# changed\n' and Authority.start == 0
             manifest.write_bytes(original_manifest)
             install(expected='Verified Hermes plugin installed and the current profile provisioned.')

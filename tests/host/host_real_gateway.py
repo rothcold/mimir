@@ -403,13 +403,13 @@ with running(model), running(https):
                       '  raise AssertionError("Invalid response accepted")\n'
                       'asyncio.run(test())')
     probe_environment = settings | {'PYTHONPATH': settings['PYTHONPATH'] + ':' + str(profile / 'plugins')}
-    subprocess.run([sys.executable, '-B', '-c', connect_probe, 'Unexpected Rothcold integration response status'],
+    subprocess.run([sys.executable, '-B', '-c', connect_probe, 'Unexpected Mimir integration response status'],
                    env=probe_environment, check=True, timeout=15)
     assert [r['status'] for r in host.requests] == [307], [(r['route'], r['status']) for r in host.requests]
     assert not host.bad_requests, host.bad_requests
     host.redirect = False
     host.oversized_json = True
-    subprocess.run([sys.executable, '-B', '-c', connect_probe, 'Rothcold integration response exceeds size limit'],
+    subprocess.run([sys.executable, '-B', '-c', connect_probe, 'Mimir integration response exceeds size limit'],
                    env=probe_environment, check=True, timeout=15)
     host.oversized_json = False
     assert first['state'] == second['state'] == 'queued'

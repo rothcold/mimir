@@ -78,7 +78,7 @@ export function App({
 					<div className="masthead-brand gate-brand">
 						<MeridianMark />
 						<span>
-							rothcold<small>Workspace</small>
+							mimir<small>Workspace</small>
 						</span>
 					</div>
 					<span className="sub">Private workspace</span>

@@ -297,7 +297,7 @@ struct SettingsView<ChangeServer: View>: View {
                 Text(verbatim: code).font(.body.monospaced().weight(.semibold)).textSelection(.enabled)
                     .accessibilityIdentifier("createdInvite")
                 Text("Copy or share it now: it is shown only once.").font(.caption).foregroundStyle(palette.mutedForeground)
-                ShareLink("Share invite", item: "Create your Rothcold account with invite code \(code)")
+                ShareLink("Share invite", item: "Create your Mimir account with invite code \(code)")
                     .buttonStyle(ActionStyle(palette: palette))
             }
             Button("Create invite") { Task { await workspace.createInvite() } }

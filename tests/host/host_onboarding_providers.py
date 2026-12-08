@@ -89,7 +89,7 @@ class Relay(socketserver.StreamRequestHandler):
                 message = BytesParser(policy=policy.default).parsebytes(data)
                 if (message['From'].addresses[0].addr_spec != SMTP_FROM
                         or message['To'].addresses[0].addr_spec != recipient
-                        or message['Subject'] not in {'Verify your Rothcold Host email', 'Reset your Rothcold Host password'}
+                        or message['Subject'] not in {'Verify your Mimir email', 'Reset your Mimir password'}
                         or message.get_content_type() != 'text/plain'):
                     self.reply('554 Unexpected MIME message')
                     return

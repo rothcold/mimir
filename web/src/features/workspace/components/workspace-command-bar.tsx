@@ -29,11 +29,11 @@ export function WorkspaceCommandBar({
 			<a
 				className="masthead-brand"
 				href={`#channel/${channel?.archived ? "general" : (channel?.id ?? "general")}`}
-				aria-label="Rothcold workspace"
+				aria-label="Mimir workspace"
 			>
 				<MeridianMark />
 				<span>
-					rothcold<small>Workspace</small>
+					mimir<small>Workspace</small>
 				</span>
 			</a>
 			<Breadcrumb className="workspace-path">

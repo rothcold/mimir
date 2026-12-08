@@ -204,16 +204,16 @@ async fn serve() -> io::Result<()> {
     let router = host_bridge::router(state.clone(), integration_host, trusted_peer_header);
     let service = Service::new_hosted(state, identity, onboarding);
     println!(
-        "Rothcold Agent hosted native Noise listening on {}",
+        "Mimir hosted native Noise listening on {}",
         native.local_addr()?
     );
     println!(
-        "Rothcold Agent hosted integration listening on {}",
+        "Mimir hosted integration listening on {}",
         integration.local_addr()?
     );
     if let Some((listener, _)) = &ws {
         println!(
-            "Rothcold Agent hosted browser Noise listening on {}",
+            "Mimir hosted browser Noise listening on {}",
             listener.local_addr()?
         );
     }

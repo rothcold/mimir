@@ -400,14 +400,14 @@ async fn run_selfhost() -> std::io::Result<()> {
         bridge,
     });
     let service = noise::Service::new(app.clone(), identity);
-    println!("Rothcold Agent adapter listening on {ORIGIN}");
+    println!("Mimir adapter listening on {ORIGIN}");
     println!(
-        "Rothcold Agent native Noise listening on {}",
+        "Mimir native Noise listening on {}",
         native.local_addr()?
     );
     if let Some((listener, _)) = &ws {
         println!(
-            "Rothcold Agent browser Noise listening on {}",
+            "Mimir browser Noise listening on {}",
             listener.local_addr()?
         );
     }

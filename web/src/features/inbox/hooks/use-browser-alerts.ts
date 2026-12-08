@@ -15,7 +15,7 @@ function showBrowserAlert(
 	id: string,
 	chat: string,
 ) {
-	const notice = new Notification("Rothcold Agent", {
+	const notice = new Notification("Mimir", {
 		body: "You have a new message.",
 		tag: `rothcold:${id}`,
 	});

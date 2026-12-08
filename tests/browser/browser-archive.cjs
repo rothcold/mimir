@@ -122,7 +122,7 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
     throw new Error(`Expected private notification ${tag}: ${JSON.stringify(diagnostic)}`, {cause:error});
   }
   assert.deepEqual(await page.evaluate((tag) => window.sentAlerts.filter(n => n.tag === tag).map(n => [n.title, n.body]), tag),
-                   [['Rothcold Agent', 'You have a new message.']]);
+                   [['Mimir', 'You have a new message.']]);
   await shot('inbox-preview', 390, 844, '.inbox-pane, .pane-scroll');
   await shot('inbox-preview', 1100, 800, '.inbox-pane, .pane-scroll');
   await sameThread.first().click();

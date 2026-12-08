@@ -1,4 +1,4 @@
-"""Entrypoint embedded in a separately attested Rothcold Hermes release zipapp."""
+"""Entrypoint embedded in a separately attested Mimir Hermes release zipapp."""
 
 import hashlib
 import json
@@ -114,7 +114,7 @@ def enable_verified_plugin(home, files):
         entry = plugins_cmd._find_plugin_entry(PACKAGE)
         if target.exists() or target.is_symlink():
             if entry is None or entry[4] != target or entry[5] != PACKAGE or not verified_plugin_tree(target, files):
-                raise SetupRefused('A different Rothcold adapter is already installed; nothing was replaced.')
+                raise SetupRefused('A different Mimir adapter is already installed; nothing was replaced.')
             if not plugin_is_enabled(target):
                 raise SetupRefused('Hermes has not enabled the verified adapter in this profile.')
             plugins_cmd._refuse_recalled_entry(entry)
@@ -141,7 +141,7 @@ def authorize_local_context(home):
         'HERMES_DELEGATED_CHILD_CONTEXT', 'HERMES_KANBAN_TASK', 'HERMES_CRON_SESSION',
         'HERMES_SESSION_PARENT_CHAT_ID', 'HERMES_SESSION_THREAD_ID',
     )):
-        raise SetupRefused('Rothcold setup is not allowed in delegated, background, or nested sessions.')
+        raise SetupRefused('Mimir setup is not allowed in delegated, background, or nested sessions.')
     if env.get('HERMES_SESSION_PLATFORM') not in (None, '', 'cli', 'local') or env.get('_HERMES_GATEWAY'):
         raise SetupRefused('Use the current profile’s authorized local Hermes installer outside the Gateway.')
     identity = identify_gateway(home, timeout=2)
@@ -159,20 +159,20 @@ def release_manifest(bootstrap):
                 raise ValueError
             manifest = json.loads(archive.read('manifest.json'))
     except (BadZipFile, OSError, KeyError, ValueError, RecursionError):
-        raise SetupRefused('Rothcold Hermes release manifest is missing or invalid.') from None
+        raise SetupRefused('Mimir Hermes release manifest is missing or invalid.') from None
     if not isinstance(manifest, dict) or set(manifest) != {
         'version', 'publisher', 'release', 'wheel', 'wheel_sha256', 'site_origin', 'integration_origin',
         'hermes_contract',
     }:
-        raise SetupRefused('Rothcold Hermes release manifest is missing or invalid.')
+        raise SetupRefused('Mimir Hermes release manifest is missing or invalid.')
     if (type(manifest['version']) is not int or manifest['version'] != 1 or manifest['publisher'] != PUBLISHER
             or manifest['release'] != RELEASE_TAG or manifest['wheel'] != RELEASE_WHEEL
             or manifest['hermes_contract'] != HERMES_CONTRACT):
-        raise SetupRefused('Rothcold Hermes release identity does not match.')
+        raise SetupRefused('Mimir Hermes release identity does not match.')
     if (not isinstance(manifest['wheel_sha256'], str) or not re.fullmatch(r'[0-9a-f]{64}', manifest['wheel_sha256'])
             or not all(isinstance(manifest[key], str) and len(manifest[key]) <= 512
                        for key in ('site_origin', 'integration_origin'))):
-        raise SetupRefused('Rothcold Hermes release manifest is missing or invalid.')
+        raise SetupRefused('Mimir Hermes release manifest is missing or invalid.')
     return manifest
 
 
@@ -191,10 +191,10 @@ def load_release(wheel):
     from hermes_cli.config import is_managed
     from hermes_constants import get_hermes_home
     if wheel.name != manifest['wheel'] or wheel.stat().st_size > 1024 * 1024:
-        raise SetupRefused('Rothcold adapter release artifact does not match.')
+        raise SetupRefused('Mimir adapter release artifact does not match.')
     data = wheel.read_bytes()
     if hashlib.sha256(data).hexdigest() != manifest['wheel_sha256']:
-        raise SetupRefused('Rothcold adapter release digest did not verify.')
+        raise SetupRefused('Mimir adapter release digest did not verify.')
     files = wheel_files(wheel, data)
     if is_managed():
         raise SetupRefused('This Hermes installation does not permit profile-local setup.')
@@ -216,7 +216,7 @@ def load_release(wheel):
     site = _https_origin(manifest['site_origin'])
     integration = _https_origin(manifest['integration_origin'])
     if site == integration:
-        raise SetupRefused('Rothcold site and connector origins must be separate.')
+        raise SetupRefused('Mimir site and connector origins must be separate.')
     return home, files, PairStore(home), site, integration, has_manual_config
 
 
@@ -246,12 +246,12 @@ def install(wheel):
     scope = set_secret_scope(build_profile_secret_scope(home), profile_home=str(home))
     try:
         if has_manual_config():
-            raise SetupRefused('This Hermes profile already uses manual Rothcold configuration; it was not changed.')
+            raise SetupRefused('This Hermes profile already uses manual Mimir configuration; it was not changed.')
     finally:
         reset_secret_scope(scope)
     with suppress(FileNotFoundError):
         if store.origins() != (site, integration):
-            raise SetupRefused('This Hermes profile already has a different Rothcold setup; it was not changed.')
+            raise SetupRefused('This Hermes profile already has a different Mimir setup; it was not changed.')
     enable_verified_plugin(home, files)
     store.provision(site, integration)
 
@@ -267,7 +267,7 @@ def main():
         return 1
     except Exception:  # noqa: BLE001 - redaction boundary for a program invoked by an agent tool
         # Do not print network/library exceptions or private files to tools, logs or the model.
-        print('Rothcold setup could not complete; check local permissions and verified HTTPS availability.',
+        print('Mimir setup could not complete; check local permissions and verified HTTPS availability.',
               file=sys.stderr)
         return 1
     print('Verified Hermes plugin installed and the current profile provisioned. Start the supported Hermes Gateway, then send /rothcold-connect in its local chat.')

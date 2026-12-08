@@ -41,7 +41,7 @@
 - 网络与 TLS：`URLSession`，默认尊重系统已安装的私有 CA 描述文件，禁止跳过证书校验，不发送 `Origin` 头。
 - 凭据与本地状态：仅将 `POST /api/login` 返回的 Bearer session 存入 iOS Keychain，不持久化 owner token；草稿、当前服务器配置与本地缓存存于 App 私有目录。
 - 编辑器与交互：使用原生多行文本输入配轻量 Markdown 快捷操作，不在移动端内嵌 TipTap WebView；保持附件上传最多 8 个、`503` 重试以及 `/` 命令提示行为与后端契约一致。
-- 媒体与系统能力：图片原图预览、音视频通过 `AVPlayer` 携带 `Authorization` 请求头 (或受控临时缓存) 支持 Range 播放；预留 iOS Share Extension 以支持从其他应用分享文本和文件到 Rothcold。
+- 媒体与系统能力：图片原图预览、音视频通过 `AVPlayer` 携带 `Authorization` 请求头 (或受控临时缓存) 支持 Range 播放；预留 iOS Share Extension 以支持从其他应用分享文本和文件到 Mimir。
 
 阶段二 (补齐 Android 原生)：
 
