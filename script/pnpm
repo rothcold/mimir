@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
 node=$(command -v node)
-[ "$("$node" -v)" = v24.13.0 ] || { echo 'Node v24.13.0 required' >&2; exit 1; }
+[ "$("$node" -v)" = v26.14.0 ] || { echo 'Node v26.14.0 required' >&2; exit 1; }
 if [ "${1:-}" = start ]; then
   [ "$#" -eq 1 ] || { echo 'start takes no arguments' >&2; exit 1; }
   cd "$root/web"

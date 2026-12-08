@@ -4,7 +4,7 @@ This is an operator-started handoff, not a deployment or the automatic, throwawa
 
 ## Stage only the gate's artifacts
 
-Dependencies: non-root Linux operator allowed to use the local default Docker Unix socket, cached `postgres:17`, `psql` and `pg_dump` 17 or newer, Python 3.11+, OpenSSL with strict verification, and the tested Node **24.13.0** executable. Commands use only the local default Docker Unix socket; the database has no TCP or publishing and the harness never pulls images. Choose a short, new absolute directory under an operator-owned private parent (not inside the live workspace). Keep private state on a local disk.
+Dependencies: non-root Linux operator allowed to use the local default Docker Unix socket, cached `postgres:17`, `psql` and `pg_dump` 17 or newer, Python 3.11+, OpenSSL with strict verification, and the tested Node **26.14.0** executable. Commands use only the local default Docker Unix socket; the database has no TCP or publishing and the harness never pulls images. Choose a short, new absolute directory under an operator-owned private parent (not inside the live workspace). Keep private state on a local disk.
 
 The gate owner provides a complete source commit SHA, a bundle and its manifest. The bundle is not another checkout, is not built by the operator harness, and has this layout:
 
