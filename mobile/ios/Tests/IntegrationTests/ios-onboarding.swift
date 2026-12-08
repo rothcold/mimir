@@ -27,7 +27,7 @@ extension IOSNoiseHarness {
         }
         await work.restoreSelection()
         try verify(work.screen == .signIn && work.supports(.hostedRegistrationV1), "pinned M3 peer")
-        await work.beginSignup(username: user, password: password, email: email)
+        await work.beginSignup(username: user, password: password, email: email, invite: "")
         try verify(work.onboarding.signupChallenge?.deliveryAccepted == true, "signup mail")
         await work.signInPassword(username: user, password: password, name: "Test phone")
         try verify(work.screen == .signIn, "no session before verification")

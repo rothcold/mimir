@@ -169,10 +169,6 @@ extension Workspace {
         }
     }
 
-    func loadInvites() async {
-        await use { api in onboarding.invites = try await api.invites() }
-    }
-
     func createInvite() async {
         await use { api in
             let created = try await api.createInvite()

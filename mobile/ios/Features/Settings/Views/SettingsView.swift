@@ -320,7 +320,6 @@ struct SettingsView<ChangeServer: View>: View {
             }
         }
         .disabled(workspace.busy)
-        .task { await workspace.loadInvites() }
     }
 
     private var deviceSection: some View {

@@ -196,6 +196,7 @@ extension Workspace {
             backends = try await api.backends()
             devices = try await api.devices()
             if isOfficialSession && supports(.hostedAccountMetadataV1) { onboarding.accountEmail = try await api.accountEmail() }
+            if invitesRequired { onboarding.invites = try await api.invites() }
             if agentPairingAvailable && !agentConnectionFailed { try await loadAgentConnection(api) }
             try await loadProfileAvatars(api)
         case .directory, .category: break
