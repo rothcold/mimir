@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run the host-podman/README.md deployment in a disposable Debian 13 system
 # container: rootless Podman with Quadlet under systemd, Caddy with a local CA,
-# a fake Google Drive (rclone alias), a backup, and a restore on empty volumes.
+# agent pairing, a fake Google Drive (rclone alias), a backup, and a restore on
+# empty volumes.
 # Needs Docker on Linux and network access to Debian, Docker Hub and Caddy's
 # package repository. Uses synthetic names, passwords and keys only.
 set -eu
@@ -145,6 +146,38 @@ case $upgrade in *' 101'*) ;; *) echo "Browser Noise upgrade failed: $upgrade" >
 [ "$(web --output /dev/null --write-out '%{http_code}' --request POST https://mimir-connect.rothcold.me/integration/v1/connect)" = 401 ]
 [ "$(web --output /dev/null --write-out '%{http_code}' https://mimir-connect.rothcold.me/connect.md)" = 404 ]
 
+<<<<<<< HEAD
+=======
+# Agent pairing (README "Agent pairing"): the README commands, then the routes through Caddy.
+as 'sh -eu' <<'EOF'
+guide=$(sha256sum ~/rothcold/releases/current/web/connect.md | cut -d' ' -f1)
+sed -i "s|^\(\s*\"pin\": \"[0-9a-f]\{64\}\"\)$|\1,\n\t\t\"pairing\": { \"version\": 1, \"origin\": \"https://mimir.rothcold.me\", \"guideSha256\": \"$guide\" }|" ~/rothcold/web.json
+[ "$(grep -c guideSha256 ~/rothcold/web.json)" = 1 ]
+echo ROTHCOLD_HOST_AGENT_PAIRING=1 >> ~/rothcold/host.env
+systemctl --user restart rothcold-host rothcold-web
+EOF
+root sed -i -e '/^\t#@pairing {$/,/^\t#}$/s/^\t#/\t/' -e '/^\t#handle @pairing {$/,/^\t#}$/s/^\t#/\t/' /etc/caddy/Caddyfile
+root grep -qxF "$(printf '\t@pairing {')" /etc/caddy/Caddyfile
+root caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
+root systemctl restart caddy
+guide=$(as 'sha256sum ~/rothcold/releases/current/web/connect.md' | cut -d' ' -f1)
+printf '{"type":"status"}\n' | native | grep -q '"agent_pairing_v1"'
+until web --fail --output /dev/null https://mimir.rothcold.me/connect.md 2>/dev/null; do sleep 1; done
+[ "$(web https://mimir.rothcold.me/connect.md | sha256sum | cut -d' ' -f1)" = "$guide" ]
+[ "$(web --output /dev/null --write-out '%{http_code}' https://mimir.rothcold.me/connect)" = 200 ]
+device=$(web --fail --request POST --header 'Content-Type: application/json' \
+    --data '{"platform":"hermes","instance_name":"Podman test"}' https://mimir-connect.rothcold.me/pair/v1/start |
+    python3 -c 'import json, sys
+started = json.load(sys.stdin)
+assert started["verification_uri_complete"].startswith("https://mimir.rothcold.me/connect#pair="), started
+assert started["expires_in"] == 600, started
+print(started["device_code"], started["interval"])')
+# Poll no sooner than the returned interval, as the connector does; an early poll gets 429.
+sleep $((${device#* } + 1))
+device=${device% *}
+[ "$(web --fail --request POST --header "Authorization: Bearer $device" --header 'Content-Type: application/json' \
+    --data '{}' https://mimir-connect.rothcold.me/pair/v1/poll)" = '{"status":"pending"}' ]
+
 # Operator CLI and auto-update registration.
 as 'podman exec rothcold-host rothcold-agent invite list' >/dev/null
 # The dry run asks Docker Hub for new images; retry a dropped connection.
@@ -206,4 +239,4 @@ as 'podman healthcheck run rothcold-host'
 printf '{"type":"status"}\n' | native | grep -q '"hosted_account_v1"'
 login
 
-echo "Rootless Podman deployment passed: Quadlet start, native login, Caddy routes, auto-update registration, PostgreSQL restart, backup and restore with the original pin and account ($release)."
+echo "Rootless Podman deployment passed: Quadlet start, native login, Caddy routes, agent pairing, auto-update registration, PostgreSQL restart, backup and restore with the original pin and account ($release)."

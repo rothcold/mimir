@@ -32,7 +32,7 @@ script/host-release
 scp -r host-podman dist/host-release/rothcold-host-<commit>.tar.gz ginnungagap:
 ```
 
-`script/host-release` stops if the binary needs a newer glibc than Debian 13 has. The archive contains `SHA256SUMS` for its files.
+`script/host-release` stops if the binary needs a newer glibc than Debian 13 has. The archive contains `SHA256SUMS` for its files and the Hermes connector guide `web/connect.md` (section 10).
 
 ## 2. Prepare the server
 
@@ -239,6 +239,45 @@ For GitHub sign-in as well, do the steps above, then:
 
 To change a secret later, create it again with `podman secret create --replace` and restart `rothcold-host`. The container reads secrets only when it starts.
 
+<<<<<<< HEAD
+=======
+
+## 10. Agent pairing (Connect Hermes)
+
+Pairing lets each user connect a Hermes agent from Settings, section 04 (Connect agent). It needs the published connector release [`hermes-connect-v1.0.0`](https://github.com/rothcold/mimir/releases/tag/hermes-connect-v1.0.0). That release is built for `https://mimir.rothcold.me` and `https://mimir-connect.rothcold.me`. If you change one of these names, publish a new connector release first.
+
+1. As `rothcold-host`, add the pairing entry to `~/rothcold/web.json`. The checksum is from the guide in the current release:
+
+   ```sh
+   guide=$(sha256sum ~/rothcold/releases/current/web/connect.md | cut -d' ' -f1)
+   sed -i "s|^\(\s*\"pin\": \"[0-9a-f]\{64\}\"\)$|\1,\n\t\t\"pairing\": { \"version\": 1, \"origin\": \"https://mimir.rothcold.me\", \"guideSha256\": \"$guide\" }|" ~/rothcold/web.json
+   grep -c guideSha256 ~/rothcold/web.json
+   ```
+
+   `grep` must print `1`. The command adds a line after the `pin` line of the file from section 4. If `grep` prints `0`, edit the file by hand: add `"pairing": { "version": 1, "origin": "https://mimir.rothcold.me", "guideSha256": "<checksum>" }` as the last member of the `official` object. The origin must be the same as `ROTHCOLD_WEB_ORIGIN`.
+2. Turn on pairing in the server and restart both units:
+
+   ```sh
+   echo ROTHCOLD_HOST_AGENT_PAIRING=1 >> ~/rothcold/host.env
+   systemctl --user restart rothcold-host rothcold-web
+   ```
+
+   If `rothcold-web` does not start, read `journalctl --user -u rothcold-web -e`. A missing guide or an incorrect checksum stops it.
+3. As your login user, open the Caddyfile with `sudoedit /etc/caddy/Caddyfile`. Under `mimir-connect.rothcold.me`, remove the `#` from each line of the `@pairing` matcher and of the `handle @pairing` block. Then:
+
+   ```sh
+   sudo caddy validate --config /etc/caddy/Caddyfile
+   sudo systemctl restart caddy
+   curl -s https://mimir.rothcold.me/connect.md | sha256sum
+   ```
+
+   The last command must print the checksum from step 1.
+4. Sign in at `https://mimir.rothcold.me`. Settings shows section 04 with Connect Hermes.
+
+To connect an agent, the user follows `https://mimir.rothcold.me/connect.md`. The Hermes operator verifies and installs the connector release outside Hermes chat and starts the Gateway. Then the user sends `/mimir-connect` in Hermes chat, enters the code in Mimir and selects Allow connection.
+
+To turn pairing off, remove the `ROTHCOLD_HOST_AGENT_PAIRING` line and the `pairing` entry, put the `#` back in the Caddyfile and restart the three services. Settings then hides section 04, including Disconnect for agents that are already connected.
+
 ## Daily operation
 
 All commands as `rothcold-host`.
@@ -266,6 +305,9 @@ systemctl --user start rothcold-backup      # a schema upgrade cannot be undone 
 R=rothcold-host-<new commit>
 tar -C ~/rothcold/releases -xzf ~/$R.tar.gz
 (cd ~/rothcold/releases/$R && sha256sum --quiet -c SHA256SUMS)
+# With pairing on (section 10): use the guide of the new release.
+guide=$(sha256sum ~/rothcold/releases/$R/web/connect.md | cut -d' ' -f1)
+sed -i "s/\"guideSha256\": *\"[0-9a-f]*\"/\"guideSha256\": \"$guide\"/" ~/rothcold/web.json
 ln -sfn "$(readlink ~/rothcold/releases/current)" ~/rothcold/releases/previous
 ln -sfn $R ~/rothcold/releases/current
 cd ~/rothcold/releases/current

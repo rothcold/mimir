@@ -12,6 +12,7 @@ This guide maps the repository for people who read or change the code. It explai
 | `mobile/core/` | Shared Rust product rules, exposed to Swift through UniFFI. |
 | `hermes-adapter/` | Python Hermes platform adapter. Only `mimir/` is the package. Connector guides for agents and operators also live here. |
 | `hermes-compose/` | Docker Compose setup for hand tests against a Hermes Gateway. |
+| `host-podman/` | Hosted deployment on one Debian server: rootless Podman units, Caddy and backups. `script/host-release` builds its release and `script/test-host-podman` tests it. |
 | `script/` | Entry points for build, test, staging and iOS work. |
 | `tests/` | Cross-platform test drivers, fixtures and Rust integration tests. |
 | `docs/` | Protocol contracts, runbooks, architecture decisions and release plans. |
