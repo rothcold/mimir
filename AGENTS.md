@@ -1,5 +1,8 @@
 # rothcold-agent
 
+- Before changing a component, read its local guide as well as this file: [Web](web/AGENTS.md), [Rust server](server/AGENTS.md), [Rust mobile core](mobile/core/AGENTS.md), [iPhone](mobile/ios/AGENTS.md), or [Hermes adapter](hermes-adapter/AGENTS.md). For changes across components, read each affected guide. Local rules supplement the repository contracts below.
+- When adding or explicitly upgrading a dependency, use the owning component's package manager to select the latest stable version compatible with its toolchain and pinned contracts. Record the manifest and lockfile changes together; do not hand-edit lockfiles. For routine installs and builds, use the committed locks without upgrading unrelated packages.
+
 - For UI changes, use the visible Meridian frames in [web.pen](designs/web.pen) and [mobile.pen](designs/mobile.pen), not the archives. Edit [theme.json](designs/theme.json), run `script/ui-theme`, then `script/ui-theme --check`. Use [COLORS.md](COLORS.md) for registry sources, component mapping and platform differences. Use `assets/brand/icon-{light,dark}.svg` for the Meridian mark; the browser and iOS asset catalog reference those files. Regenerate the opaque 1024 px launcher PNGs when the mark changes.
 - Keep `main` as the default branch. Tag releases earlier than v1.0.0 on `main`. Target `release/v1.0.0` for feature and fix pull requests intended for v1.0.0.
 
