@@ -1,0 +1,240 @@
+#!/bin/sh
+# Run the host-podman/README.md deployment in a disposable Debian 13 system
+# container: rootless Podman with Quadlet under systemd, Caddy with a local CA,
+# agent pairing, a fake Google Drive (rclone alias), a backup, and a restore on
+# empty volumes.
+# Needs Docker on Linux and network access to Debian, Docker Hub and Caddy's
+# package repository. Uses synthetic names, passwords and keys only.
+set -eu
+cd "$(dirname "$0")/.."
+[ "$(uname -s)" = Linux ] || { echo 'Run this test on Linux.' >&2; exit 1; }
+
+image=rothcold-host-podman-test:trixie
+box=rothcold-host-podman-test-$$
+home_volume=$box-home
+user=rothcold-host
+
+cleanup() {
+    docker rm -f "$box" >/dev/null 2>&1 || :
+    docker volume rm "$home_volume" >/dev/null 2>&1 || :
+    rm -rf "$scratch"
+}
+scratch=$(mktemp -d)
+trap cleanup EXIT INT TERM
+
+archive=${ROTHCOLD_HOST_RELEASE:-$(script/host-release | tail -1)}
+release=$(basename "$archive" .tar.gz)
+cargo build --locked --release --manifest-path server/Cargo.toml --target-dir server/target --example noise-fixture
+fixture=server/target/release/examples/noise-fixture
+
+docker build --quiet --tag "$image" - >/dev/null <<'EOF'
+FROM docker.io/library/debian:trixie
+RUN apt-get update && apt-get install --yes --no-install-recommends \
+      systemd systemd-sysv dbus dbus-user-session libpam-systemd systemd-container \
+      podman uidmap passt catatonit restic rclone sudo curl socat ca-certificates gnupg \
+      debian-keyring debian-archive-keyring apt-transport-https \
+ && curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg \
+ && curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' >/etc/apt/sources.list.d/caddy-stable.list \
+ && chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list \
+ && apt-get update && apt-get install --yes caddy && systemctl disable caddy \
+ && touch /etc/subuid /etc/subgid && rm -rf /var/lib/apt/lists/*
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
+EOF
+
+docker volume create "$home_volume" >/dev/null
+docker run --detach --name "$box" --hostname ginnungagap-test --privileged --cgroupns=private \
+    --tmpfs /run --tmpfs /run/lock --volume "$home_volume:/home" "$image" >/dev/null
+ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$box")
+root() { docker exec -i "$box" "$@"; }
+until root systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do sleep 1; done
+
+# Step: service user (README "Service user").
+root useradd --create-home --shell /bin/bash "$user"
+root grep -q "^$user:" /etc/subuid
+root loginctl enable-linger "$user"
+uid=$(root id -u "$user")
+until root test -S "/run/user/$uid/bus"; do sleep 1; done
+as() {
+    docker exec -i --user "$user" --workdir "/home/$user" \
+        --env XDG_RUNTIME_DIR="/run/user/$uid" --env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+        --env HOME="/home/$user" "$box" sh -euc "$@"
+}
+[ "$(as 'podman info --format {{.Host.Security.Rootless}}')" = true ]
+
+# Step: copy the deployment files and the release (README "Install the files").
+docker cp host-podman "$box:/home/$user/host-podman"
+docker cp "$archive" "$box:/home/$user/$release.tar.gz"
+root chown -R "$user:$user" "/home/$user"
+as "
+mkdir -p ~/rothcold/releases ~/rothcold/secrets ~/.config/containers/systemd ~/.config/systemd/user
+chmod 700 ~/rothcold ~/rothcold/secrets
+tar -C ~/rothcold/releases -xzf ~/$release.tar.gz
+cd ~/rothcold/releases/$release && sha256sum --quiet -c SHA256SUMS
+ln -sfn $release ~/rothcold/releases/current
+ln -sfn $release ~/rothcold/releases/previous
+cp -R ~/host-podman/bin ~/host-podman/postgres-init ~/rothcold/
+cp ~/host-podman/quadlet/* ~/.config/containers/systemd/
+cp ~/host-podman/systemd/* ~/.config/systemd/user/
+install -m 0600 ~/host-podman/config/host.env.example ~/rothcold/host.env
+install -m 0600 ~/host-podman/config/web.env.example ~/rothcold/web.env
+install -m 0600 ~/host-podman/config/backup.env.example ~/rothcold/backup.env
+cp ~/host-podman/config/web.json.example ~/rothcold/web.json
+sed -i 's/^ROTHCOLD_NOISE_NATIVE_BIND=.*/ROTHCOLD_NOISE_NATIVE_BIND=$ip:8768/' ~/rothcold/host.env
+"
+
+# Step: secrets (README "Secrets").
+as '
+random() { head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n"; }
+random | podman secret create rothcold-pg-superuser - >/dev/null
+app=$(random)
+printf %s "$app" | podman secret create rothcold-pg-app - >/dev/null
+printf "host=/var/run/postgresql user=rothcold_host dbname=rothcold password=%s" "$app" |
+    podman secret create rothcold-host-database-url - >/dev/null
+random >~/rothcold/secrets/restic-password
+'
+
+# Step: server image, Noise identity and Web pin (README "First start").
+as "
+cd ~/rothcold/releases/$release
+podman build --quiet --tag localhost/rothcold-host:$release . >/dev/null
+podman tag localhost/rothcold-host:$release localhost/rothcold-host:current
+"
+pin=$(as 'podman run --rm --network=none --env-file ~/rothcold/host.env --volume rothcold-host-state:/var/lib/rothcold localhost/rothcold-host:current noise-pin' | tr -d '[:space:]')
+echo "$pin" | grep -qE '^[0-9a-f]{64}$'
+as "sed -i 's/REPLACE_WITH_NOISE_PIN/$pin/' ~/rothcold/web.json"
+as '
+systemctl --user daemon-reload
+systemctl --user start rothcold-postgres.service rothcold-host.service rothcold-web.service
+systemctl --user is-active rothcold-postgres.service rothcold-host.service rothcold-web.service >/dev/null
+systemctl --user enable --now podman-auto-update.timer >/dev/null 2>&1
+systemctl --user is-active --quiet podman-auto-update.timer
+'
+printf 'synthetic-owner-passphrase-1\nsynthetic-owner-passphrase-1\n' |
+    as 'podman exec -i rothcold-host rothcold-agent create-account fixture-owner' >/dev/null
+as 'podman healthcheck run rothcold-host'
+
+# Native Noise: status and password login.
+pin_bytes=$(python3 -c "import sys; print(list(bytes.fromhex(sys.argv[1])))" "$pin")
+# The test client accepts only loopback addresses: relay to the public bind in the box.
+docker cp "$fixture" "$box:/usr/local/bin/noise-fixture"
+docker exec --detach "$box" socat TCP-LISTEN:18768,bind=127.0.0.1,reuseaddr,fork "TCP:$ip:8768"
+native() { root /usr/local/bin/noise-fixture 127.0.0.1:18768 "$pin"; }
+printf '{"type":"status"}\n' | native | grep -q '"hosted_account_v1"'
+login() {
+    printf '{"type":"login_native_password","pin":%s,"username":"fixture-owner","password":"synthetic-owner-passphrase-1","name":"Podman test"}\n' "$pin_bytes" |
+        native | grep -q '"native_login"'
+}
+login
+
+# Caddy with the README Caddyfile, a local CA instead of ACME.
+as 'cat ~/host-podman/config/Caddyfile.example' |
+    sed 's/^{$/{\n\tlocal_certs\n\tskip_install_trust/' | root sh -c 'cat >/etc/caddy/Caddyfile'
+root caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
+root systemctl start caddy
+until root test -s /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt; do sleep 1; done
+root cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt >"$scratch/ca.crt"
+web() { curl --silent --show-error --cacert "$scratch/ca.crt" --resolve "mimir.rothcold.me:443:$ip" --resolve "mimir-connect.rothcold.me:443:$ip" "$@"; }
+until web --fail --output /dev/null https://mimir.rothcold.me/release.json 2>/dev/null; do sleep 1; done
+[ "$(web --output /dev/null --write-out '%{http_code}' https://mimir.rothcold.me/)" = 200 ]
+web https://mimir.rothcold.me/backends.json | grep -q "$pin"
+[ "$(web --output /dev/null --write-out '%{http_code}' --request POST https://mimir.rothcold.me/)" = 405 ]
+upgrade=$(web --http1.1 --max-time 5 --include --header 'Connection: Upgrade' --header 'Upgrade: websocket' \
+    --header 'Sec-WebSocket-Version: 13' --header 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    --header 'Origin: https://mimir.rothcold.me' https://mimir.rothcold.me/noise/official 2>/dev/null | head -1 || :)
+case $upgrade in *' 101'*) ;; *) echo "Browser Noise upgrade failed: $upgrade" >&2; exit 1 ;; esac
+[ "$(web --output /dev/null --write-out '%{http_code}' --request POST https://mimir-connect.rothcold.me/integration/v1/connect)" = 401 ]
+[ "$(web --output /dev/null --write-out '%{http_code}' https://mimir-connect.rothcold.me/connect.md)" = 404 ]
+
+# Agent pairing (README "Agent pairing"): the README commands, then the routes through Caddy.
+as 'sh -eu' <<'EOF'
+guide=$(sha256sum ~/rothcold/releases/current/web/connect.md | cut -d' ' -f1)
+sed -i "s|^\(\s*\"pin\": \"[0-9a-f]\{64\}\"\)$|\1,\n\t\t\"pairing\": { \"version\": 1, \"origin\": \"https://mimir.rothcold.me\", \"guideSha256\": \"$guide\" }|" ~/rothcold/web.json
+[ "$(grep -c guideSha256 ~/rothcold/web.json)" = 1 ]
+echo ROTHCOLD_HOST_AGENT_PAIRING=1 >> ~/rothcold/host.env
+systemctl --user restart rothcold-host rothcold-web
+EOF
+root sed -i -e '/^\t#@pairing {$/,/^\t#}$/s/^\t#/\t/' -e '/^\t#handle @pairing {$/,/^\t#}$/s/^\t#/\t/' /etc/caddy/Caddyfile
+root grep -qxF "$(printf '\t@pairing {')" /etc/caddy/Caddyfile
+root caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
+root systemctl restart caddy
+guide=$(as 'sha256sum ~/rothcold/releases/current/web/connect.md' | cut -d' ' -f1)
+printf '{"type":"status"}\n' | native | grep -q '"agent_pairing_v1"'
+until web --fail --output /dev/null https://mimir.rothcold.me/connect.md 2>/dev/null; do sleep 1; done
+[ "$(web https://mimir.rothcold.me/connect.md | sha256sum | cut -d' ' -f1)" = "$guide" ]
+[ "$(web --output /dev/null --write-out '%{http_code}' https://mimir.rothcold.me/connect)" = 200 ]
+device=$(web --fail --request POST --header 'Content-Type: application/json' \
+    --data '{"platform":"hermes","instance_name":"Podman test"}' https://mimir-connect.rothcold.me/pair/v1/start |
+    python3 -c 'import json, sys
+started = json.load(sys.stdin)
+assert started["verification_uri_complete"].startswith("https://mimir.rothcold.me/connect#pair="), started
+assert started["expires_in"] == 600, started
+print(started["device_code"], started["interval"])')
+# Poll no sooner than the returned interval, as the connector does; an early poll gets 429.
+sleep $((${device#* } + 1))
+device=${device% *}
+[ "$(web --fail --request POST --header "Authorization: Bearer $device" --header 'Content-Type: application/json' \
+    --data '{}' https://mimir-connect.rothcold.me/pair/v1/poll)" = '{"status":"pending"}' ]
+
+# Operator CLI and auto-update registration.
+as 'podman exec rothcold-host rothcold-agent invite list' >/dev/null
+# The dry run asks Docker Hub for new images; retry a dropped connection.
+for _ in 1 2 3; do
+    as 'podman auto-update --dry-run --format "{{.Unit}} {{.Policy}}"' >"$scratch/auto-update" && break
+    sleep 10
+done
+grep -q 'rothcold-postgres.service registry' "$scratch/auto-update"
+grep -q 'rothcold-web.service registry' "$scratch/auto-update"
+
+# A PostgreSQL restart (as by auto-update) restarts the server, which comes back healthy.
+as '
+before=$(podman inspect --format "{{.State.StartedAt}}" rothcold-host)
+systemctl --user restart rothcold-postgres.service
+for _ in $(seq 180); do
+    systemctl --user is-active --quiet rothcold-host.service && break
+    sleep 1
+done
+systemctl --user is-active --quiet rothcold-host.service ||
+    { systemctl --user status --no-pager rothcold-host.service >&2; exit 1; }
+[ "$(podman inspect --format "{{.State.StartedAt}}" rothcold-host)" != "$before" ]
+'
+as 'podman healthcheck run rothcold-host'
+login
+
+# Backups to a fake Google Drive (README "Backups").
+as '
+mkdir -p ~/fake-drive
+rclone config create gdrive alias remote="$HOME/fake-drive" >/dev/null
+set -a; . ~/rothcold/backup.env; set +a
+RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password restic init --quiet
+systemctl --user daemon-reload
+systemctl --user enable --now rothcold-backup.timer rothcold-ledger-sync.timer >/dev/null 2>&1
+systemctl --user start rothcold-backup.service
+test -f ~/fake-drive/rothcold/ledger/deleted-accounts
+RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password restic snapshots --quiet --tag rothcold | grep -q rothcold
+'
+
+# Restore on empty volumes (README "Restore").
+as '
+systemctl --user stop rothcold-web.service rothcold-host.service rothcold-postgres.service
+podman volume rm rothcold-host-state rothcold-pgdata rothcold-pgsocket >/dev/null
+set -a; . ~/rothcold/backup.env; set +a
+export RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password
+rm -rf ~/rothcold/restore
+podman unshare restic restore latest --quiet --tag rothcold --target ~/rothcold/restore
+systemctl --user start rothcold-postgres.service
+podman exec -i rothcold-postgres sh -c "PGPASSWORD=\$(cat /run/secrets/rothcold-pg-app) exec pg_restore --host=/var/run/postgresql --username=rothcold_host --dbname=rothcold --no-owner --no-privileges --exit-on-error" \
+    <~/rothcold/restore/home/rothcold-host/rothcold/backup-staging/rothcold.pgdump
+podman run --rm --entrypoint /bin/true --volume rothcold-host-state:/var/lib/rothcold localhost/rothcold-host:current
+state=$(podman volume inspect --format "{{.Mountpoint}}" rothcold-host-state)
+podman unshare cp -a "$HOME/rothcold/restore$state/data/." "$state/data/"
+podman unshare rclone copyto "$ROTHCOLD_LEDGER_REMOTE/deleted-accounts" "$state/ledger/deleted-accounts"
+podman unshare sh -c "chown 10001:10001 \"\$1\" && chmod 0600 \"\$1\"" sh "$state/ledger/deleted-accounts"
+podman unshare rm -rf ~/rothcold/restore
+systemctl --user start rothcold-host.service rothcold-web.service
+'
+as 'podman healthcheck run rothcold-host'
+printf '{"type":"status"}\n' | native | grep -q '"hosted_account_v1"'
+login
+
+echo "Rootless Podman deployment passed: Quadlet start, native login, Caddy routes, agent pairing, auto-update registration, PostgreSQL restart, backup and restore with the original pin and account ($release)."

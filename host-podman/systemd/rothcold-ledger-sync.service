@@ -1,0 +1,6 @@
+[Unit]
+Description=Copy the Rothcold deletion ledger off the server
+
+[Service]
+Type=oneshot
+ExecStart=%h/rothcold/bin/rothcold-ledger-sync

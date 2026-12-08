@@ -1,0 +1,29 @@
+#!/bin/sh
+# Build the Hosted server and Web edge, and pack one release for host-podman/.
+# Output: dist/host-release/rothcold-host-<commit>.tar.gz
+set -eu
+cd "$(dirname "$0")/.."
+cargo build --locked --release --manifest-path server/Cargo.toml --target-dir server/target --bin rothcold-agent
+script/pnpm install --frozen-lockfile --ignore-scripts
+script/pnpm build
+
+binary=server/target/release/rothcold-agent
+# The server image is Debian 13 (glibc 2.41).
+glibc=$(objdump -T "$binary" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1)
+[ "$(printf '%s\nGLIBC_2.41\n' "$glibc" | sort -V | tail -1)" = GLIBC_2.41 ] ||
+    { echo "$binary needs $glibc; Debian 13 has GLIBC_2.41. Build in a Debian 13 container." >&2; exit 1; }
+
+name=rothcold-host-$(git rev-parse --short=12 HEAD)
+git diff --quiet HEAD -- || name=$name-dirty
+out=dist/host-release/$name
+rm -rf "$out" "$out.tar.gz"
+mkdir -p "$out/web"
+install -m 0755 "$binary" "$out/rothcold-agent"
+install -m 0644 LICENSE host-podman/Containerfile "$out/"
+install -m 0644 web/server.mjs web/deployment.mjs web/default-web-config.json "$out/web/"
+# The Hermes connector guide; the Web edge serves it only when web.json enables pairing.
+install -m 0644 hermes-adapter/connect.md "$out/web/connect.md"
+cp -R web/dist "$out/web/dist"
+(cd "$out" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum >SHA256SUMS)
+tar -C dist/host-release -czf "$out.tar.gz" "$name"
+echo "$out.tar.gz"

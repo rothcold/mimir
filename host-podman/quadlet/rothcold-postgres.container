@@ -1,0 +1,26 @@
+[Unit]
+Description=Rothcold PostgreSQL 17
+
+[Container]
+ContainerName=rothcold-postgres
+Image=docker.io/library/postgres:17
+AutoUpdate=registry
+# No network: the server reaches PostgreSQL only through the shared socket volume.
+Network=none
+Volume=rothcold-pgdata.volume:/var/lib/postgresql/data
+Volume=rothcold-pgsocket.volume:/var/run/postgresql
+Volume=%h/rothcold/postgres-init:/docker-entrypoint-initdb.d:ro
+Secret=rothcold-pg-superuser
+Secret=rothcold-pg-app
+Environment=POSTGRES_PASSWORD_FILE=/run/secrets/rothcold-pg-superuser
+Environment="POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256"
+HealthCmd=pg_isready --host=/var/run/postgresql --username=postgres
+HealthInterval=10s
+Notify=healthy
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target
