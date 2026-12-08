@@ -60,7 +60,7 @@ def check_existing_profiles():
                 try:
                     installed.register(None)
                 except ValueError as exc:
-                    assert 'Rothcold' in str(exc)
+                    assert 'Mimir' in str(exc)
                 else:
                     raise AssertionError(f'{case} was not refused')
                 original.assert_not_called()
@@ -85,7 +85,7 @@ def main():
     Authority.site, Authority.endpoint, Authority.mode = SITE, CONNECTOR, 'normal'
     options = dict(os.environ, SSL_CERT_FILE=str(TMP / 'ca.pem'), API_SERVER_KEY=API_TOKEN,
                    CUSTOM_API_KEY=secrets.token_urlsafe(24))
-    # Configure only the synthetic local model and the Gateway readiness observer. No Rothcold settings.
+    # Configure only the synthetic local model and the Gateway readiness observer. No Mimir settings.
     (PROFILE / 'config.yaml').write_text('''\
 telemetry:
   shared_metrics: {enabled: false, send: false, offer_version: 2}

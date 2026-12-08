@@ -135,9 +135,9 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         try:
             assert proc.stdout is not None
             self.assertEqual(await asyncio.wait_for(proc.stdout.readline(), 5),
-                             f'Rothcold Agent adapter listening on {ORIGIN}\n'.encode())
+                             f'Mimir adapter listening on {ORIGIN}\n'.encode())
             native = (await asyncio.wait_for(proc.stdout.readline(), 5)).decode().strip()
-            prefix = 'Rothcold Agent native Noise listening on '
+            prefix = 'Mimir native Noise listening on '
             self.assertTrue(native.startswith(prefix + '127.0.0.1:'))
             self.native = native.removeprefix(prefix)
             return proc

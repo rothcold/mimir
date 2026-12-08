@@ -329,5 +329,5 @@ server.on("upgrade", (req, socket, head) => {
 	upstream.end();
 });
 server.listen(port, "127.0.0.1", () =>
-	process.stdout.write(`Rothcold web listening for ${origin.origin}\n`),
+	process.stdout.write(`Mimir web listening for ${origin.origin}\n`),
 );

@@ -23,8 +23,8 @@ def smoke(binary, driver):
                 # The normal process reports its actual OS-assigned native address, not the identity.
                 adapter_line = server.stdout.readline().strip()
                 native_line = server.stdout.readline().strip()
-                assert adapter_line == 'Rothcold Agent adapter listening on http://127.0.0.1:8766'
-                addr = native_line.removeprefix('Rothcold Agent native Noise listening on ')
+                assert adapter_line == 'Mimir adapter listening on http://127.0.0.1:8766'
+                addr = native_line.removeprefix('Mimir native Noise listening on ')
                 assert addr.startswith('127.0.0.1:')
                 client = NoiseFixture(driver, addr, pin)
                 try:

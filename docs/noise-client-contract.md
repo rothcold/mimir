@@ -1,4 +1,4 @@
-# Rothcold Noise client contract v1
+# Mimir Noise client contract v1
 
 The normal server executable implements this contract. It does not serve client HTTP or media URLs. Both repository clients implement it; see the [Web](noise-web.md) and [iPhone](noise-ios.md) wiring guides. This contract is not a release or deployment approval.
 

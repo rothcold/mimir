@@ -5,14 +5,14 @@ def register(ctx):
 
     ctx.register_command(
         "rothcold-connect", handler=connect_command,
-        description="Start pairing this local Hermes profile with Rothcold",
+        description="Start pairing this local Hermes profile with Mimir",
     )
 
     ctx.register_tool(name=TOOL, toolset=TOOL, schema=SCHEMA, handler=invoke,
-                      description="Manage the live Rothcold workspace")
+                      description="Manage the live Mimir workspace")
 
     ctx.register_platform(
-        name="rothcold_agent", label="Rothcold Agent", adapter_factory=RothcoldAgent,
+        name="rothcold_agent", label="Mimir", adapter_factory=RothcoldAgent,
         check_fn=ready, validate_config=lambda config: ready(),
         # List both alternative credentials so the Gateway scrubs both from child environments.
         required_env=["ROTHCOLD_AGENT_ADAPTER_TOKEN", "ROTHCOLD_AGENT_INTEGRATION_TOKEN",
@@ -25,7 +25,7 @@ def register(ctx):
         display_overrides={"streaming": False},
         max_message_length=65536,
         platform_hint=(
-            "You are chatting via Rothcold Agent. Standard Markdown renders (headings, bold, italic, "
+            "You are chatting via Mimir. Standard Markdown renders (headings, bold, italic, "
             "strikethrough, lists, blockquotes, tables, inline code, fenced code blocks, and http/https links). "
             "There is no native file or media attachment channel: state absolute file paths in text instead of MEDIA: tags."
         ),

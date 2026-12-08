@@ -1,5 +1,5 @@
 name: rothcold_agent
-label: Rothcold Agent
+label: Mimir
 kind: platform
 version: 0.3.1
 description: Single-owner chat adapter on IPv4 loopback or outbound HTTPS.

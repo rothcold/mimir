@@ -150,7 +150,7 @@ impl Smtp {
     }
 
     pub(super) async fn send(&self, to: &str, code: &str) -> Result<(), ProviderError> {
-        self.send_code(to, code, "Verify your Rothcold Host email")
+        self.send_code(to, code, "Verify your Mimir email")
             .await
     }
 
@@ -166,7 +166,7 @@ impl Smtp {
             .to(Mailbox::new(None, to))
             .subject(subject)
             .header(ContentType::TEXT_PLAIN)
-            .body(format!("Your Rothcold Host verification code is: {code}\r\n\r\nIf you did not request this code, ignore this email.\r\n"))
+            .body(format!("Your Mimir verification code is: {code}\r\n\r\nIf you did not request this code, ignore this email.\r\n"))
             .map_err(|_| ProviderError)?;
         tokio::time::timeout(MAIL_TIMEOUT, self.transport.send(message))
             .await

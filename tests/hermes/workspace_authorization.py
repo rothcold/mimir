@@ -47,7 +47,7 @@ async def assert_workspace_authorization(adapter_post, proof):
     entered = asyncio.Event()
     actions = [{'operation': 'list'}, {'operation': 'list_categories'}, {'operation': 'list_threads', 'category_id': 'general'},
                {'operation': 'create_category', 'name': 'Unauthorized boundary fixture'}]
-    denied = {'error': 'Workspace management requires a live, admitted Rothcold owner turn.'}
+    denied = {'error': 'Workspace management requires a live, admitted Mimir owner turn.'}
 
     def rehydrate(*, platform=adapter.platform, chat_type='dm', internal=False, user_id='owner'):
         source = replace(original.source, platform=platform, chat_type=chat_type)

@@ -51,7 +51,7 @@ For hosted account mode, add an `official` configuration to the same Web stage. 
 {
   "defaultBackend": "official",
   "backends": {
-    "official": { "label": "Rothcold Host", "upstream": "https://host.example.net:9443/noise" }
+    "official": { "label": "Mimir Host", "upstream": "https://host.example.net:9443/noise" }
   },
   "official": { "version": 1, "backend": "official", "pin": "<64 lowercase hexadecimal characters>" }
 }

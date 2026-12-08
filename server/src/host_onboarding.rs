@@ -440,7 +440,7 @@ impl HostedOnboarding {
                     tokio::spawn(async move {
                         let _slot = slot;
                         if smtp
-                            .send_code(&address, &code, "Reset your Rothcold Host password")
+                            .send_code(&address, &code, "Reset your Mimir password")
                             .await
                             .is_err()
                         {

@@ -87,14 +87,14 @@ impl Workspace {
         stdout.read_line(&mut integration)?;
         let integration = integration
             .trim_end()
-            .strip_prefix("Rothcold Agent hosted integration listening on ")
+            .strip_prefix("Mimir hosted integration listening on ")
             .expect("hosted integration ready")
             .parse::<SocketAddr>()
             .map_err(io::Error::other)?;
         assert!(integration.ip().is_loopback());
         let addr = native
             .trim_end()
-            .strip_prefix("Rothcold Agent hosted native Noise listening on ")
+            .strip_prefix("Mimir hosted native Noise listening on ")
             .expect("normal hosted runtime ready")
             .parse()
             .map_err(io::Error::other)?;
@@ -102,7 +102,7 @@ impl Workspace {
         stdout.read_line(&mut browser)?;
         let browser = browser
             .trim_end()
-            .strip_prefix("Rothcold Agent hosted browser Noise listening on ")
+            .strip_prefix("Mimir hosted browser Noise listening on ")
             .expect("hosted browser ready")
             .parse::<SocketAddr>()
             .map_err(io::Error::other)?;

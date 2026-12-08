@@ -377,7 +377,7 @@ async fn smtp_exchange(
         }
         if let Some(value) = part
             .trim_end()
-            .strip_prefix("Your Rothcold Host verification code is: ")
+            .strip_prefix("Your Mimir verification code is: ")
         {
             code = Some(value.to_owned());
         }

@@ -32,7 +32,7 @@ OPERATIONS = {
 SCHEMA = {
     'name': TOOL,
     'description': (
-        'Manage categories and threads for the live Rothcold owner. Use list_categories for active category IDs and names. '
+        'Manage categories and threads for the live Mimir owner. Use list_categories for active category IDs and names. '
         'Use list_threads with category_id for active thread IDs and titles in that category, not message history. '
         'Both return at most 32 entries. Omit cursor on the first call; pass next_cursor to the same query until null. '
         'list gives the legacy combined directory. Use exact IDs for mutations; create_thread makes an empty named thread.'
@@ -52,7 +52,7 @@ SCHEMA = {
         'additionalProperties': False,
     },
 }
-DENIED = {'error': 'Workspace management requires a live, admitted Rothcold owner turn.'}
+DENIED = {'error': 'Workspace management requires a live, admitted Mimir owner turn.'}
 UNCERTAIN = {'error': 'Workspace request not confirmed. Check list before retrying; do not assume it failed.'}
 
 

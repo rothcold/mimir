@@ -111,13 +111,13 @@ def _document_cache_name(filename):
 
 def _connection_config():
     if get_scoped_secret('ROTHCOLD_AGENT_ALLOWED_USERS', '') != 'owner':
-        raise ValueError('Rothcold Agent requires owner-only Gateway access')
+        raise ValueError('Mimir requires owner-only Gateway access')
     hosted = hosted_config()
     if hosted is not None:
         return hosted, None
     token = get_scoped_secret('ROTHCOLD_AGENT_ADAPTER_TOKEN', '') or ''
     if not (32 <= len(token) <= 512 and token.isascii() and not any(c.isspace() for c in token)):
-        raise ValueError('Rothcold Agent adapter credentials are not configured')
+        raise ValueError('Mimir adapter credentials are not configured')
     return None, token
 
 
@@ -165,12 +165,12 @@ async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_fi
             if hosted is None:
                 raise ValueError
     except (OSError, TypeError, ValueError):
-        return {'error': 'Rothcold Agent adapter credentials are not configured'}
+        return {'error': 'Mimir adapter credentials are not configured'}
     if thread_id:
-        return {'error': 'Rothcold Agent does not support nested thread_id delivery'}
+        return {'error': 'Mimir does not support nested thread_id delivery'}
     target = str(chat_id or '').strip()
     if not target or not isinstance(message, str) or not 0 < len(message) <= RothcoldAgent.MAX_MESSAGE_LENGTH:
-        return {'error': 'Invalid chat_id or message length for Rothcold Agent'}
+        return {'error': 'Invalid chat_id or message length for Mimir'}
     pid = str(uuid4())
     payload = {'chat': target, 'id': pid, 'text': message}
     try:
@@ -188,13 +188,13 @@ async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_fi
                 response.raise_for_status()
                 await response.json()
     except (ClientError, TimeoutError):
-        return {'error': 'Rothcold platform did not confirm delivery'}
+        return {'error': 'Mimir platform did not confirm delivery'}
     return {'success': True, 'platform': 'rothcold_agent', 'chat_id': target, 'message_id': f'push:{pid}'}
 
 
 class RothcoldAgent(BasePlatformAdapter):
     MAX_MESSAGE_LENGTH = 65536
-    DEGRADED_STATUS_MESSAGE = 'Waiting for an authenticated Rothcold Gateway poll'
+    DEGRADED_STATUS_MESSAGE = 'Waiting for an authenticated Mimir Gateway poll'
 
     @property
     def send_path_degraded(self):
@@ -289,15 +289,15 @@ class RothcoldAgent(BasePlatformAdapter):
     async def _claim_post(self, route, data, *, claim):
         if self._hosted is None:
             if claim is not None or _hosted_delivery.get() is not None:
-                raise ClientError('Rothcold integration claim expired')
+                raise ClientError('Mimir integration claim expired')
             return await self.post(route, data)
         if (claim is None or self._hosted_claims.get(claim.turn) is not claim
                 or (route != 'final' and claim.connection != self._connection)):
-            raise ClientError('Rothcold integration claim expired')
+            raise ClientError('Mimir integration claim expired')
         if route != 'final':
             return await self._hosted.post(route, data, claim.connection)
         if claim.final_attempted:
-            raise ClientError('Rothcold integration final already attempted')
+            raise ClientError('Mimir integration final already attempted')
         claim.final_attempted = True
         try:
             return await self._hosted.post(route, data, claim.connection)
@@ -307,7 +307,7 @@ class RothcoldAgent(BasePlatformAdapter):
 
     async def _connected_post(self, connection, route, data):
         if self._hosted is None or self._connection != connection:
-            raise ClientError('Rothcold integration connection expired')
+            raise ClientError('Mimir integration connection expired')
         return await self._hosted.post(route, data, connection)
 
     async def _profile_avatar(self, image):
@@ -324,7 +324,7 @@ class RothcoldAgent(BasePlatformAdapter):
                    client.post(ORIGIN + '/adapter/avatar', data=data, headers=headers, allow_redirects=False))
         async with request as response:
             if response.status == 400:
-                log.warning('Rothcold rejected Hermes profile avatar')
+                log.warning('Mimir rejected Hermes profile avatar')
                 return None
             if self._hosted is not None:
                 item = await self._hosted.json_response(response)
@@ -352,7 +352,7 @@ class RothcoldAgent(BasePlatformAdapter):
                     payload['avatar'] = await self._profile_avatar(image)
                     await self.post('profile', payload)
         except (ClientError, OSError, TimeoutError):
-            log.warning('Rothcold did not confirm Hermes profile sync')
+            log.warning('Mimir did not confirm Hermes profile sync')
 
     async def _download_attachment(self, attachment_id, size):
         client = self.client
@@ -362,7 +362,7 @@ class RothcoldAgent(BasePlatformAdapter):
         hosted = self._hosted
         claim = _hosted_delivery.get()
         if hosted is not None and (claim is None or type(size) is not int or not 0 <= size <= FILE_LIMIT):
-            raise ClientError('Missing Rothcold attachment claim or invalid size')
+            raise ClientError('Missing Mimir attachment claim or invalid size')
         # Retry busy download slots only during staging, before handing the event to Hermes.
         delays = iter((0.1, 0.2, 0.4, 0.8, 0.8))
         while True:
@@ -370,7 +370,7 @@ class RothcoldAgent(BasePlatformAdapter):
                 request = client.get(url, allow_redirects=False)
             else:
                 if claim is None or claim.connection != self._connection:
-                    raise ClientError('Rothcold integration claim expired')
+                    raise ClientError('Mimir integration claim expired')
                 request = hosted.attachment(attachment_id, claim.turn, claim.connection)
             async with request as response:
                 delay = next(delays, None) if response.status == 503 else None
@@ -385,7 +385,7 @@ class RothcoldAgent(BasePlatformAdapter):
         for item in attachments:
             data = await self._download_attachment(item['id'], item['size'])
             if len(data) != item['size']:
-                raise ValueError('Incorrect Rothcold attachment size')
+                raise ValueError('Incorrect Mimir attachment size')
             mime, filename = item['mime'], item['filename']
             cache = MEDIA_CACHE.get(item['kind'])
             if cache is None:
@@ -447,7 +447,7 @@ class RothcoldAgent(BasePlatformAdapter):
                         try:
                             pairing.confirm(paired_config)
                         except (OSError, TypeError, ValueError):
-                            log.warning('Rothcold pairing confirmation could not be saved')
+                            log.warning('Mimir pairing confirmation could not be saved')
                         else:
                             paired_config = None
                     if row and row.get('sync_profile') is True:
@@ -481,14 +481,14 @@ class RothcoldAgent(BasePlatformAdapter):
                             if rejected is not None:
                                 pairing.reject(rejected)
                         except (OSError, TypeError, ValueError):
-                            log.warning('Rejected Rothcold credentials could not be cleared')
+                            log.warning('Rejected Mimir credentials could not be cleared')
                         await self._hosted.client.close()
                         self._hosted = self.client = paired_config = None
                     new_connection = True
                 except (OSError, TypeError, ValueError):
                     if pairing is None:
                         raise
-                    log.warning('Rothcold pairing state is unavailable')
+                    log.warning('Mimir pairing state is unavailable')
                     await asyncio.sleep(4)
                 await asyncio.sleep(1)
 
@@ -568,7 +568,7 @@ class RothcoldAgent(BasePlatformAdapter):
             await asyncio.wait({previous})
         claim = _hosted_delivery.get()
         if claim is not None and claim.connection != self._connection:
-            raise ClientError('Rothcold integration claim expired before delivery')
+            raise ClientError('Mimir integration claim expired before delivery')
         await self.handle_message(event)
         return getattr(event, '_gateway_accepted', False)
 
@@ -639,7 +639,7 @@ class RothcoldAgent(BasePlatformAdapter):
                                                  reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
 
     def _unconfirmed_send(self, operation):
-        error = f'Rothcold platform did not confirm {operation}'
+        error = f'Mimir platform did not confirm {operation}'
         if self._hosted is not None:
             # The pinned Gateway treats a lost/timed-out receipt as terminal,
             # unlike generic failures that trigger a second, plain-text send.
@@ -684,7 +684,7 @@ class RothcoldAgent(BasePlatformAdapter):
                 await self._claim_post('final', {'chat': chat, 'id': rid, 'text': streamed},
                                        claim=self._final_claim(chat, rid))
             except (ClientError, TimeoutError):
-                log.warning('Rothcold platform did not confirm deduped final delivery')
+                log.warning('Mimir platform did not confirm deduped final delivery')
 
     async def _post_push(self, chat_id, content):
         pid = str(uuid4())
@@ -692,7 +692,7 @@ class RothcoldAgent(BasePlatformAdapter):
             claim = _hosted_delivery.get()
             if claim is not None and (self._live_hosted_claim(claim.chat, claim=claim) is not claim
                                       or claim.connection != self._connection):
-                raise ClientError('Rothcold integration claim expired')
+                raise ClientError('Mimir integration claim expired')
             await self.post('push', {'chat': str(chat_id), 'id': pid, 'text': content})
         except (ClientError, TimeoutError):
             return self._unconfirmed_send('delivery')

@@ -163,13 +163,13 @@ async function main() {
 		await writeFile(webConfig, JSON.stringify({ defaultBackend: "official", backends: { official: { label: "Disposable Hosted Workspace", port: wsPort } }, official: { version: 1, backend: "official", pin } }), { mode: 0o600 });
 		const host = spawn(binary, [], { env, stdio: ["ignore", "pipe", "inherit"] });
 		children.push(host);
-		await ready(host, "Rothcold Agent hosted browser Noise listening");
+		await ready(host, "Mimir hosted browser Noise listening");
 		const web = spawn(process.execPath, ["web/server.mjs"], {
 			env: { HOME: home, ROTHCOLD_WEB_ORIGIN: origin, ROTHCOLD_WEB_PORT: String(webPort), ROTHCOLD_WEB_CONFIG: webConfig },
 			stdio: ["ignore", "pipe", "inherit"],
 		});
 		children.push(web);
-		await ready(web, "Rothcold web listening");
+		await ready(web, "Mimir web listening");
 		const test = spawn(process.execPath, ["tests/browser/browser-host.cjs"], {
 			env: {
 				HOME: home, PATH: process.env.PATH,

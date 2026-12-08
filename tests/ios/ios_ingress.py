@@ -54,8 +54,8 @@ def server(binary):
                     assert data, "normal server did not start; check that adapter port 8766 is free"
                     lines.extend(data)
                 adapter_line, native_line, *_ = lines.decode().splitlines()
-                assert adapter_line == "Rothcold Agent adapter listening on http://127.0.0.1:8766"
-                address = native_line.removeprefix("Rothcold Agent native Noise listening on ")
+                assert adapter_line == "Mimir adapter listening on http://127.0.0.1:8766"
+                address = native_line.removeprefix("Mimir native Noise listening on ")
                 assert address.startswith("127.0.0.1:")
                 yield {"IOS_NOISE_TEST_ADDRESS": address, "IOS_NOISE_TEST_PIN": pin, "IOS_NOISE_TEST_OWNER": owner}, adapter, workspace
             finally:

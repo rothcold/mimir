@@ -85,7 +85,7 @@ export function OrbitalPlate({
 			<span className="plot-caption">
 				{directory
 					? `Thread plot / ${String(directory.threads.length).padStart(2, "0")}`
-					: "Rothcold / Celestial index"}
+					: "Mimir / Celestial index"}
 			</span>
 			{points.map((chat, i) => (
 				<a
