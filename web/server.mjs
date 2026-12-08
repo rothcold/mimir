@@ -1,20 +1,28 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
+import { request as tlsRequest } from "node:https";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { deployment } from "./deployment.mjs";
 
-const config = JSON.parse(
-	await readFile(
-		process.env.ROTHCOLD_WEB_CONFIG ??
-			new URL("./default-web-config.json", import.meta.url),
-		"utf8",
-	),
+const configText = await readFile(
+	process.env.ROTHCOLD_WEB_CONFIG ??
+		new URL("./default-web-config.json", import.meta.url),
+	"utf8",
 );
+let config;
+try {
+	config = JSON.parse(configText);
+} catch {
+	throw new Error("Invalid Web configuration JSON");
+}
 const port = Number(process.env.ROTHCOLD_WEB_PORT ?? 8765);
 const publicOrigin =
 	process.env.ROTHCOLD_WEB_ORIGIN ?? `https://127.0.0.1:${port}`;
-const origin = new URL(publicOrigin);
+const origin = URL.parse(publicOrigin);
 if (
-	origin.protocol !== "https:" ||
+	origin?.protocol !== "https:" ||
 	origin.origin !== publicOrigin ||
 	!Number.isInteger(port) ||
 	port < 1 ||
@@ -24,58 +32,159 @@ if (
 		"Expected an exact public HTTPS origin and valid local web port",
 	);
 
-const targets = new Map();
-const backends = [];
-for (const [id, backend] of Object.entries(config.backends ?? {})) {
-	if (
-		!/^[a-z0-9-]{1,40}$/.test(id) ||
-		!backend ||
-		typeof backend.label !== "string" ||
-		!backend.label.trim() ||
-		backend.label.length > 80 ||
-		!Number.isInteger(backend.port) ||
-		backend.port < 1 ||
-		backend.port > 65535 ||
-		backend.port === port ||
-		backend.port === 8766 ||
-		targets.size >= 16
-	)
-		throw new Error("Invalid configured Noise backend");
-	const host = backend.host ?? `127.0.0.1:${backend.port}`;
-	if (
-		typeof host !== "string" ||
-		!/^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?$/.test(host)
-	)
-		throw new Error("Invalid configured Noise Host");
-	const path = `/noise/${id}`;
-	const scope = createHash("sha256")
-		.update(`${id}\n${host}\n${backend.port}`)
-		.digest("hex");
-	targets.set(path, { host, port: backend.port });
-	backends.push({ id, label: backend.label, path, scope });
-}
-if (!Object.hasOwn(config.backends ?? {}, config.defaultBackend))
-	throw new Error("Missing configured default Noise backend");
+const { targets, publicConfig, pairingGuideSha256, handtestSumsSha256 } =
+	deployment(config, port, publicOrigin);
+const sha256 = (body) => createHash("sha256").update(body).digest("hex");
 
 const assets = new Map();
-for (const [path, file, type] of [
-	["/", "index.html", "text/html; charset=utf-8"],
-	["/app.js", "app.js", "text/javascript; charset=utf-8"],
-	["/app.css", "app.css", "text/css; charset=utf-8"],
-	["/theme.js", "theme.js", "text/javascript; charset=utf-8"],
-	["/brand/icon-dark.svg", "brand/icon-dark.svg", "image/svg+xml"],
-	["/brand/icon-light.svg", "brand/icon-light.svg", "image/svg+xml"],
+const dist = fileURLToPath(new URL("./dist/", import.meta.url));
+const previous = process.env.ROTHCOLD_WEB_PREVIOUS_DIST;
+if (previous) {
+	if (!publicConfig.official || !isAbsolute(previous))
+		throw new Error(
+			"Previous Web dist requires an official site and an absolute path",
+		);
+	await loadRelease(previous, false);
+}
+const release = await loadRelease(dist, true);
+for (const [route, file] of [
+	["/", "index.html"],
+	...(publicConfig.official
+		? [
+				["/privacy", "privacy.html"],
+				["/terms", "terms.html"],
+			]
+		: []),
 ]) {
-	assets.set(path, {
-		type,
-		body: await readFile(new URL(`./dist/${file}`, import.meta.url)),
+	let html = await readFile(join(dist, file), "utf8");
+	for (const [path, versioned] of Object.entries(release))
+		html = html.replaceAll(`="${path}"`, `="${versioned}"`);
+	assets.set(route, {
+		type: "text/html; charset=utf-8",
+		body: html,
+		etag: publicConfig.official ? `"${sha256(html)}"` : undefined,
 	});
 }
-// This is public deployment configuration, never server status, discovery, a pin or a credential.
+if (publicConfig.official) {
+	const body = JSON.stringify({ version: 1, assets: release });
+	assets.set("/release.json", {
+		type: "application/json",
+		body,
+		etag: `"${sha256(body)}"`,
+	});
+}
+
+async function loadRelease(directory, current) {
+	const paths = {};
+	// Icons precede CSS so even a delayed stylesheet keeps the icons it was built with.
+	for (const [file, type] of [
+		["brand/icon-dark.svg", "image/svg+xml"],
+		["brand/icon-light.svg", "image/svg+xml"],
+		["app.css", "text/css; charset=utf-8"],
+		["app.js", "text/javascript; charset=utf-8"],
+		["theme.js", "text/javascript; charset=utf-8"],
+		["licenses.md", "text/plain; charset=utf-8"],
+	]) {
+		let body = await readFile(join(directory, file));
+		const path = `/${file}`;
+		if (current) assets.set(path, { type, body });
+		if (!publicConfig.official) continue;
+		if (file === "app.css") {
+			let css = body.toString("utf8");
+			for (const [icon, versioned] of Object.entries(paths))
+				css = css.replaceAll(icon, versioned);
+			body = Buffer.from(css);
+		}
+		const versioned = `/assets/${sha256(body)}${path}`;
+		paths[path] = versioned;
+		assets.set(versioned, { type, body, immutable: true });
+	}
+	return paths;
+}
+if (pairingGuideSha256) {
+	const body = await readFile(new URL("./connect.md", import.meta.url));
+	if (sha256(body) !== pairingGuideSha256)
+		throw new Error(
+			"The staged official agent setup guide does not match its trusted digest",
+		);
+	assets.set("/connect", assets.get("/"));
+	assets.set("/connect.md", { type: "text/markdown; charset=utf-8", body });
+}
+if (handtestSumsSha256) {
+	const prefix = "/downloads/hermes-connect-v1.0.0/";
+	const readDownload = (name) =>
+		readFile(new URL(`.${prefix}${name}`, import.meta.url));
+	const addDownload = (name, body) =>
+		assets.set(prefix + name, {
+			type: "application/octet-stream",
+			body,
+			attachment: name,
+		});
+	const sums = await readDownload("SHA256SUMS");
+	if (sha256(sums) !== handtestSumsSha256)
+		throw new Error(
+			"The staged Hermes handtest checksum list does not match its trusted digest",
+		);
+	let expected = "";
+	for (const name of [
+		"mimir-hermes-connect.pyz",
+		"hermes_mimir-1.0.0-py3-none-any.whl",
+		"manifest.json",
+	]) {
+		const body = await readDownload(name);
+		expected += `${sha256(body)}  ${name}\n`;
+		addDownload(name, body);
+	}
+	if (!sums.equals(Buffer.from(expected)))
+		throw new Error(
+			"The staged Hermes handtest files do not match the checksum list",
+		);
+	let manifest;
+	try {
+		manifest = JSON.parse(assets.get(`${prefix}manifest.json`).body);
+	} catch {
+		throw new Error("Invalid staged Hermes handtest manifest JSON");
+	}
+	if (manifest?.site_origin !== publicOrigin)
+		throw new Error(
+			"The staged Hermes handtest manifest is for another Web origin",
+		);
+	addDownload("SHA256SUMS", sums);
+}
+// This is Public deployment configuration, never business status, connector discovery or credentials.
 assets.set("/backends.json", {
 	type: "application/json; charset=utf-8",
-	body: JSON.stringify({ defaultBackend: config.defaultBackend, backends }),
+	body: JSON.stringify(publicConfig),
 });
+
+const githubIssuer = "https://github.com/login/oauth";
+const githubCallbackPath = "/auth/callback";
+
+function isGitHubCallback(target) {
+	if (!publicConfig.official) return false;
+	if (target === githubCallbackPath) return true;
+	const split = target.indexOf("?");
+	if (split < 0 || target.includes("#")) return false;
+	const path = target.slice(0, split);
+	if (path !== githubCallbackPath && path !== "/") return false;
+	const params = new URLSearchParams(target.slice(split + 1));
+	const [issuer, extraIssuer] = params.getAll("iss");
+	return (
+		(params.has("code") || params.has("error") || params.has("state")) &&
+		(issuer === undefined || issuer === githubIssuer) &&
+		extraIssuer === undefined &&
+		[...params.keys()].every((key) =>
+			[
+				"code",
+				"state",
+				"error",
+				"error_description",
+				"error_uri",
+				"iss",
+			].includes(key),
+		)
+	);
+}
 
 const only = (req, key, value) => {
 	const values = req.headersDistinct[key];
@@ -92,11 +201,31 @@ const server = createServer(
 		res.setHeader("Referrer-Policy", "no-referrer");
 		res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 		res.setHeader("Cache-Control", "no-store");
-		const asset = req.method === "GET" && assets.get(req.url);
+		const callback = req.method === "GET" && isGitHubCallback(req.url);
+		const asset = assets.get(callback ? "/" : req.url);
 		if (!only(req, "host", origin.host)) res.writeHead(403).end();
-		else if (asset)
+		else if (
+			asset?.attachment &&
+			(req.method === "GET" || req.method === "HEAD")
+		)
+			res
+				.writeHead(200, {
+					"Content-Type": asset.type,
+					"Content-Disposition": `attachment; filename="${asset.attachment}"`,
+					"Content-Length": asset.body.length,
+				})
+				.end(req.method === "HEAD" ? undefined : asset.body);
+		else if (asset && req.method === "GET") {
+			if (asset.immutable)
+				res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+			else if (!callback && asset.etag) {
+				res.setHeader("Cache-Control", "no-cache");
+				res.setHeader("ETag", asset.etag);
+				if (only(req, "if-none-match", asset.etag))
+					return res.writeHead(304).end();
+			}
 			res.writeHead(200, { "Content-Type": asset.type }).end(asset.body);
-		else res.writeHead(404).end();
+		} else res.writeHead(404).end();
 	},
 );
 
@@ -138,8 +267,9 @@ server.on("upgrade", (req, socket, head) => {
 		return;
 	}
 	live++;
-	const upstream = request({
-		host: "127.0.0.1",
+	const upstream = (target.tls ? tlsRequest : request)({
+		hostname: target.hostname,
+		...(target.tls && { rejectUnauthorized: true }),
 		port: target.port,
 		path: "/noise",
 		method: "GET",
@@ -199,5 +329,5 @@ server.on("upgrade", (req, socket, head) => {
 	upstream.end();
 });
 server.listen(port, "127.0.0.1", () =>
-	process.stdout.write(`Rothcold web listening for ${origin.origin}\n`),
+	process.stdout.write(`Mimir web listening for ${origin.origin}\n`),
 );

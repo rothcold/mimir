@@ -13,24 +13,24 @@ mkdir -m 700 "$scratch/home" "$scratch/profile" "$scratch/run" "$scratch/tmp"
 script/build
 cargo build --locked --manifest-path server/Cargo.toml --target-dir server/target --release --example noise-fixture
 install -m755 server/target/release/examples/noise-fixture "$scratch/noise-fixture"
-"$core/venv/bin/python" -B -I -S script/stage-wheel.py dist/*.whl "$scratch/profile/plugins"
+"$core/venv/bin/python" -B -I -S script/stage_wheel.py dist/*.whl "$scratch/profile/plugins"
 install -m755 dist/rothcold-agent "$scratch/rothcold-agent"
 cat > "$scratch/profile/config.yaml" <<'YAML'
 plugins:
   isolation: in_process
-  enabled: [rothcold_agent]
+  enabled: [mimir]
 gateway:
   multiplex_profiles: false
 platforms:
-  rothcold_agent: {enabled: true}
+  mimir: {enabled: true}
   api_server: {enabled: false}
 platform_toolsets:
-  rothcold_agent: [rothcold_workspace]
+  mimir: [mimir_workspace]
 tools:
   tool_search: {enabled: "off"}
 skills:
   platform_disabled:
-    rothcold_agent: [rothcold-disabled-skill]
+    mimir: [rothcold-disabled-skill]
 model:
   provider: custom
   default: local-fixture
@@ -53,4 +53,4 @@ bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --tmpfs "$HOME
   --setenv TMPDIR "$scratch/tmp" --setenv CORE "$core" --setenv ROOT "$root" \
   --setenv PYTHONPATH "$core" --setenv PYTHONDONTWRITEBYTECODE 1 --setenv HF_HUB_OFFLINE 1 \
   --setenv UV_OFFLINE 1 --setenv HERMES_DISABLE_LAZY_INSTALLS 1 \
-  "$core/venv/bin/python" -B "$root/tests/real_gateway.py"
+  "$core/venv/bin/python" -B "$root/tests/hermes/real_gateway.py"

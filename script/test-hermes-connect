@@ -1,0 +1,49 @@
+#!/bin/sh
+# Verified connector install and real Gateway lifecycle with an isolated synthetic HTTPS authority.
+# Prepare the seed outside this network namespace, under a disposable HOME only:
+#   - Fetch exact Python and uv tarballs from CORE/pm/lock.json; verify their SHA-256 hashes.
+#   - Use that interpreter and uv with UV_CACHE_DIR=<seed>/uv-cache. In scratch project copies,
+#     warm CORE/pm/uv.lock with `uv sync --locked --no-install-project --no-build` and CORE/uv.lock
+#     with `uv sync --frozen --no-install-project --no-build` plus the venv's pre-PM baseline extras
+#     (`pm.extras.pre_pm_baseline(core)`). Do not run either sync against CORE's venv.
+#   - Warm the build metadata via `uv pip compile --no-build` on CORE's exact build-system.requires,
+#     and the wheels via `uv pip install --no-build --no-deps --require-hashes` in a scratch venv
+#     using tests/connect/hermes_connect_pm_build_requirements.txt. Verify the release inputs before use.
+set -eu
+cd "$(dirname "$0")/.."
+root=$(pwd)
+case "$#:${1:-}" in
+    0:) driver=hermes_connect.py ;;
+    1:--native-package) driver=hermes_native_package.py ;;
+    1:--handtest-package) driver=hermes_handtest_package.py ;;
+    *) echo 'Usage: script/test-hermes-connect [--native-package | --handtest-package]' >&2; exit 2 ;;
+esac
+: "${HERMES_SOURCE:?Set to the disposable pinned Hermes source checkout (not the owner installation)}"
+: "${HERMES_CONNECT_PM_CACHE:?Set to a disposable seed with python.tar.gz, uv.tar.gz and uv-cache from the pinned Hermes locks}"
+core=$(realpath "$HERMES_SOURCE")
+pm_seed=$(realpath "$HERMES_CONNECT_PM_CACHE")
+command -v bwrap >/dev/null
+test -x "$core/venv/bin/python"
+scratch=$(mktemp -d /tmp/rothcold-hermes-connect.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir -m 700 "$scratch/home" "$scratch/profile" "$scratch/run" "$scratch/tmp"
+script/uv lock --check --offline --no-build
+script/uv build --offline --wheel --no-sources --out-dir "$scratch"
+set --
+if [ -e "$core/.env" ]; then set -- --ro-bind /dev/null "$core/.env"; fi
+set -- --ro-bind "$core" "$core" "$@" --ro-bind "$root" "$root"
+if [ "$driver" = hermes_handtest_package.py ]; then
+    # Use the packaged hostname and real name verification without reaching the LAN.
+    printf '127.0.0.1 localhost agent-dev.rothcold.me\n::1 localhost\n' > "$scratch/hosts"
+    sed 's/^hosts:.*/hosts: files/' /etc/nsswitch.conf > "$scratch/nsswitch.conf"
+    set -- "$@" --ro-bind "$scratch/hosts" /etc/hosts --ro-bind "$scratch/nsswitch.conf" /etc/nsswitch.conf
+fi
+bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --tmpfs "$HOME" "$@" \
+  --tmpfs /tmp --bind "$scratch" "$scratch" --ro-bind "$pm_seed" "$scratch/pm-seed" --dev /dev --proc /proc \
+  --chdir "$scratch" --clearenv --setenv PATH /usr/bin:/bin \
+  --setenv HOME "$scratch/home" --setenv HERMES_HOME "$scratch/profile" \
+  --setenv XDG_RUNTIME_DIR "$scratch/run" --setenv HERMES_GATEWAY_LOCK_DIR "$scratch/run" \
+  --setenv TMPDIR "$scratch/tmp" --setenv CORE "$core" --setenv CONNECT_SOURCE "$root" \
+  --setenv PYTHONPATH "$core" --setenv PYTHONDONTWRITEBYTECODE 1 --setenv HF_HUB_OFFLINE 1 \
+  --setenv UV_OFFLINE 1 --setenv HERMES_DISABLE_LAZY_INSTALLS 1 \
+  "$core/venv/bin/python" -B "$root/tests/connect/$driver"

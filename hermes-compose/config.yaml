@@ -1,0 +1,15 @@
+_config_version: 54
+plugins:
+  isolation: in_process
+gateway:
+  multiplex_profiles: false
+webapp:
+  enabled: false
+platforms:
+  mimir: {enabled: true}
+  api_server: {enabled: false}
+platform_toolsets:
+  mimir: [mimir_workspace]
+model:
+  provider: minimax
+  default: MiniMax-M2.7

@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+
+if [ "$(id -u)" -eq 0 ]; then
+    echo 'Run this helper as a non-root Docker user.' >&2
+    exit 1
+fi
+cd "$(dirname "$0")"
+network_file=
+if [ "${1:-}" = --host ]; then
+    network_file=compose.host.yaml
+    shift
+fi
+if [ "$#" -lt 2 ]; then
+    echo 'Usage: ./gateway PROJECT install [--enable] | ./gateway [--host] PROJECT COMPOSE_COMMAND [ARGS...]' >&2
+    exit 2
+fi
+project=$1
+shift
+case "$project" in
+    ''|[-_]*|*[!a-z0-9_-]*)
+        echo 'Use a lowercase Compose project name without a path.' >&2
+        exit 2
+        ;;
+esac
+
+# The chosen env file must win over settings exported in the calling shell.
+unset ROTHCOLD_AGENT_INTEGRATION_ENDPOINT ROTHCOLD_AGENT_INTEGRATION_TOKEN
+unset ROTHCOLD_CA_FILE MINIMAX_API_KEY
+if [ "$1" = install ]; then
+    shift
+    case "$#:${1:-}" in
+        0:|1:--enable) ;;
+        *) echo 'Usage: ./gateway PROJECT install [--enable]' >&2; exit 2 ;;
+    esac
+    if [ ! -r ../dist/mimir.bundle ]; then
+        echo 'Missing dist/mimir.bundle. Build the verified plugin from the repository root first.' >&2
+        exit 1
+    fi
+    running=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=gateway)
+    if [ -n "$running" ]; then
+        echo 'Stop the Gateway in this project before installing a plugin.' >&2
+        exit 1
+    fi
+    exec docker compose -p "$project" --env-file /dev/null -f compose.install.yaml run --rm --no-deps installer \
+        python /opt/rothcold/native_plugin.py "$@"
+fi
+if [ -n "$network_file" ]; then
+    set -- -f "$network_file" "$@"
+fi
+exec docker compose -p "$project" --env-file "$project.env" -f compose.yaml "$@"

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Verify the Release build interface and cold-launch both variants.
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$(dirname "$(rustup which cargo)"):$PATH"
+exec python3 -B tests/ios/ios_packaging.py "$@"

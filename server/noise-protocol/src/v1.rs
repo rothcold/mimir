@@ -3,12 +3,14 @@
 use crate::{Key, TAG_BYTES};
 use serde::{Deserialize, Serialize};
 use snow::{Builder, HandshakeState, TransportState};
+use zeroize::Zeroize;
 
 pub use crate::{Attachment, CHUNK_BYTES, HANDSHAKE_PACKET, InvalidRecord, Record, seal_chunk};
 
 pub const PROLOGUE: &[u8] = b"rothcold-agent/noise/1";
 pub const MAX_PACKET: usize = 65535;
 pub const MAX_RESULT: usize = 512 * 1024;
+pub const MAX_HISTORY_ITEMS: usize = 20;
 pub const VERSION: u16 = 1;
 const PROOF_DOMAIN: &[u8] = b"rothcold-agent/noise/1/browser-proof\0";
 
@@ -66,8 +68,19 @@ impl VerifiedClient {
     pub fn request(&mut self, request: &Request) -> Result<Vec<u8>, InvalidRecord> {
         match request {
             Request::ResumeNative { pin, .. }
+            | Request::LoginNativePassword { pin, .. }
             | Request::RegisterBrowser { pin, .. }
+            | Request::RegisterBrowserPassword { pin, .. }
             | Request::ResumeBrowser { pin, .. }
+            | Request::SignupBegin { pin, .. }
+            | Request::SignupResend { pin, .. }
+            | Request::SignupVerify { pin, .. }
+            | Request::RecoveryBegin { pin, .. }
+            | Request::RecoveryResend { pin, .. }
+            | Request::RecoveryFinish { pin, .. }
+            | Request::GithubBegin { pin, .. }
+            | Request::GithubExchange { pin, .. }
+            | Request::GithubEnroll { pin, .. }
                 if *pin != self.pin =>
             {
                 return Err(InvalidRecord);
@@ -130,12 +143,39 @@ pub fn open<T: serde::de::DeserializeOwned>(
     crate::open_bounded(state, packet, MAX_PACKET)
 }
 
+/// Owned password-change fields are erased even when a request is rejected before dispatch.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PasswordChangeSecret(String);
+
+impl PasswordChangeSecret {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for PasswordChangeSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Status,
     LoginNative {
         owner_token: String,
+        name: String,
+    },
+    LoginNativePassword {
+        pin: Key,
+        username: String,
+        password: String,
         name: String,
     },
     ResumeNative {
@@ -149,6 +189,14 @@ pub enum Request {
         public_key: Vec<u8>,
         signature: Vec<u8>,
     },
+    RegisterBrowserPassword {
+        pin: Key,
+        username: String,
+        password: String,
+        name: String,
+        public_key: Vec<u8>,
+        signature: Vec<u8>,
+    },
     ResumeBrowser {
         pin: Key,
         id: String,
@@ -156,6 +204,84 @@ pub enum Request {
         signature: Vec<u8>,
     },
     Me,
+    ChangePassword {
+        current_password: PasswordChangeSecret,
+        new_password: PasswordChangeSecret,
+    },
+    SetPassword {
+        new_password: PasswordChangeSecret,
+    },
+    DeleteAccount {
+        password: PasswordChangeSecret,
+    },
+    SignupBegin {
+        pin: Key,
+        username: String,
+        password: PasswordChangeSecret,
+        email: String,
+        /// Required only when the server advertises `hosted_invites_v1`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invite: Option<String>,
+    },
+    SignupResend {
+        pin: Key,
+        challenge: String,
+    },
+    SignupVerify {
+        pin: Key,
+        challenge: String,
+        code: String,
+    },
+    RecoveryBegin {
+        pin: Key,
+        email: String,
+    },
+    RecoveryResend {
+        pin: Key,
+        challenge: String,
+    },
+    RecoveryFinish {
+        pin: Key,
+        challenge: String,
+        code: String,
+        new_password: PasswordChangeSecret,
+    },
+    AccountEmail,
+    Invites {},
+    InviteCreate {},
+    InviteRevoke {
+        id: String,
+    },
+    EmailBindBegin {
+        email: String,
+    },
+    EmailBindResend {
+        challenge: String,
+    },
+    EmailBindVerify {
+        challenge: String,
+        code: String,
+    },
+    GithubBegin {
+        pin: Key,
+        client_nonce: Key,
+    },
+    GithubExchange {
+        pin: Key,
+        client_nonce: Key,
+        state: String,
+        code: String,
+    },
+    GithubEnroll {
+        pin: Key,
+        client_nonce: Key,
+        proof: String,
+        username: Option<String>,
+        /// Required for a new account when the server advertises `hosted_invites_v1`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invite: Option<String>,
+        device: OnboardingDevice,
+    },
     Logout,
     Devices {
         #[serde(default)]
@@ -163,6 +289,27 @@ pub enum Request {
     },
     RevokeDevice {
         id: String,
+    },
+    IntegrationStatus,
+    IssueIntegration,
+    RevokeIntegration,
+    AgentPairPreview {
+        user_code: String,
+    },
+    AgentPairDecide {
+        user_code: String,
+        generation: String,
+        decision: AgentPairDecision,
+    },
+    AgentPairProgress {
+        user_code: String,
+    },
+    AgentPairCancel {
+        user_code: String,
+    },
+    AgentConnection {},
+    AgentDisconnect {
+        generation: String,
     },
     Profile,
     ProfileBackends {
@@ -221,6 +368,15 @@ pub enum Request {
         chat: String,
         #[serde(default)]
         after: Option<Cursor>,
+    },
+    LatestHistory {
+        chat: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older: Option<HistoryCursor>,
+    },
+    HistoryChanges {
+        chat: String,
+        since: HistoryCursor,
     },
     TurnUpdates {
         chat: String,
@@ -310,6 +466,19 @@ pub enum ApprovalChoice {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OnboardingDevice {
+    Native {
+        name: String,
+    },
+    Browser {
+        name: String,
+        public_key: Vec<u8>,
+        signature: Vec<u8>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
     ResultStart { size: u64 },
@@ -337,6 +506,59 @@ pub enum ErrorCode {
     Storage,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    HostedAccountV1,
+    HermesIntegrationV1,
+    AgentPairingV1,
+    HistoryWindowV1,
+    ChangePasswordV1,
+    SetPasswordV1,
+    DeleteAccountV1,
+    HostedAccountMetadataV1,
+    HostedRegistrationV1,
+    HostedEmailOnlyV1,
+    PasswordRecoveryV1,
+    HostedInvitesV1,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPairPlatform {
+    Hermes,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPairDecision {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPairProgress {
+    Waiting,
+    Connecting,
+    Connected,
+    Denied,
+    Expired,
+    Superseded,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPresence {
+    Disconnected,
+    Waiting,
+    Connecting,
+    Connected,
+    Offline,
+}
+
 /// Typed JSON of a bounded `ResultStart`/chunks/`ResultComplete` sequence.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -344,6 +566,8 @@ pub enum Outcome {
     Status {
         service: String,
         version: u16,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<Capability>,
     },
     NativeLogin {
         pin: Key,
@@ -359,6 +583,79 @@ pub enum Outcome {
     },
     Revoked {
         current: bool,
+    },
+    PasswordChanged,
+    PasswordSet,
+    AccountDeleted,
+    SignupChallenge {
+        challenge: String,
+        expires_at: i64,
+        resend_at: i64,
+        delivery_accepted: bool,
+    },
+    SignupVerified,
+    RecoveryChallenge {
+        challenge: String,
+        expires_at: i64,
+        resend_at: i64,
+    },
+    PasswordRecovered,
+    AccountEmail {
+        email: Option<String>,
+        has_password: bool,
+    },
+    Invites {
+        allowance: u32,
+        available: u32,
+        invites: Vec<Invite>,
+    },
+    InviteCreated {
+        code: String,
+        invite: Invite,
+    },
+    EmailBindChallenge {
+        challenge: String,
+        expires_at: i64,
+        resend_at: i64,
+        delivery_accepted: bool,
+    },
+    GithubAuthorize {
+        url: String,
+        expires_at: i64,
+    },
+    GithubVerified {
+        proof: String,
+        needs_username: bool,
+        expires_at: i64,
+    },
+    IntegrationStatus {
+        bound: bool,
+        last_seen: Option<i64>,
+    },
+    IntegrationIssued {
+        token: String,
+    },
+    AgentPairPreview {
+        instance_name: String,
+        platform: AgentPairPlatform,
+        user_code: String,
+        expires_at: i64,
+        workspace: String,
+        replacing: bool,
+        generation: String,
+    },
+    AgentPairProgress {
+        status: AgentPairProgress,
+    },
+    AgentConnection {
+        generation: String,
+        bound: bool,
+        instance_name: Option<String>,
+        last_seen: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        presence: Option<AgentPresence>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_ip: Option<std::net::IpAddr>,
     },
     Profile {
         profile: Profile,
@@ -389,6 +686,8 @@ pub enum Outcome {
         title: String,
         channel: String,
         fresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_at: Option<i64>,
     },
     ThreadRenamed {
         title: String,
@@ -400,12 +699,23 @@ pub enum Outcome {
     History {
         page: Page<Turn>,
     },
+    LatestHistory {
+        page: LatestHistoryPage,
+    },
+    HistoryChanges {
+        items: Vec<WindowTurn>,
+        since: HistoryCursor,
+        more: bool,
+    },
+    HistoryReset,
     TurnUpdates {
         page: Page<TurnUpdate>,
     },
     TurnSent {
         id: String,
         fresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_at: Option<i64>,
     },
     Inbox {
         page: Page<Notification>,
@@ -417,6 +727,31 @@ pub enum Outcome {
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next: Option<Cursor>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LatestHistoryPage {
+    pub items: Vec<WindowTurn>,
+    pub older: Option<HistoryCursor>,
+    /// Change watermark. Clients seed it from the initial page, never from older pages.
+    pub since: HistoryCursor,
+}
+
+/// A server-issued token scoped to the workspace, chat and history query.
+#[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(transparent)]
+pub struct HistoryCursor(String);
+
+impl From<String> for HistoryCursor {
+    fn from(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl AsRef<str> for HistoryCursor {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
 }
 
 /// An opaque SQLite order position encoded as decimal text to preserve 64-bit values in JS.
@@ -446,12 +781,35 @@ impl From<Cursor> for String {
     }
 }
 
+/// An invite created by the signed-in account. The code itself is returned only once.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invite {
+    pub id: String,
+    /// Last four characters of the code.
+    pub hint: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub redeemed_at: Option<i64>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Device {
     pub id: String,
     pub name: String,
     pub created_at: i64,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DeviceKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Browser,
+    Native,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -475,8 +833,63 @@ pub struct Turn {
     pub text: String,
     pub state: TurnState,
     pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<i64>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WindowTurn {
+    #[serde(flatten)]
+    pub turn: Turn,
+    pub order_seq: OrderSeq,
+    /// Hint for lazy TurnUpdates reads, not a live approval decision or authority.
+    pub has_updates: bool,
+}
+
+/// Immutable positive insertion position, encoded as a decimal string to preserve i64 in JS.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct OrderSeq(i64);
+
+impl OrderSeq {
+    pub fn sequence(self) -> i64 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for OrderSeq {
+    type Error = &'static str;
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        if value > 0 {
+            Ok(Self(value))
+        } else {
+            Err("Invalid history insertion position")
+        }
+    }
+}
+
+impl TryFrom<String> for OrderSeq {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.starts_with('0') || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("Invalid history insertion position");
+        }
+        Self::try_from(
+            value
+                .parse::<i64>()
+                .map_err(|_| "Invalid history insertion position")?,
+        )
+    }
+}
+
+impl From<OrderSeq> for String {
+    fn from(value: OrderSeq) -> Self {
+        value.0.to_string()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -495,6 +908,8 @@ pub struct TurnUpdate {
     pub id: String,
     pub kind: UpdateKind,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_at: Option<i64>,
     #[serde(default)]
     pub choices: Vec<ApprovalChoice>,
 }

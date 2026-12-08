@@ -1,0 +1,50 @@
+#!/bin/sh
+# Outbound HTTPS contract smoke with the real Gateway and a synthetic Host.
+set -eu
+cd "$(dirname "$0")/.."
+root=$(pwd)
+core=${HERMES_SOURCE:-$HOME/.hermes/hermes-agent}
+command -v bwrap >/dev/null
+test -x "$core/venv/bin/python"
+test -x "$core/venv/bin/hermes"
+scratch=$(mktemp -d /tmp/rothcold-host-hermes.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir -m 700 "$scratch/home" "$scratch/profile" "$scratch/run" "$scratch/tmp"
+script/uv lock --check --offline --no-build
+script/uv build --offline --wheel --no-sources --out-dir "$scratch"
+"$core/venv/bin/python" -B -I -S script/stage_wheel.py "$scratch"/*.whl "$scratch/profile/plugins"
+cat > "$scratch/profile/config.yaml" <<'YAML'
+plugins:
+  isolation: in_process
+  enabled: [mimir]
+gateway:
+  multiplex_profiles: false
+platforms:
+  mimir: {enabled: true}
+  api_server: {enabled: false}
+platform_toolsets:
+  mimir: [mimir_workspace]
+tools:
+  tool_search: {enabled: "off"}
+model:
+  provider: custom
+  default: local-fixture
+  api_mode: chat_completions
+  base_url: http://127.0.0.1:8767/v1
+auxiliary:
+  title_generation:
+    enabled: true
+YAML
+# Hide the owner's home and the source checkout's .env; keep only a loopback network.
+set --
+if [ -e "$core/.env" ]; then set -- --ro-bind /dev/null "$core/.env"; fi
+bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --tmpfs "$HOME" \
+  --ro-bind "$core" "$core" "$@" --ro-bind "$root/tests" "$root/tests" \
+  --tmpfs /tmp --bind "$scratch" "$scratch" --dev /dev --proc /proc \
+  --chdir "$scratch" --clearenv --setenv PATH /usr/bin:/bin \
+  --setenv HOME "$scratch/home" --setenv HERMES_HOME "$scratch/profile" \
+  --setenv XDG_RUNTIME_DIR "$scratch/run" --setenv HERMES_GATEWAY_LOCK_DIR "$scratch/run" \
+  --setenv TMPDIR "$scratch/tmp" --setenv CORE "$core" --setenv PYTHONPATH "$core" \
+  --setenv PYTHONDONTWRITEBYTECODE 1 --setenv HF_HUB_OFFLINE 1 \
+  --setenv UV_OFFLINE 1 --setenv HERMES_DISABLE_LAZY_INSTALLS 1 \
+  "$core/venv/bin/python" -B "$root/tests/host/host_real_gateway.py"

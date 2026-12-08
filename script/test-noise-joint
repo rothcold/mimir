@@ -18,5 +18,5 @@ cleanup() {
 trap cleanup EXIT
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b
-node tests/noise-joint.cjs "$udid" "$out"
+node tests/browser/noise-joint.cjs "$udid" "$out"
 printf 'Joint evidence: %s\n' "$out"

@@ -13,7 +13,9 @@ fn version_five_keeps_existing_titles_without_backfill() -> store::Result<()> {
     db.execute_batch(
         "DROP TABLE thread_title_jobs;
         ALTER TABLE chats DROP COLUMN archived; ALTER TABLE channels DROP COLUMN archived;
-        ALTER TABLE notifications DROP COLUMN preview; PRAGMA user_version=5;",
+        ALTER TABLE notifications DROP COLUMN preview;
+        ALTER TABLE turns DROP COLUMN sent_at; ALTER TABLE turns DROP COLUMN answered_at;
+        ALTER TABLE turn_updates DROP COLUMN recorded_at; PRAGMA user_version=5;",
     )?;
     store::init(&mut db)?;
     assert_eq!(claim_job(&mut db)?, Value::Null);

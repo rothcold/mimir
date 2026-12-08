@@ -1,0 +1,161 @@
+"""Manual offline Gateway check only. Not imported or started by the plugin."""
+import json
+import os
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+MODEL = 'local-fixture'
+ANSWER = 'Local fixture reply.'
+TITLE_CASES = {
+    'opener': ('麻烦想一想怎么让家里闲置的矮柜装得下更多的书，还能随手拿取。', '矮柜图书收纳'),
+    'race': ('先想想把一整周的开销分成食物、出行和其他费用。', '每周预算分类'),
+    'failure': ('Help me outline the causes of the dry creek.', None),
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass  # never log headers, URLs, or prompts
+
+    def respond(self, data, mime='application/json'):
+        body = data.encode() if isinstance(data, str) else json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path != '/v1/models':
+            return self.send_error(404)
+        self.respond({'object':'list', 'data':[{'id':MODEL,'object':'model','owned_by':'fixture'}]})
+
+    def do_POST(self):
+        if self.path != '/v1/chat/completions':
+            return self.send_error(404)
+        size = int(self.headers.get('Content-Length', '0'))
+        if not 0 < size <= 2_000_000:
+            return self.send_error(413)
+        self.completion_request(json.loads(self.rfile.read(size)))
+
+    def completion_request(self, request):
+        name = request.get('response_format', {}).get('json_schema', {}).get('name')
+        if name == 'rothcold_thread_title':
+            return self.thread_title(request)
+        if name == 'session_title':
+            return self.completion(json.dumps({'title': 'Hermes Session'}))
+        messages = request['messages']
+        user_index = max((i for i, m in enumerate(messages) if m['role'] == 'user'), default=0)
+        text = str(messages[user_index].get('content'))
+        if 'WORKSPACE_FIXTURE' in text:
+            return self.workspace(request, messages[user_index + 1:], text)
+        print('completion requested', flush=True)
+        if any('rothcold-attachment-fixture.txt' in str(message.get('content', ''))
+               for message in request.get('messages', []) if message.get('role') == 'user'):
+            print('attachment reached model fixture', flush=True)
+        if any('SYNTHETIC_SLASH_SKILL_BODY' in str(message.get('content', ''))
+               and 'explicit skill invocation' in str(message.get('content', ''))
+               for message in request.get('messages', []) if message.get('role') == 'user'):
+            print('slash skill reached model fixture', flush=True)
+        until = time.monotonic() + 60
+        while not release.is_file():
+            if time.monotonic() >= until:
+                return self.send_error(503)
+            time.sleep(.05)
+        self.completion(ANSWER, stream=request.get('stream'))
+
+    def thread_title(self, request):
+        messages = request['messages']
+        assert [m['role'] for m in messages] == ['system', 'user']
+        assert 'same language as that message' in messages[0]['content']
+        assert 'Japanese' not in messages[0]['content'] and not request.get('tools')
+        case = next((name for name, (text, _) in TITLE_CASES.items() if text == messages[1]['content']), None)
+        if case is None:
+            print('unexpected title request', flush=True)
+            return self.send_error(400)
+        print(f'title requested {case}', flush=True)
+        if case != 'failure':
+            marker = release.with_name(f'release-title-{case}')
+            until = time.monotonic() + 15
+            while not marker.is_file():
+                if time.monotonic() >= until:
+                    return self.send_error(503)
+                time.sleep(.05)
+        title = TITLE_CASES[case][1]
+        self.completion(json.dumps({'title': title}, ensure_ascii=False) if title else 'invalid JSON')
+        print(f'title sent {case}', flush=True)
+
+    def workspace(self, request, history, text):
+        stream = request.get('stream', False)
+        names = [t['function']['name'] for t in request.get('tools', [])]
+        assert 'mimir_workspace' in names, names
+        results = [json.loads(m['content']) for m in history if m['role'] == 'tool']
+        if 'WORKSPACE_FIXTURE_DENIED' in text:
+            if results:
+                assert results == [{'error': 'Workspace management requires a live, admitted Mimir owner turn.'}], results
+                return self.completion('Workspace denied by handler.', stream=stream)
+            return self.completion(None, stream=stream, tool=(0, {'operation': 'create_category', 'name': 'Forbidden fixture'}))
+        category = results[1].get('id') if len(results) > 1 else None
+        thread = results[4].get('id') if len(results) > 4 else None
+        steps = [
+            ('list', {}),
+            ('create_category', {'name': 'Workspace fixture'}),
+            ('create_category', {'name': 'workspace fixture'}),
+            ('rename_category', {'target_id': category, 'name': 'Workspace renamed'}),
+            ('create_thread', {'target_id': category, 'name': 'Fixture initial title'}),
+            ('rename_thread', {'target_id': thread, 'name': 'Fixture archived thread'}),
+            ('archive_thread', {'target_id': thread}),
+            ('archive_thread', {'target_id': thread}),
+            ('archive_category', {'target_id': category}),
+            ('create_thread', {'target_id': category, 'name': 'Forbidden attachment'}),
+            ('archive_category', {'target_id': 'general'}),
+            ('create_thread', {'target_id': 'general', 'name': 'Fixture empty thread'}),
+            ('list', {}),
+            ('list_categories', {}),
+            ('list_threads', {'category_id': 'general'}),
+        ]
+        if results:
+            assert set(results[0]) == {'categories', 'threads'} and {'id': 'general', 'name': 'General'} in results[0]['categories'], results
+            assert all(set(t) == {'id', 'title', 'category_id'} for t in results[0]['threads']), results[0]
+        if len(results) < len(steps):
+            op, fields = steps[len(results)]
+            return self.completion(None, stream=stream, tool=(len(results), {'operation': op, **fields}))
+        assert set(results[1]) == set(results[4]) == set(results[11]) == {'id'}, results
+        assert results[3] == results[8] == {'id': category}, results
+        assert results[5:8] == [{'id': thread}] * 3, results
+        assert all('error' in results[i] for i in (2, 9, 10)), results
+        assert all(row['id'] != category for row in results[12]['categories']), results
+        assert all(row['id'] != thread for row in results[12]['threads']), results
+        empty = results[11]['id']
+        assert {'id': empty, 'title': 'Fixture empty thread', 'category_id': 'general'} in results[12]['threads'], results
+        assert set(results[13]) == {'categories', 'next_cursor'} and results[13]['next_cursor'] is None
+        assert results[13]['categories'] == results[12]['categories']
+        assert set(results[14]) == {'threads', 'next_cursor'} and results[14]['next_cursor'] is None
+        assert {'id': empty, 'title': 'Fixture empty thread', 'category_id': 'general'} in results[14]['threads']
+        assert all(set(t) == {'id', 'title', 'category_id'} and t['category_id'] == 'general' for t in results[14]['threads'])
+        print('Workspace fixture observed separate category and scoped thread lists', flush=True)
+        return self.completion(json.dumps({'category': category, 'archived': thread, 'empty': empty}), stream=stream)
+
+    def completion(self, text, *, stream=False, tool=None, tool_name='mimir_workspace'):
+        common = {'id':'fixture-1', 'model':MODEL, 'created':1}
+        message = {'role':'assistant','content':text}
+        finish = 'stop'
+        if tool is not None:
+            step, args = tool
+            call = {'id': f'fixture-call-{step}', 'type': 'function',
+                    'function': {'name': tool_name, 'arguments': json.dumps(args)}}
+            message['tool_calls'] = [dict(call, index=0) if stream else call]
+            finish = 'tool_calls'
+        if stream:
+            chunks = [dict(common, object='chat.completion.chunk', choices=[dict(index=0,delta=d,finish_reason=r)])
+                      for d,r in [(message,None), ({},finish)]]
+            self.respond(''.join('data: '+json.dumps(c)+'\n\n' for c in chunks)+'data: [DONE]\n\n', 'text/event-stream')
+        else:
+            self.respond(dict(common, object='chat.completion', choices=[dict(index=0,message=message,finish_reason=finish)],
+                              usage=dict(prompt_tokens=10,completion_tokens=4,total_tokens=14)))
+
+
+if __name__ == '__main__':
+    release = Path(os.environ['HERMES_HOME']) / 'release-fixture'
+    ThreadingHTTPServer(('127.0.0.1', 8767), Handler).serve_forever()

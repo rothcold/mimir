@@ -1,0 +1,4 @@
+# Opt in only on the Linux LAN ingress host when bridge traffic is denied.
+services:
+  gateway:
+    network_mode: host

@@ -1,0 +1,48 @@
+#!/bin/sh
+# Normal Hosted Noise and in-crate TLS onboarding fixtures against private PostgreSQL 17.
+set -eu
+cd "$(dirname "$0")/.."
+[ "$(uname -s)" = Linux ] || { echo 'Hosted runtime smoke requires Linux namespaces.' >&2; exit 1; }
+cargo test --locked --offline --manifest-path server/Cargo.toml --bin rothcold-agent --test noise-v1 --no-run
+scratch=$(mktemp -d /tmp/rothcold-runtime.XXXXXXXX)
+container=''
+cleanup() {
+    if [ -n "$container" ]; then docker stop -t 5 "$container" >/dev/null || :; docker rm -f -v "$container" >/dev/null || :; fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+# Build the last v6 source separately; the test must verify the actual old binary can still open the database.
+git archive --output="$scratch/m2.tar" 3d68cc97313af98b103c3367f6b92c911ffb1a92 server tests
+mkdir "$scratch/m2"
+tar -xf "$scratch/m2.tar" -C "$scratch/m2"
+cargo build --locked --offline --manifest-path "$scratch/m2/server/Cargo.toml" --target-dir "$scratch/m2-target" --bin rothcold-agent
+export ROTHCOLD_HOST_RUNTIME_TEST_M2_BINARY="$scratch/m2-target/debug/rothcold-agent"
+mkdir "$scratch/socket"
+chmod 777 "$scratch/socket"
+container=$(docker run -d --pull=never --network none --name "rothcold-host-runtime-${scratch##*.}" \
+    --mount "type=bind,source=$scratch/socket,target=/var/run/postgresql" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses=)
+for attempt in $(seq 1 60); do
+    if [ -S "$scratch/socket/.s.PGSQL.5432" ] && docker exec "$container" pg_isready -q -U postgres && \
+        docker exec "$container" sh -c 'test "$(cat /proc/1/comm)" = postgres'; then break; fi
+    if [ "$attempt" -eq 60 ]; then echo 'Disposable PostgreSQL did not start' >&2; exit 1; fi
+    sleep 1
+done
+export ROTHCOLD_HOST_RUNTIME_TEST_PG_SOCKET="$scratch/socket"
+export ROTHCOLD_HOST_RUNTIME_TEST_NETNS="$(readlink /proc/self/ns/net)"
+timeout 120 unshare -Urn sh -ec '
+    ip link set lo up
+    cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
+        -- --exact host_runtime::private_probes_separate_liveness_from_database_readiness --ignored
+    cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
+        -- --exact host_runtime::invalid_onboarding_config_leaves_v6_usable --ignored
+    cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
+        -- --exact host_runtime::normal_binary_scopes_hosted_devices_and_persists_pg_workspace --ignored
+    cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
+        -- --exact host_runtime::normal_binary_negotiates_pairing_and_only_reports_connected_after_claim --ignored
+    cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 \
+        -- --exact host_runtime::normal_binary_deletes_accounts_and_the_ledger_blocks_a_restored_backup --ignored
+    exec cargo test --locked --offline --manifest-path server/Cargo.toml --bin rothcold-agent \
+        -- --exact host_onboarding::providers::tests::joined::native::host_onboarding_noise_email_github_and_disabled_metadata --ignored
+'

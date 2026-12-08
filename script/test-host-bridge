@@ -1,0 +1,30 @@
+#!/bin/sh
+# Run PostgreSQL tests with a disposable database, Unix socket, and no container network.
+set -eu
+cd "$(dirname "$0")/.."
+cargo test --locked --manifest-path server/Cargo.toml --test host-bridge --no-run
+scratch=$(mktemp -d /tmp/rothcold-pg.XXXXXXXX)
+name=rothcold-host-bridge-${scratch##*.}
+container=''
+cleanup() {
+    if [ -n "$container" ]; then docker stop -t 5 "$container" >/dev/null || :; docker rm -f -v "$container" >/dev/null; fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+mkdir -m 777 "$scratch/socket"
+chmod 777 "$scratch/socket"
+container=$(docker run -d --pull=never --network none --name "$name" \
+    --mount "type=bind,source=$scratch/socket,target=/var/run/postgresql" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses=)
+for attempt in $(seq 1 60); do
+    if docker exec "$container" pg_isready -q -U postgres && \
+        [ -S "$scratch/socket/.s.PGSQL.5432" ]; then
+        # Initialization briefly serves on the same socket, then restarts with the final PID 1.
+        if docker exec "$container" sh -c 'test "$(cat /proc/1/comm)" = postgres'; then break; fi
+    fi
+    if [ "$attempt" -eq 60 ]; then echo 'Disposable PostgreSQL did not start' >&2; exit 1; fi
+    sleep 1
+done
+ROTHCOLD_HOST_TEST_PG_SOCKET="$scratch/socket" \
+    cargo test --locked --manifest-path server/Cargo.toml --test host-bridge

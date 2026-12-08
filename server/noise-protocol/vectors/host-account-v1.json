@@ -1,0 +1,11 @@
+{
+  "requests": [
+    {"type":"set_password","new_password":"vector-new-password"},
+    {"type":"delete_account","password":"vector-password"}
+  ],
+  "outcomes": [
+    {"type":"status","service":"rothcold-agent","version":1,"capabilities":["hosted_account_v1","hermes_integration_v1","history_window_v1","change_password_v1","set_password_v1","hosted_account_metadata_v1","delete_account_v1"]},
+    {"type":"password_set"},
+    {"type":"account_deleted"}
+  ]
+}

@@ -1,7 +1,11 @@
 # Noise integration guides
 
+- [Repository structure and ownership map](repository-structure.md)
 - [Wire, security boundaries, and server startup](noise-client-contract.md)
-- [Planned: newest-first history, session caches and Mac handoff](thread-history-plan.md)
+- [Newest-first hosted history, session caches and Mac handoff](thread-history-plan.md)
+- [Official Host M0–M2 acceptance ledger](host-m0-m2-progress.md), [manual checks](host-m0-m2-manual-checks.md) and [isolated workspace operations](host-handtest.md)
+- [Hosted account deletion, first password and deletion ledger](host-account-deletion.md)
+- [Hosted invites](host-onboarding.md#invites)
 - [Web wiring and disposable Chromium checks](noise-web.md)
 - [iPhone wiring, host and disposable simulator checks](noise-ios.md)
 - [Release acceptance plan](ios-first-plan.md), [transport decision](adr/0002-noise-client-transport.md), and [historical HTTPS M0](ios-m0-runbook.md)
@@ -16,7 +20,7 @@ The first run exposed a stale settled thread in Web. After the foreground refres
 
 ## Regression migration inventory
 
-The release gate is `SCREENSHOTS=1 script/test` plus the separate `script/test-gateway` on a supported Linux host. `script/test` runs server checks, stages the RECORD-verified adapter wheel and typed fixture client in a clean home, runs `tests/test_chat.py` with the pinned Hermes venv, then runs `script/test-web`. Only the adapter uses HTTP business routes. Browser trust and the second workspace are the Web suite's responsibility; keep synthetic certificates/trust in a throwaway home and the second server in a separate network namespace. Do not run Gateway outside its original loopback-only namespace. [Apple silicon checks](noise-ios.md) and the disposable cross-client journey are complementary; they do not substitute for Linux, a physical iPhone, or authorization to deploy.
+The release gate is `SCREENSHOTS=1 script/test` plus the separate `script/test-gateway` on a supported Linux host. `script/test` runs server checks, stages the RECORD-verified adapter wheel and typed fixture client in a clean home, runs `tests/hermes/test_chat.py` with the pinned Hermes venv, then runs `script/test-web`. Only the adapter uses HTTP business routes. Browser trust and the second workspace are the Web suite's responsibility; keep synthetic certificates/trust in a throwaway home and the second server in a separate network namespace. Do not run Gateway outside its original loopback-only namespace. [Apple silicon checks](noise-ios.md) and the disposable cross-client journey are complementary; they do not substitute for Linux, a physical iPhone, or authorization to deploy.
 
 ### Python/Hermes adapter assertions
 
@@ -45,7 +49,7 @@ The release gate is `SCREENSHOTS=1 script/test` plus the separate `script/test-g
 | `test_browser`, `test_browser_profiles_attachments_and_moves`, `test_browser_archive_and_inbox_previews` | `script/test-web` owns real Chromium navigation, workspace state, composer/slash/approval, attachment/profile, archive and Inbox behavior against normal Noise. |
 | `test_browser_offline` / alternate Unix-socket API relay | `script/test-web` owns offline/switching behavior. A second selector for the same responder proves only selector scoping; the Linux acceptance gate needs a separately namespaced server with a different workspace and pin. No HTTP API relay is allowed. |
 | `test_delayed_upstream_401_does_not_clear_a_new_login`, `test_web_connections_and_cookie_boundaries` | The obsolete HTTP cookie and delayed 401 proxy behaviors do not carry over. Verify fresh proof, no browser bearer/cookie, explicit reconnect, dropped stale results, responder/selection isolation, upgrade allowlist and negative HTTP business routes in `script/test-web`. |
-| `test_standalone_web_default_is_packaged` | Web ownership: stage `web/default-web-config.json` beside `web/server.mjs` and assert the fixed deployment config without any business HTTP. |
+| `tests/browser/web-remote.mjs` | Standalone Web runtime staging and exact TLS-authenticated official `/noise` routing. Stage `web/deployment.mjs` and `web/default-web-config.json` beside `web/server.mjs`. |
 | `test_https_ingress_trusted_browser_and_native_api` | Web retains trusted HTTPS/WSS with disposable CA, exact Origin/Host and no proxy to adapter; native now checks the independent Noise pin, independent of HTTPS and browser trust. Old native HTTPS is not a fallback. |
 
 The typed fixture driver smoke can be run against the release binary without installing or starting Hermes. See [the commands in the server contract](noise-client-contract.md#operator-runbook-and-disposable-validation). This is not a passing real Gateway or full browser suite.

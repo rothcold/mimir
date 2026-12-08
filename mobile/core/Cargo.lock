@@ -569,6 +569,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "uniffi",
+ "zeroize",
 ]
 
 [[package]]
@@ -579,6 +580,7 @@ dependencies = [
  "serde",
  "serde_json",
  "snow",
+ "zeroize",
 ]
 
 [[package]]

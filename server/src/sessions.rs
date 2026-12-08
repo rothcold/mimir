@@ -31,6 +31,8 @@ pub fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
         name: row.get(1)?,
         created_at: row.get(2)?,
         expires_at: row.get(3)?,
+        kind: None,
+        last_active_at: None,
     })
 }
 
@@ -100,6 +102,8 @@ pub fn issue(db: &mut Connection, hash: &[u8], name: &str) -> Result<Device> {
         name: name.to_string(),
         created_at,
         expires_at: created_at + LIFETIME,
+        kind: None,
+        last_active_at: None,
     };
     let tx = db.transaction()?;
     tx.execute(

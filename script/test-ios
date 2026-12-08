@@ -1,22 +1,34 @@
 #!/bin/sh
-# Test production Swift/UniFFI against a normal server, optionally in a disposable iPhone simulator.
+# Test production Swift/UniFFI against loopback peers, optionally with PostgreSQL M3 or an iPhone simulator.
 set -eu
 case $# in
     0|1) ;;
-    *) echo 'Usage: script/test-ios [disposable-simulator-UDID]' >&2; exit 2 ;;
+    *) echo 'Usage: script/test-ios [--onboarding | disposable-simulator-UDID]' >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
+script/ui-theme --check
+python3 -B tests/ios/ios_design.py
 export PATH="$(dirname "$(rustup which cargo)"):$PATH"
-if [ "$#" -eq 0 ]; then script/ios-core --host-only; else script/ios-core; fi
+onboarding=false
+if [ "${1-}" = --onboarding ]; then onboarding=true; shift; fi
+if [ "$#" -gt 0 ] || { "$onboarding" && [ "${SCREENSHOTS:-0}" = 1 ]; }; then
+  script/ios-core
+else
+  script/ios-core --host-only
+fi
 cargo test --locked --manifest-path mobile/core/Cargo.toml --target-dir mobile/core/target
+cargo build --locked --manifest-path mobile/core/Cargo.toml --target-dir mobile/core/target --example host-ios-fixture
 cargo build --locked --manifest-path server/Cargo.toml --target-dir server/target --bin rothcold-agent --example noise-fixture
 out="$PWD/mobile/core/target/ios-native-tests"
 generated="$PWD/mobile/ios/Generated"
-xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors \
+xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D DEBUG \
     -I "$generated" -Xcc "-fmodule-map-file=$generated/rothcold_mobileFFI.modulemap" \
-    "$generated/rothcold_mobile.swift" mobile/ios/App/NativeAPI.swift mobile/ios/App/NoiseSocket.swift \
-    mobile/ios/App/NoiseMessages.swift mobile/ios/App/NoiseFiles.swift \
-    tests/ios-native.swift mobile/core/target/debug/librothcold_mobile.a -o "$out"
+    "$generated/rothcold_mobile.swift" mobile/ios/Core/Networking/*.swift mobile/ios/Core/Storage/*.swift \
+    mobile/ios/Features/*/Models/*.swift mobile/ios/Features/*/ViewModels/*.swift \
+    mobile/ios/Tests/UnitTests/*.swift mobile/ios/Tests/IntegrationTests/*.swift \
+    mobile/core/target/debug/librothcold_mobile.a -o "$out"
+"$out" --hosted "$PWD/mobile/core/target/debug/examples/host-ios-fixture"
+if "$onboarding"; then python3 -B tests/ios/ios_onboarding.py; fi
 artifacts="$PWD/mobile/core/target/ios-evidence-$(date +%Y%m%d-%H%M%S)-$$"
-python3 -B tests/ios_ingress.py "$PWD/server/target/debug/rothcold-agent" "$out" \
+python3 -B tests/ios/ios_ingress.py "$PWD/server/target/debug/rothcold-agent" "$out" \
     "$PWD/server/target/debug/examples/noise-fixture" "$artifacts" "$@"

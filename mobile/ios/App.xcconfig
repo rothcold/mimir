@@ -14,9 +14,12 @@ MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 1
 CODE_SIGN_STYLE = Automatic
 GENERATE_INFOPLIST_FILE = YES
-INFOPLIST_KEY_CFBundleDisplayName = Rothcold Agent
+INFOPLIST_FILE = Info.plist
+ROTHCOLD_OFFICIAL_ENDPOINT =
+ROTHCOLD_OFFICIAL_PIN =
+INFOPLIST_KEY_CFBundleDisplayName = Mimir
 INFOPLIST_KEY_UILaunchScreen_Generation = YES
-INFOPLIST_KEY_NSLocalNetworkUsageDescription = Connect to the Rothcold server you choose on your private network.
+INFOPLIST_KEY_NSLocalNetworkUsageDescription = Connect to the Mimir server you choose on your private network.
 
 SWIFT_VERSION = 6.0
 SWIFT_TREAT_WARNINGS_AS_ERRORS = YES

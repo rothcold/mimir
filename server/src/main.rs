@@ -1,5 +1,7 @@
 mod approvals;
 mod attachments;
+mod host_onboarding;
+mod host_runtime;
 mod noise;
 #[cfg(all(test, feature = "noise-dev"))]
 mod noise_dev;
@@ -19,6 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+pub use noise::Config;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
@@ -101,16 +104,9 @@ fn short_label(label: &str) -> Result<&str> {
 }
 
 fn workspace_id(id: &str) -> Result<&str> {
-    // Upgraded workspaces can predate v4 UUID generation.
-    if id.is_empty()
-        || id.len() > 36
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-    {
-        return Err(BAD);
-    }
-    Ok(id)
+    rothcold_agent::valid_workspace_id(id)
+        .then_some(id)
+        .ok_or(BAD)
 }
 
 fn request_id(id: &str) -> Result<()> {
@@ -335,6 +331,17 @@ fn secret(name: &str) -> std::io::Result<String> {
 async fn main() -> std::io::Result<()> {
     // Restrict new DB, journal and directory modes, even outside systemd.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+    match env::var("ROTHCOLD_AGENT_MODE") {
+        Err(env::VarError::NotPresent) => run_selfhost().await,
+        Ok(mode) if mode == "selfhost" => run_selfhost().await,
+        Ok(mode) if mode == "hosted" => host_runtime::run().await,
+        _ => Err(std::io::Error::other(
+            "Set ROTHCOLD_AGENT_MODE to selfhost or hosted",
+        )),
+    }
+}
+
+async fn run_selfhost() -> std::io::Result<()> {
     let dir = env::var_os("ROTHCOLD_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -345,12 +352,7 @@ async fn main() -> std::io::Result<()> {
     match (args.next(), args.next()) {
         (Some(command), None) if command == "noise-pin" => {
             noise::identity::check_dir(&dir)?;
-            let identity = noise::identity::load_or_create(&dir)?;
-            for byte in identity.pin {
-                print!("{byte:02x}");
-            }
-            println!();
-            return Ok(());
+            return noise::identity::print_pin(&dir);
         }
         (None, None) => (),
         _ => return Err(std::io::Error::other("Usage: rothcold-agent [noise-pin]")),
@@ -362,14 +364,10 @@ async fn main() -> std::io::Result<()> {
             "Owner and adapter tokens must differ",
         ));
     }
-    let config = noise::Config::load()?;
+    let config = Config::load()?;
     noise::identity::check_dir(&dir)?;
     let _workspace = noise::identity::workspace_lock(&dir)?;
-    let identity = noise::identity::load(&dir).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            std::io::Error::other("Missing Noise identity: restore it or run the local noise-pin command for a new workspace")
-        } else { error }
-    })?;
+    let identity = noise::identity::load_required(&dir)?;
     let listener = tokio::net::TcpListener::bind(HOST).await?;
     let native = tokio::net::TcpListener::bind(config.native).await?;
     let ws = if let Some(config) = config.browser {
@@ -402,14 +400,14 @@ async fn main() -> std::io::Result<()> {
         bridge,
     });
     let service = noise::Service::new(app.clone(), identity);
-    println!("Rothcold Agent adapter listening on {ORIGIN}");
+    println!("Mimir adapter listening on {ORIGIN}");
     println!(
-        "Rothcold Agent native Noise listening on {}",
+        "Mimir native Noise listening on {}",
         native.local_addr()?
     );
     if let Some((listener, _)) = &ws {
         println!(
-            "Rothcold Agent browser Noise listening on {}",
+            "Mimir browser Noise listening on {}",
             listener.local_addr()?
         );
     }

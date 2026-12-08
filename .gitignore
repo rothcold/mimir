@@ -15,13 +15,12 @@
 /.tools/
 /dist/
 /server/target/
+/web/noise-codec/target/
 /mobile/core/target/
 /mobile/ios/Generated/
 /.build/
 xcuserdata/
-/server/static/
 /web/dist/
-/web/rothcold-web.json
 node_modules/
 .venv/
 __pycache__/
@@ -29,7 +28,8 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 
-# Local Xcode build-server settings and compiler commands.
+# Local Xcode settings and compiler commands.
+/mobile/ios/Local.xcconfig
 .compile
 buildServer.json
 

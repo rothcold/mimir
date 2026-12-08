@@ -1,0 +1,133 @@
+#!/bin/sh
+# Automated Host + PostgreSQL + real Gateway acceptance (Linux only).
+set -eu
+cd "$(dirname "$0")/.."
+root=$(pwd)
+binary=${HOST_BINARY:-$root/server/target/release/rothcold-agent}
+observer=${HOST_NOISE_FIXTURE:-$root/server/target/release/examples/noise-fixture}
+web=false
+pairing=false
+case "${1:-}" in
+    '') ;;
+    --web) web=true; shift ;;
+    --agent-connect) pairing=true; web=true; shift ;;
+esac
+[ "$#" -eq 0 ] || { echo 'Usage: script/test-host-e2e [--web]' >&2; exit 1; }
+entrypoint=tests/host/host_e2e.py
+budget=5m
+if "$pairing"; then
+    : "${HERMES_SOURCE:?Set HERMES_SOURCE to the separately verified pinned Hermes checkout, not a live profile}"
+    entrypoint=tests/connect/host_connect.py
+    budget=8m
+fi
+core=$(realpath "${HERMES_SOURCE:-$HOME/.hermes/hermes-agent}")
+if "$pairing"; then
+    case "$core/" in
+        "$(realpath -m "$HOME/.hermes")"/*) echo 'Agent Connect fixture refuses the owner Hermes tree.' >&2; exit 1 ;;
+    esac
+fi
+node=''
+[ "$(uname -s)" = Linux ] || { echo 'Host E2E requires Linux network namespaces.' >&2; exit 1; }
+for command in bwrap docker ip nft nsenter openssl unshare timeout; do command -v "$command" >/dev/null; done
+for executable in "$binary" "$observer" "$core/venv/bin/python" "$core/venv/bin/hermes"; do
+    test -x "$executable" || { echo "Missing executable: $executable" >&2; exit 1; }
+done
+docker image inspect postgres:17 >/dev/null  # Use a local image only.
+umask 077
+scratch=$(mktemp -d /tmp/rothcold-host-e2e.XXXXXXXX)
+cleanup() {
+    if [ -s "$scratch/postgres.cid" ]; then
+        docker rm -f -v "$(cat "$scratch/postgres.cid")" >/dev/null || return
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir -m700 "$scratch/home" "$scratch/profile" "$scratch/run" "$scratch/tmp" "$scratch/host-data" "$scratch/bin"
+if "$web"; then
+    : "${PLAYWRIGHT_DIR:?Set PLAYWRIGHT_DIR to the local Playwright package path}"
+    : "${CHROMIUM:?Set CHROMIUM to the local Chromium executable}"
+    node=$(command -v node)
+    command -v certutil >/dev/null
+    PLAYWRIGHT_DIR=$(realpath "$PLAYWRIGHT_DIR")
+    CHROMIUM=$(realpath "$(command -v "$CHROMIUM")")
+    test -d "$PLAYWRIGHT_DIR"
+    test -x "$CHROMIUM"
+    if "$pairing"; then
+        unshare -Urn script/pnpm install --frozen-lockfile --ignore-scripts --offline
+        unshare -Urn script/pnpm build
+    else
+        script/pnpm install --frozen-lockfile --ignore-scripts --offline
+        script/pnpm build
+    fi
+    mkdir -m700 "$scratch/web" "$scratch/browser"
+    install -m600 web/server.mjs web/deployment.mjs web/default-web-config.json "$scratch/web"
+    cp -R web/dist "$scratch/web/dist"
+fi
+# Only the disposable workspace can traverse the parent. PostgreSQL is in another UID namespace.
+mkdir -m777 "$scratch/pg"
+install -m700 "$binary" "$scratch/bin/rothcold-agent"
+install -m700 "$observer" "$scratch/bin/noise-fixture"
+script/uv lock --check --offline --no-build
+script/uv build --offline --wheel --no-sources --out-dir "$scratch"
+if "$pairing"; then
+    # No adapter, enablement, or Rothcold credential is installed before the first prompt.
+    cat > "$scratch/profile/config.yaml" <<'YAML'
+plugins:
+  isolation: in_process
+gateway:
+  multiplex_profiles: false
+platforms:
+  api_server: {enabled: false}
+YAML
+else
+    "$core/venv/bin/python" -B -I -S script/stage_wheel.py "$scratch"/*.whl "$scratch/profile/plugins"
+    cat > "$scratch/profile/config.yaml" <<'YAML'
+plugins:
+  isolation: in_process
+  enabled: [mimir]
+gateway:
+  multiplex_profiles: false
+platforms:
+  mimir: {enabled: true}
+  api_server: {enabled: false}
+platform_toolsets:
+  mimir: [mimir_workspace]
+YAML
+fi
+cat >> "$scratch/profile/config.yaml" <<'YAML'
+tools:
+  tool_search: {enabled: "off"}
+model:
+  provider: custom
+  default: local-fixture
+  api_mode: chat_completions
+  base_url: http://127.0.0.1:8767/v1
+  context_length: 65536
+auxiliary:
+  title_generation:
+    enabled: false
+YAML
+# Trust is only for a Unix socket inside a mode-0700 disposable parent; there is no TCP listener.
+docker run -d --pull=never --name "${scratch##*/}" --cidfile "$scratch/postgres.cid" --network none \
+  --mount "type=bind,source=$scratch/pg,target=/pg" \
+  --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=256m \
+  --env POSTGRES_DB=host_e2e --env POSTGRES_USER=host_e2e --env POSTGRES_HOST_AUTH_METHOD=trust \
+  postgres:17 -c listen_addresses= -c unix_socket_directories=/var/run/postgresql,/pg >/dev/null
+attempt=0
+until [ -S "$scratch/pg/.s.PGSQL.5432" ] && docker exec "$(cat "$scratch/postgres.cid")" sh -ec \
+    '[ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q -h /pg -d host_e2e -U host_e2e' 2>/dev/null; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 45 ] || { echo 'Disposable PostgreSQL did not start.' >&2; exit 1; }
+    sleep 1
+done
+# A fresh user namespace lets unprivileged Linux users create both networks and their packet policy.
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$scratch/home" HERMES_HOME="$scratch/profile" \
+  TMPDIR="$scratch/tmp" SCRATCH="$scratch" CORE="$core" ROOT="$root" OWNER_HOME="$HOME" \
+  HOST_E2E_NODE="$node" PLAYWRIGHT_DIR="${PLAYWRIGHT_DIR:-}" CHROMIUM="${CHROMIUM:-}" \
+  HOST_PAIR_FIXTURE_SHOTS="${HOST_PAIR_FIXTURE_SHOTS:-}" \
+  HOST_PAIR_FIXTURE_OPERATOR_BOOTSTRAP="${HOST_PAIR_FIXTURE_OPERATOR_BOOTSTRAP:-0}" \
+  HOST_PAIR_TYPED_CODE_ONLY="${HOST_PAIR_TYPED_CODE_ONLY:-0}" \
+  PYTHONDONTWRITEBYTECODE=1 timeout --kill-after=15s "$budget" unshare -Urn \
+  "$core/venv/bin/python" -B "$root/$entrypoint"

@@ -1,71 +1,53 @@
-# Orbital Index · 星图工作区配色规范
+# Meridian UI
 
-Web 和原生 iOS 使用两套外观：Dark（夜航）和 Ice Light（冰蓝）。本文取代「鸦青 · 缃纸」规范。色值来自 [Web 定稿](designs/web.pen) 的 `S.00`、`S.00L` 和 [iOS 定稿](designs/mobile.pen) 的 `I.00`、`I.00d`。只以可见的定稿画板为准，`ARCHIVE` 中的旧稿不作为依据。
+[Web 稿](designs/web.pen) 和 [iPhone 稿](designs/mobile.pen) 的可见页面是布局依据。两份稿均内嵌 `Meridian UI / Components & states`；不需要安装外部字体、登录 registry 或挂载另一份设计文件。隐藏的 `ARCHIVE`、`references/` 与旧的 `previews/` 不是当前验收图。[本次运行截图及检查记录](designs/runtime/README.md) 与设计示例分开保存。
 
-修改配色时，先核对已验收的画板并更新本文，再改 CSS、Swift 和测试。现有实现与下表冲突时，修正实现，不从实现反推规范。
+## 主题维护
 
-## 页面先分层，强调色再指向动作
+[designs/theme.json](designs/theme.json) 是颜色和尺寸的唯一输入。数组按 Light、Dark 排列；字符串引用另一个角色。先改它，再运行 `script/ui-theme`。该命令同步两个 Pencil 文档中的变量、[Web CSS variables](web/src/assets/theme.css) 和 [Swift Palette](mobile/ios/UI/Theme/Palette.swift)。`script/ui-theme --check` 只检查差异，`script/test-web` 也会执行。使用生成器前保存并关闭正在编辑的设计稿，重新打开读取磁盘版本，避免旧窗口覆盖改动。
 
-| 页面表面       | Dark      | Ice Light | 使用位置                             |
-| :------------- | :-------- | :-------- | :----------------------------------- |
-| 顶栏           | `#0C202D` | `#D7F3FF` | Web 顶栏、iOS 应用栏及其上方安全区   |
-| 二级导航       | `#0D202C` | `#C6EBFF` | Web 侧栏与抽屉、iOS 分类与线程导航栏 |
-| 阅读画布       | `#0B1822` | `#F3FBFF` | 分类目录、会话正文、收件箱与设置     |
-| 分组面板       | `#112634` | `#E3F4FF` | 设置分组、通知卡片等局部底色         |
-| 输入与浮起表面 | `#173241` | `#FCFDFF` | 编辑器、输入框、次按钮               |
-| 局部选中底     | `#153E50` | `#D8EFFF` | 选项、当前项的局部底色               |
-| 代码底         | `#07131C` | `#E5F4FC` | 代码块，不用于整段回复               |
-| 装饰分隔线     | `#294553` | `#BDD7E6` | 区分栏、段、行，不作为唯一控件边界   |
-| 控件边界       | `#678B9E` | `#758298` | 输入框和需要轮廓的次操作             |
+| 用途           | Token                               | 约束                                         |
+| :------------- | :---------------------------------- | :------------------------------------------- |
+| 阅读、分组     | `background`、`card`、`popover`     | 阅读区连续；设置分组使用卡片；弹层使用不透明底 |
+| 文字           | `foreground`、`body`、`muted-foreground` | 标题、消息、辅助说明分级，不用品牌蓝写正文 |
+| 提交           | `primary` / `primary-foreground`    | 保留品牌蓝 Light `#005FAF`、Dark `#66DAFF`   |
+| 当前项         | `accent` / `accent-foreground`      | 配合字重、选中标记、轮廓或可读状态            |
+| 次操作、搜索   | `secondary`、`field`、`input`       | `input` 是控件边界，不是输入框底色            |
+| 焦点、分隔     | `ring`、`border`                    | 分隔线仅作装饰，不能代替焦点环或控件边界      |
+| 危险、异常     | `destructive`、`destructive-foreground`、`destructive-surface` | 删除/撤销操作与内联错误分别配色，保留解释和恢复路径 |
+| 地图、代码     | `plot`、`route`、`code`、`code-foreground` | 只在目录和接入页使用航图；会话正文不叠网格   |
 
-Ice Light 必须是整页亮色。顶栏是浅冰蓝，侧栏与抽屉再深一阶，阅读区接近白色。连接页、航图、代码块、搜索和菜单也用浅色表面，不保留深色外壳。冰蓝底色用于分区，饱和蓝只作局部强调。Dark 则用冷灰蓝文字配夜蓝背景，不把正文或标题改成纯白。
+Pencil 用 `Chart: Day/Night` 两种模式；Web 由 `color-scheme` 和 `light-dark()` 选值；SwiftUI 从系统 `colorScheme` 或用户的 Appearance 选择生成 sRGB `Color`。System 不是第三套主题。Web 保留首绘前的同源 theme 脚本，不增加 CSP 例外。
 
-## 文字、焦点与状态
+按不透明 sRGB 值计算，Light / Dark 的正文对画布为 10.54 / 12.53，主操作文字为 6.17 / 10.08，输入边界对画布为 3.73 / 4.72。Web 测试另外检查浏览器实际渲染的文字、边界与焦点，不用色表代替运行验收。
 
-下表的「前景 / 背景」是实际配对，不是可以任意互换的色卡。
+## 字体、尺寸与状态
 
-| 角色                | Dark 前景 / 背景      | Ice Light 前景 / 背景 |
-| :------------------ | :-------------------- | :-------------------- |
-| 标题 / 阅读画布     | `#DEE9F0` / `#0B1822` | `#152238` / `#F3FBFF` |
-| 正文 / 阅读画布     | `#C2D3DF` / `#0B1822` | `#283548` / `#F3FBFF` |
-| 辅助文字 / 二级导航 | `#94B0C1` / `#0D202C` | `#495971` / `#C6EBFF` |
-| 代码文字 / 代码底   | `#C2E5F6` / `#07131C` | `#24344C` / `#E5F4FC` |
-| 链接或焦点 / 选中底 | `#68DCFF` / `#153E50` | `#005EAE` / `#D8EFFF` |
-| 主操作文字 / 按钮底 | `#052332` / `#66DAFF` | `#F7FAFF` / `#005FAF` |
-| 未读数字 / 角标底   | `#072330` / `#71DCFD` | `#F9FBFF` / `#005FAE` |
-| 警示文字 / 警示底   | `#F2C378` / `#342B1F` | `#775018` / `#F6F0E4` |
+- 页面标题用系统无衬线半粗字。Web 窄屏从 24 px 起，桌面工作区上限约 34 px；正文 16 px，控件标签 14 px。编号、路径和代码用系统等宽字体。iPhone 使用 `.title`、`.headline`、`.body`、`.callout`、`.caption` 等 Dynamic Type 样式，不把 CSS 像素值固定成字体点数。Pencil 中的 Inter 是排版参考。
+- 间距阶梯为 4、8、12、16、24、32。控件圆角 8，分组/浮层 14。Web 单行普通按钮至少 36 px，触屏操作至少 44 px；iPhone 触控至少 44 pt。徽标和身份图形可有独立轮廓。普通分组用细边线，Web 浮层使用 `0 12px 36px` 加 `scrim` 的阴影；原生 sheet 使用系统抬升和拖动指示器。
+- Web 支持 hover、pressed、`:focus-visible`；原生使用 pressed、焦点环及系统选择器。禁用保留文字、真正禁用操作。loading 用状态文字或 `ProgressView`。empty 说明当前没有内容，error 说明当前操作失败，不用相同的空卡片代表两者。
 
-- 用正文色读消息，用标题色区分发言者和标题。时间、编号、说明和占位文字用辅助色。不要用品牌蓝给段落或栏目标题上色。
-- 实心主操作用于当前可执行的提交，如 `Start thread`、`Send` 或 `Send reply`。描边操作按所在画板呈现，不把返回、管理、连接和所有设置按钮一律填成主色。焦点要有可见轮廓；选中项还要有细标、形状或文字。
-- 未读用明确的数字或 `Unread` 文案。待审批、需要人工恢复时，用局部警示底、边线和说明；普通排队与离线保持中性。错误要说明原因和下一步，不用颜色代替文案。归档状态要写明是否可恢复、能否回复。
+## 组件映射
 
-## 品牌标志与个人头像
+| Pencil                             | Web                                             | 原生 iPhone                             |
+| :--------------------------------- | :---------------------------------------------- | :-------------------------------------- |
+| `Button/Primary, Outline, Destructive` | `components/ui/Button`，含 ghost 变体         | SwiftUI `Button` + `ActionStyle`        |
+| `Input/Default`、焦点和错误实例    | `components/ui/Input`，保留 HTML label、ref、约束 | `TextField` / `SecureField` + `InputStyle` |
+| `Card / Group`、`Settings / Section` | `SettingsSection` 通过 `Card asChild` 输出 `section > h2` | `SettingsSection` 组合 `WorkspaceCard`，标题保留 VoiceOver heading 语义 |
+| `List / Indexed row`、`Command / Item`、`Badge / Status` | `CategoryPage`、shadcn Command、Badge | `MeridianListRow`、`MeridianBadge`，点击命令只更新草稿 |
+| 线程、命令、附件与审批             | `TurnArticle`、TipTap composer、附件预览        | `ConversationView`、`MessageComposer`、`FilePreview` |
+| 搜索、导航、管理与确认面板         | shadcn `Dialog` / `Sheet`、结果链接与焦点还原       | `WorkspaceSheet`、`Menu`、`confirmationDialog` |
+| 选择、布尔开关与折叠项 | shadcn `RadioGroup`、`Select`、`Checkbox`、`Collapsible` | `MeridianPicker` 使用原生菜单列出选项；`MeridianSwitch` 保留系统开关；`MeridianDisclosureLabel` 标记活动展开状态 |
+| 图标、状态反馈与身份 | `Button`、`Alert`、`Avatar` | `MeridianIcon` 提供 44 pt 点击区；`MeridianAlert` 显示原因；`ProfileAvatarView` 保留角色裁切 |
 
-`assets/brand/icon-light.svg` 和 `icon-dark.svg` 是六角罗盘的品牌资源。Web 顶栏、连接页、favicon、README 和 iOS 共用这一标志。它标识应用，不代替已设置的用户或 agent 头像。
+Settings 的目录和内容读取同一份分区定义，隐藏功能不重排编号。仅 Settings 分区使用 `编号 / 标题`；桌面和窄屏共用 `webTypography.section-heading`。Web 稿通过 `Settings / Section` 的标题和内容插槽、`Select / Trigger`、RadioGroup 选中/未选中和弹层实例复用控件。
 
-在发言、活动记录和资料设置中显示对应身份的自定义名称与头像。用户头像裁成圆角矩形，agent 头像裁成尖顶六边形，两者都居中填充，不拉伸原图。没有可用头像时才显示角色图标；上传照片和默认图标使用同一裁切轮廓。形状之外，保留可读的名称和角色信息。
+iPhone 的 `Components & states · iPhone` 放基础控件，`Native patterns` 放目录航图、导航、输入区和审批等组合件。业务画板只引用母组件，`Settings / Section` 的内容通过 slot 覆写。`SettingsDestination` 同时驱动原生菜单和分区：自托管使用 01、02、03、07，Hosted 按能力加入 04、05、06。设备撤销使用系统确认框，不仿制 Web 遮罩交互；触屏不引入仅靠 hover 才能发现的操作。
 
-## 航图与专用控件
+接入和目录保留 [Meridian 品牌图形](assets/brand/)。用户头像使用圆角矩形，agent 使用六角裁切。Web 桌面侧栏在窄屏变成抽屉；iPhone 沿用逐层返回手势、安全区和系统键盘。系统 Files、GitHub 系统认证界面和 VoiceOver 保留平台语义，不制作 Web 仿件。
 
-| 角色                | Dark                  | Ice Light             |
-| :------------------ | :-------------------- | :-------------------- |
-| 航图底              | `#0A2231`             | `#EAF8FF`             |
-| 坐标网格            | `#193847`             | `#D0E7F4`             |
-| 轨道辅助线          | `#2B5060`             | `#ACCBDE`             |
-| 航线                | `#54B8D8`             | `#7589A4`             |
-| 航图标注            | `#BDDCE8`             | `#52617A`             |
-| 状态航点            | `#EFBE72`             | `#0060AD`             |
-| 顶栏与导航分界      | `#437081`             | `#A4CADF`             |
-| 罗盘标志底 / 线     | `#0D2532` / `#69DFFF` | `#F4FCFF` / `#005EAE` |
-| Web 搜索入口底 / 边 | `#102633` / `#55788C` | `#F9FDFF` / `#738299` |
-| Web 搜索图标 / 字   | `#7BDAF7` / `#C3D7E2` | `#485C78` / `#3D4E67` |
+## 上游来源
 
-航图用于连接入口与目录定位。编号对应目录行，网格不是导航的唯一线索。进入 Thread 后移除航图背景，保留发言轨迹和独立代码区。Web 搜索、抽屉和线程控制面板的遮罩使用 Dark `#031018B8`、Ice Light `#507C9833`（`#RRGGBBAA`）；文字放在不透明面板上，而不是遮罩上。
-
-iOS 共享应用表面和文字角色，不复刻 Web 抽屉。系统键盘、Files 文档选择器及其系统按钮由 iOS 绘制，不强制替换成应用的蓝色。Web 的 System 和 iOS 的 System 都选择当前系统外观，不是第三套色板。
-
-## 验收
-
-按 sRGB 相对亮度计算，两种主题的正文 / 画布对比度分别为 `11.71:1`、`11.84:1`；代码文字 / 代码底为 `14.15:1`、`11.18:1`；主操作文字 / 按钮底为 `10.08:1`、`6.17:1`。
-
-普通文字至少 `4.5:1`；有意义的边界、焦点环与邻接底色至少 `3:1`。浅色装饰网格不承担这些职责。对以上未单列的 hover、pressed、错误和禁用状态，不把归档色值当成新标准；用对应定稿角色表达，并在实际渲染的相邻表面复核。分别检查桌面 Web、窄屏 Web（含打开的抽屉）和原生 iPhone，不能只看静态色卡。
+- Pen 1.2.27 内置 `shadcn.lib.pen`，87 个 reusable 定义。按钮从 `VSnC2`、`C10zH`、`YKnjc` 的布局和文本结构定制；输入与分组按本项目角色、尺寸重建。Pen 库使用 2.8 schema，交付文件为 2.25，没有可据以声明相同 Web 版本的元数据。
+- Web 通过官方 [Manual installation](https://ui.shadcn.com/docs/installation/manual) 方式复制 [button](https://ui.shadcn.com/r/styles/new-york-v4/button.json)、[input](https://ui.shadcn.com/r/styles/new-york-v4/input.json)、[card](https://ui.shadcn.com/r/styles/new-york-v4/card.json)。保留 `data-slot`、变体、Radix Slot 与原生 props，以项目 CSS 替换 utility 类。新增的 [Select](https://ui.shadcn.com/r/styles/base-nova/select.json)、[Dialog](https://ui.shadcn.com/r/styles/base-nova/dialog.json)、Sheet、RadioGroup、Checkbox、Collapsible 和 Tooltip 按官方 Base UI 版本定制，命令列表使用 shadcn Command 的 cmdk 原语。样式来自静态 CSS，不注入样式表。TipTap 保留输入焦点和 IME 处理，Command 只选择草稿文本。MIT 通知在 `web/src/components/ui/LICENSE`，随 Web build 写入 notices。
+- 检查过[文档索引](https://ui.shadcn.com/llms.txt)、[主题](https://ui.shadcn.com/docs/theming)、[官方 skill](https://ui.shadcn.com/docs/skills) 和 [MCP](https://ui.shadcn.com/docs/mcp)。当前会话未注册 shadcn MCP；官方 CLI 的 `mcp --help` 可通过项目 pnpm 执行。未修改全局 agent 配置。

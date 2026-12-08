@@ -1,9 +1,16 @@
 //! Production Noise v1: native TCP and a loopback-only browser connector.
 mod auth;
+mod host;
+mod host_transfer;
 pub mod identity;
 mod transfer;
 mod workspace;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../tests/host/host_m0.rs"]
+mod host_m0;
+
+use crate::host_onboarding::HostedOnboarding;
 use crate::{App, Error, S, lock, only};
 use axum::{
     Router,
@@ -16,6 +23,7 @@ use axum::{
     routing::get,
     serve::ListenerExt,
 };
+use rothcold_agent::host_state::HostedState;
 use rothcold_noise_protocol::{
     Key, TransportState,
     v1::{self, ErrorCode, HANDSHAKE_PACKET, MAX_PACKET, Record, Reply, Request},
@@ -51,6 +59,12 @@ pub struct BrowserConfig {
     origin: String,
 }
 
+impl BrowserConfig {
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
+}
+
 fn env_option(key: &str) -> io::Result<Option<String>> {
     match env::var(key) {
         Ok(value) => Ok(Some(value)),
@@ -65,7 +79,7 @@ fn parse_addr(value: &str) -> io::Result<SocketAddr> {
         .map_err(|_| io::Error::other("Noise bind must be an explicit IP:port address"))
 }
 
-fn safe_native_address(ip: IpAddr) -> bool {
+fn selfhost_native_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             ip.is_loopback()
@@ -76,19 +90,37 @@ fn safe_native_address(ip: IpAddr) -> bool {
     }
 }
 
-fn exact_authority(s: &str) -> bool {
+fn hosted_native_address(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    !ip.is_unspecified() && !ip.is_multicast() && !matches!(ip, IpAddr::V4(ip) if ip.is_broadcast())
+}
+
+pub(super) fn exact_authority(s: &str) -> bool {
     !s.contains(['@', '/', '?', '#']) && s.parse::<Authority>().is_ok_and(|a| !a.host().is_empty())
 }
 
 impl Config {
     pub fn load() -> io::Result<Self> {
+        Self::load_with_native_policy(
+            selfhost_native_address,
+            "Native Noise bind must be loopback or an explicit private LAN/VPN address",
+        )
+    }
+
+    /// Use only with an official Host workspace. Advertised endpoints belong to client config.
+    pub fn load_hosted() -> io::Result<Self> {
+        Self::load_with_native_policy(
+            hosted_native_address,
+            "Official Host Native Noise bind must be an explicit unicast IP:port address",
+        )
+    }
+
+    fn load_with_native_policy(valid_native: fn(IpAddr) -> bool, error: &str) -> io::Result<Self> {
         let native = parse_addr(
             &env_option("ROTHCOLD_NOISE_NATIVE_BIND")?.unwrap_or_else(|| "127.0.0.1:8768".into()),
         )?;
-        if !safe_native_address(native.ip()) {
-            return Err(io::Error::other(
-                "Native Noise bind must be loopback or an explicit private LAN/VPN address",
-            ));
+        if !valid_native(native.ip()) {
+            return Err(io::Error::other(error));
         }
         let browser = match (
             env_option("ROTHCOLD_NOISE_WS_BIND")?,
@@ -118,11 +150,22 @@ impl Config {
     }
 }
 
+pub(super) use host_transfer::recover as recover_hosted_paths;
+
 pub struct Service {
-    app: App,
+    workspace: Workspace,
     identity: identity::Identity,
     native_gate: Gate,
     ws_gate: Gate,
+}
+
+enum Workspace {
+    Selfhost(App),
+    Hosted {
+        state: HostedState,
+        transfers: host_transfer::Transfers,
+        onboarding: Option<Box<HostedOnboarding>>,
+    },
 }
 
 struct Gate {
@@ -157,8 +200,27 @@ impl Gate {
 
 impl Service {
     pub fn new(app: App, identity: identity::Identity) -> Arc<Self> {
+        Self::with_workspace(Workspace::Selfhost(app), identity)
+    }
+
+    pub fn new_hosted(
+        state: HostedState,
+        identity: identity::Identity,
+        onboarding: Option<HostedOnboarding>,
+    ) -> Arc<Self> {
+        Self::with_workspace(
+            Workspace::Hosted {
+                state,
+                transfers: host_transfer::Transfers::default(),
+                onboarding: onboarding.map(Box::new),
+            },
+            identity,
+        )
+    }
+
+    fn with_workspace(workspace: Workspace, identity: identity::Identity) -> Arc<Self> {
         Arc::new(Self {
-            app,
+            workspace,
             identity,
             native_gate: Gate::new(24),
             ws_gate: Gate::new(24),
@@ -213,10 +275,30 @@ impl Service {
             transport,
             deadline,
         };
-        let _ = timeout_at(deadline, self.serve(&mut link, &binding)).await;
+        let _ = timeout_at(deadline, async {
+            match &self.workspace {
+                Workspace::Selfhost(app) => self.serve_selfhost(app, &mut link, &binding).await,
+                Workspace::Hosted {
+                    state,
+                    transfers,
+                    onboarding,
+                } => {
+                    host::serve(
+                        state,
+                        transfers,
+                        onboarding.as_deref(),
+                        &mut link,
+                        self.identity.pin,
+                        binding,
+                    )
+                    .await
+                }
+            }
+        })
+        .await;
     }
 
-    async fn serve(&self, link: &mut Link, binding: &Key) -> LinkResult<()> {
+    async fn serve_selfhost(&self, app: &App, link: &mut Link, binding: &Key) -> LinkResult<()> {
         let pin = &self.identity.pin;
         let mut authorized = None;
         loop {
@@ -227,11 +309,12 @@ impl Service {
                 (_, Request::Status) => Ok(v1::Outcome::Status {
                     service: "rothcold-agent".into(),
                     version: v1::VERSION,
+                    capabilities: vec![],
                 }),
                 (false, Request::LoginNative { owner_token, name }) if authorized.is_none() => {
                     establish(
                         &mut authorized,
-                        auth::login_native(&self.app, pin, &owner_token, &name),
+                        auth::login_native(app, pin, &owner_token, &name),
                     )
                 }
                 (
@@ -240,10 +323,9 @@ impl Service {
                         pin: requested,
                         credential,
                     },
-                ) if *pin == requested && authorized.is_none() => establish(
-                    &mut authorized,
-                    auth::resume_native(&self.app, pin, &credential),
-                ),
+                ) if *pin == requested && authorized.is_none() => {
+                    establish(&mut authorized, auth::resume_native(app, pin, &credential))
+                }
                 (
                     true,
                     Request::RegisterBrowser {
@@ -260,10 +342,7 @@ impl Service {
                         public_key: &public_key,
                         signature: &signature,
                     };
-                    establish(
-                        &mut authorized,
-                        proof.register(&self.app, &owner_token, &name),
-                    )
+                    establish(&mut authorized, proof.register(app, &owner_token, &name))
                 }
                 (
                     true,
@@ -280,7 +359,7 @@ impl Service {
                         public_key: &public_key,
                         signature: &signature,
                     };
-                    establish(&mut authorized, proof.resume(&self.app, &id))
+                    establish(&mut authorized, proof.resume(app, &id))
                 }
                 (_, request) => {
                     let Some(hash) = &authorized else {
@@ -294,19 +373,18 @@ impl Service {
                             size,
                             mime,
                         } => {
-                            let result = transfer::upload(
-                                &self.app, hash, link, purpose, filename, size, mime,
-                            )
-                            .await;
+                            let result =
+                                transfer::upload(app, hash, link, purpose, filename, size, mime)
+                                    .await;
                             link.transfer_result(result).await?;
                             continue;
                         }
                         Request::Download { id } => {
-                            let result = transfer::download(&self.app, hash, link, &id).await;
+                            let result = transfer::download(app, hash, link, &id).await;
                             link.transfer_result(result).await?;
                             continue;
                         }
-                        request => workspace::execute(&self.app, hash, request).await,
+                        request => workspace::execute(app, hash, request).await,
                     }
                 }
             };

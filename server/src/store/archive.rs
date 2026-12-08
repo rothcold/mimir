@@ -18,6 +18,39 @@ pub(crate) fn active_directory(db: &Connection) -> Result<Value> {
     }))
 }
 
+pub(crate) fn workspace_page(
+    db: &Connection,
+    listing: rothcold_agent::workspace_page::Listing,
+) -> Result<Value> {
+    use rothcold_agent::workspace_page::{Listing, response};
+    let limit = (rothcold_host_store::WORKSPACE_PAGE_SIZE + 1) as i64;
+    match listing {
+        Listing::ListCategories { cursor } => {
+            let mut stmt = db.prepare("SELECT rowid,id,name FROM channels WHERE archived=0 AND rowid>?1 ORDER BY rowid LIMIT ?2")?;
+            let items = stmt
+                .query_map(params![cursor, limit], |r| {
+                    Ok((
+                        r.get(0)?,
+                        json!({"id":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?}),
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(response("categories", items))
+        }
+        Listing::ListThreads {
+            category_id,
+            cursor,
+        } => {
+            if category_archived(db, &category_id)? {
+                return Err(Error::Conflict("Category is archived"));
+            }
+            let mut stmt = db.prepare(&format!("SELECT chats.rowid,chats.id,title,placement.channel {CHAT_DIRECTORY} WHERE placement.channel=?1 AND chats.archived=0 AND channels.archived=0 AND chats.rowid>?2 ORDER BY chats.rowid LIMIT ?3"))?;
+            let items = stmt.query_map(params![category_id,cursor,limit], |r| Ok((r.get(0)?, json!({"id":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"category_id":r.get::<_,String>(3)?}))))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(response("threads", items))
+        }
+    }
+}
+
 #[cfg(test)]
 const DIRECTORY_CHANNELS: &str = "SELECT id,name,archived FROM channels ORDER BY rowid";
 #[cfg(test)]

@@ -1,0 +1,25 @@
+services:
+  gateway:
+    extends:
+      file: compose.runtime.yaml
+      service: hermes
+    command: ["python", "/opt/rothcold/start-gateway.py"]
+    restart: unless-stopped
+    environment:
+      ROTHCOLD_AGENT_MODE: hosted
+      ROTHCOLD_AGENT_ALLOWED_USERS: owner
+      ROTHCOLD_AGENT_INTEGRATION_ENDPOINT: >-
+        ${ROTHCOLD_AGENT_INTEGRATION_ENDPOINT:?Set the integration HTTPS origin}
+      ROTHCOLD_AGENT_INTEGRATION_TOKEN: >-
+        ${ROTHCOLD_AGENT_INTEGRATION_TOKEN:?Set the workspace integration token}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:?Set the MiniMax global API key}
+    volumes:
+      - type: bind
+        source: ./start-gateway.py
+        target: /opt/rothcold/start-gateway.py
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  profile:

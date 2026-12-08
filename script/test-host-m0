@@ -1,0 +1,30 @@
+#!/bin/sh
+# Compile before entering the isolated namespaces; never use deployed endpoints.
+set -eu
+cd "$(dirname "$0")/.."
+if [ "$(uname -s)" != Linux ]; then
+    echo 'script/test-host-m0 requires Linux user, mount and network namespaces.' >&2
+    exit 1
+fi
+scratch=$(mktemp -d /tmp/rothcold-host-m0.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+cargo test --locked --manifest-path server/Cargo.toml --bin rothcold-agent \
+    --no-run --message-format=json > "$scratch/artifacts"
+test_binary=$(python3 - "$scratch/artifacts" <<'PY'
+import json
+import pathlib
+import sys
+
+paths = []
+for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
+    item = json.loads(line)
+    if (item.get("reason") == "compiler-artifact" and item["profile"]["test"]
+            and item["target"]["name"] == "rothcold-agent" and item["executable"]):
+        paths.append(pathlib.Path(item["executable"]).resolve())
+assert len(paths) == 1, paths
+print(paths[0])
+PY
+)
+"$test_binary" --exact noise::host_m0::official_bind_policy_does_not_change_selfhost_policy
+unshare --user --map-root-user --mount --net \
+    python3 -I tests/host/host_m0_netns.py "$test_binary" "$scratch"

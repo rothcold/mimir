@@ -11,5 +11,5 @@
 		"isolatedModules": true,
 		"types": ["react", "react-dom"]
 	},
-	"include": ["./*.ts", "./*.tsx"]
+	"include": ["src/**/*.ts", "src/**/*.tsx"]
 }

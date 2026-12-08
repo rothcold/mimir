@@ -5,6 +5,7 @@ pub mod v1;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use snow::TransportState;
 use snow::{Builder, HandshakeState, Keypair};
+use zeroize::Zeroizing;
 
 const PATTERN: &str = "Noise_NK_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE: &[u8] = b"rothcold-agent/noise-dev/1";
@@ -95,7 +96,8 @@ fn seal_control_bounded(
     value: &impl Serialize,
     limit: usize,
 ) -> RecordResult<Vec<u8>> {
-    let mut plain = vec![0; limit];
+    // Control messages may contain credentials; clear the serialized copy on every return.
+    let mut plain = Zeroizing::new(vec![0; limit]);
     let mut control = std::io::Cursor::new(&mut plain[1..]);
     serde_json::to_writer(&mut control, value).map_err(|_| InvalidRecord)?;
     let len = 1 + control.position() as usize;
@@ -137,12 +139,11 @@ fn open_bounded<T: DeserializeOwned>(
     if !(TAG_BYTES + 1..=limit).contains(&packet.len()) {
         return Err(InvalidRecord);
     }
-    let mut plain = vec![0; packet.len() - TAG_BYTES];
+    let mut plain = Zeroizing::new(vec![0; packet.len() - TAG_BYTES]);
     let len = state
         .read_message(packet, &mut plain)
         .map_err(|_| InvalidRecord)?;
-    plain.truncate(len);
-    match plain.as_slice() {
+    match &plain[..len] {
         [0, json @ ..] => serde_json::from_slice(json)
             .map(Record::Control)
             .map_err(|_| InvalidRecord),
@@ -157,5 +158,5 @@ fn open_bounded<T: DeserializeOwned>(
 }
 
 #[cfg(test)]
-#[path = "../../../tests/noise_dev_cacophony.rs"]
+#[path = "../../../tests/noise/noise_dev_cacophony.rs"]
 mod cacophony;

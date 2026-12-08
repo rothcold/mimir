@@ -1,0 +1,23 @@
+services:
+  installer:
+    extends:
+      file: compose.runtime.yaml
+      service: hermes
+    network_mode: none
+    command: ["python", "/opt/rothcold/native_plugin.py"]
+    volumes:
+      - type: bind
+        source: ../dist/mimir.bundle
+        target: /opt/rothcold/plugin.bundle
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config.yaml
+        target: /opt/rothcold/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  profile:

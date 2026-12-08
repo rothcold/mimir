@@ -1,0 +1,18 @@
+# Shared image and project-scoped profile for the installer and the Gateway.
+services:
+  hermes:
+    image: "nousresearch/hermes-agent:v0.23.3@\
+      sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355"
+    # Initialize /opt/data and run only our command as the Hermes user.
+    init: true
+    environment:
+      HERMES_DASHBOARD: "0"
+      API_SERVER_ENABLED: "false"
+    volumes:
+      - profile:/opt/data
+      - type: bind
+        source: ./native_plugin.py
+        target: /opt/rothcold/native_plugin.py
+        read_only: true
+        bind:
+          create_host_path: false
