@@ -27,14 +27,14 @@ from host_connect_supervisor import displayed_code
 
 SITE = 'https://agent-dev.rothcold.me:8765'
 CONNECTOR = 'https://agent-dev.rothcold.me:8769'
-PIN = 'cb95efcf9198ac5d446d0b72205343e814f1bce1'
+PIN = 'bdd591f186e5b4c1f79c79a919fdc9e702d89138'
 
 
 def check_existing_profiles():
     sys.path.insert(0, str(PROFILE / 'plugins'))
-    import rothcold_agent as installed
-    from rothcold_agent.integration import _https_origin
-    from rothcold_agent.pairing import PairStore
+    import mimir as installed
+    from mimir.integration import _https_origin
+    from mimir.pairing import PairStore
 
     for case in ('other-endpoint', 'orphan-state', 'manual', 'unused-old-ip', 'active-old-ip'):
         home = TMP / case
@@ -73,12 +73,12 @@ def check_existing_profiles():
 def main():
     seed_pinned_pm_cache()
     wheel, = TMP.glob('*.whl')
-    build = [SOURCE / 'script/build-hermes-plugin', '--handtest', wheel, TMP / 'rothcold_agent-handtest.bundle']
+    build = [SOURCE / 'script/build-hermes-plugin', '--handtest', wheel, TMP / 'mimir-handtest.bundle']
     for command in ([build[0], wheel, build[-1]], [*build[:-1], TMP / 'generic.bundle']):
         refused = subprocess.run(command, check=False, capture_output=True, timeout=10)
         assert refused.returncode and b'-handtest.bundle' in refused.stderr
     assert subprocess.check_output(build, text=True).strip() == PIN
-    repo = TMP / f'rothcold_agent-{PIN}-handtest.git'
+    repo = TMP / f'mimir-{PIN}-handtest.git'
     https = ThreadingHTTPServer(('127.0.0.1', 8769), Authority)
     https.socket = tls_context(san='DNS:agent-dev.rothcold.me').wrap_socket(https.socket, server_side=True)
     model = ThreadingHTTPServer(('127.0.0.1', 8767), Model)
@@ -104,14 +104,14 @@ model:
     with running(https), running(model):
         code, output, error = run_installer([str(CORE / 'venv/bin/hermes'), 'plugins', 'install', repo.as_uri(),
                                              '--ref', PIN], options, b'y\n')
-        assert code == 0 and "Enable 'rothcold_agent' now?" in output, (output, error)
+        assert code == 0 and "Enable 'mimir' now?" in output, (output, error)
         with gateway(options, supervised=True):
             assert not (root / 'state.json').exists() and Authority.start == Authority.polls == Authority.connects == 0
             assert json.loads((root / 'release.json').read_bytes()) == {'site_origin': SITE, 'integration_origin': CONNECTOR}
             assert stat.S_IMODE(root.stat().st_mode) == 0o700
             assert stat.S_IMODE((root / 'release.json').stat().st_mode) == 0o600
             for expected in Authority.public_codes[:2]:
-                assert displayed_code(CORE / 'venv/bin/hermes', '/rothcold-connect', env=options) == expected
+                assert displayed_code(CORE / 'venv/bin/hermes', '/mimir-connect', env=options) == expected
             assert Authority.start == 2 and Authority.connects == Authority.receipts == 0
             assert json.loads((root / 'state.json').read_bytes())['phase'] == 'pending' and not Authority.errors
     check_existing_profiles()

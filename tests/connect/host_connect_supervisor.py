@@ -16,7 +16,7 @@ CODE = re.compile(rb'(?<![A-Z0-9])[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}(?![A-Z0-9]
 
 
 def displayed_code(hermes, command, *, env=None):
-    if command != '/rothcold-connect':
+    if command != '/mimir-connect':
         raise AssertionError('Unexpected clipboard command')
     master, slave = pty.openpty()
     termios.tcsetwinsize(slave, (32, 130))
@@ -67,7 +67,7 @@ def main():
                     break
                 time.sleep(.2)
             command = (run / 'command').read_text()
-            if command != '/rothcold-connect':
+            if command != '/mimir-connect':
                 raise AssertionError('Unexpected clipboard value')
             # Exercise the stock CLI client and the same authenticated command dispatch the TUI uses.
             from uuid import uuid4

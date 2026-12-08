@@ -1,7 +1,7 @@
-name: rothcold_agent
+name: mimir
 label: Mimir
 kind: platform
-version: 0.3.1
+version: 1.0.0
 description: Single-owner chat adapter on IPv4 loopback or outbound HTTPS.
 optional_env:
   - name: ROTHCOLD_AGENT_ALLOWED_USERS

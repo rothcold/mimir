@@ -1,6 +1,6 @@
 [project]
-name = "hermes-rothcold-agent"
-version = "0.3.1"
+name = "hermes-mimir"
+version = "1.0.0"
 description = "Private loopback messaging adapter for the Hermes gateway"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -12,5 +12,5 @@ requires = ["uv_build==0.13.9"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "rothcold_agent"
+module-name = "mimir"
 module-root = ""

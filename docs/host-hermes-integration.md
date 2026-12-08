@@ -2,7 +2,7 @@
 
 For a new Hosted connection, see the [pairing contract](host-agent-pairing-contract.md), [release prerequisites](../hermes-adapter/connector-release.md) and [isolated acceptance test](host-connect-test.md). The following environment settings are for existing manual installations; the new Web Settings panel does not display credentials.
 
-The `rothcold_agent` Gateway plugin runs in one of two modes. Unset `ROTHCOLD_AGENT_MODE`, or set it to `selfhost`, to keep the literal `http://127.0.0.1:8766/adapter/*` listener, exact Origin/Host, and `ROTHCOLD_AGENT_ADAPTER_TOKEN`. To select the official Host explicitly, use these settings in the intended Hermes Gateway's scoped configuration:
+The `mimir` Gateway plugin runs in one of two modes. Unset `ROTHCOLD_AGENT_MODE`, or set it to `selfhost`, to keep the literal `http://127.0.0.1:8766/adapter/*` listener, exact Origin/Host, and `ROTHCOLD_AGENT_ADAPTER_TOKEN`. To select the official Host explicitly, use these settings in the intended Hermes Gateway's scoped configuration:
 
 | Setting | Hosted value |
 | --- | --- |
@@ -11,7 +11,7 @@ The `rothcold_agent` Gateway plugin runs in one of two modes. Unset `ROTHCOLD_AG
 | `ROTHCOLD_AGENT_INTEGRATION_TOKEN` | The one-time-displayed integration bearer issued by the Host workspace owner. Protect it in the intended Hermes secret scope; never put it in a URL, logs, model input or a command argument. |
 | `ROTHCOLD_AGENT_ALLOWED_USERS` | `owner` |
 
-Enable `rothcold_agent` as usual. Do not supply a Host account password, owner token or a client device credential to Hermes. The official connector uses ordinary HTTPS hostname and CA validation (the process trust store), no redirects, and no proxy environment discovery. Host may listen on a different host or network; there is no source IP or subnet proof. No inbound port is needed on Hermes. Configuring hosted settings without hosted mode fails closed, as do invalid or missing hosted settings. No failure switches to `/adapter`.
+Enable `mimir` as usual. Do not supply a Host account password, owner token or a client device credential to Hermes. The official connector uses ordinary HTTPS hostname and CA validation (the process trust store), no redirects, and no proxy environment discovery. Host may listen on a different host or network; there is no source IP or subnet proof. No inbound port is needed on Hermes. Configuring hosted settings without hosted mode fails closed, as do invalid or missing hosted settings. No failure switches to `/adapter`.
 
 ## Wire
 

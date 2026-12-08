@@ -26,7 +26,7 @@ from stage_wheel import PACKAGE, wheel_files
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / 'hermes-adapter'
-ZIPAPP = 'rothcold-hermes-connect.pyz'
+ZIPAPP = 'mimir-hermes-connect.pyz'
 CANDIDATE_FILES = (ZIPAPP, RELEASE_WHEEL, 'manifest.json')
 BOOTSTRAP_SOURCES = {
     '__main__.py': 'install-hermes-connect.py',
@@ -96,7 +96,7 @@ def candidate_files(candidate, site, integration):
         if sum(entry.file_size for entry in archive.infolist()) > ARCHIVE_LIMIT:
             raise ValueError('Uncompressed wheel exceeds its limit')
         headers = BytesParser().parsebytes(archive.read(metadata), headersonly=True)
-        if headers.get_all('Name') != ['hermes-rothcold-agent'] or headers.get_all('Version') != ['0.3.1']:
+        if headers.get_all('Name') != ['hermes-mimir'] or headers.get_all('Version') != ['1.0.0']:
             raise ValueError('Wheel metadata does not match this release')
     for name, body in wheel_files(wheel_path, wheel).items():
         source = ADAPTER / name if name == 'LICENSE' else ADAPTER / PACKAGE / name

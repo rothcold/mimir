@@ -27,9 +27,9 @@ class PairStore:
 
 with patch.dict(sys.modules, {
     'hermes_constants': SimpleNamespace(get_hermes_home=lambda: profile_home),
-    'rothcold_agent.pairing': SimpleNamespace(PairStartLimited=TimeoutError, PairStore=PairStore, has_manual_config=lambda: False),
+    'mimir.pairing': SimpleNamespace(PairStartLimited=TimeoutError, PairStore=PairStore, has_manual_config=lambda: False),
 }):
-    connect_module = importlib.import_module('rothcold_agent.connect_command')
+    connect_module = importlib.import_module('mimir.connect_command')
 connect_command = connect_module.connect_command
 
 
@@ -70,7 +70,7 @@ class RothcoldConnectCommandTest(unittest.TestCase):
         PairStore.result = ('https://site.example/connect', None)
         with patch.object(connect_module, '_authorized_local_source', return_value=True):
             result = connect_command('', source=object(), platform='local', session_id='session', session_key='key')
-        self.assertEqual(result, 'This profile already has a connection or an activation in progress. Check the connection in Rothcold.')
+        self.assertEqual(result, 'This profile already has a connection or an activation in progress. Check the connection in Mimir.')
         self.assertNotIn('https://', result)
 
     def test_rate_limit_returns_wait_time_without_retry(self):

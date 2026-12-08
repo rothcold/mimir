@@ -7,7 +7,7 @@ services:
     command: ["python", "/opt/rothcold/native_plugin.py"]
     volumes:
       - type: bind
-        source: ../dist/rothcold_agent.bundle
+        source: ../dist/mimir.bundle
         target: /opt/rothcold/plugin.bundle
         read_only: true
         bind:

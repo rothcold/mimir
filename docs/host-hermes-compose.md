@@ -4,14 +4,14 @@
 
 ## 1. 单独测试原生安装
 
-需要 Docker Engine 和 Compose v2 或更高版本。若已运行 `script/build`，直接使用 `dist/rothcold_agent.bundle`。如果只想构建插件，在仓库根目录用 uv 0.13.9 和独立的 Hermes CPython 3.14 venv 执行：
+需要 Docker Engine 和 Compose v2 或更高版本。若已运行 `script/build`，直接使用 `dist/mimir.bundle`。如果只想构建插件，在仓库根目录用 uv 0.13.9 和独立的 Hermes CPython 3.14 venv 执行：
 
 ```sh
 # 使用独立的工具目录（含 venv/bin/python）。
 export HERMES_SOURCE=/path/to/hermes-tools
 script/uv lock --check --no-build
 script/uv build --wheel --no-sources --out-dir ../dist
-script/build-hermes-plugin dist/hermes_rothcold_agent-0.3.1-py3-none-any.whl dist/rothcold_agent.bundle
+script/build-hermes-plugin dist/hermes_mimir-1.0.0-py3-none-any.whl dist/mimir.bundle
 ```
 
 ```sh
@@ -19,7 +19,7 @@ cd hermes-compose
 ./gateway gateway-a install
 ```
 
-首次手测请用新的项目名。安装不需要 `gateway-a.env`、CA、工作区令牌或模型密钥。安装容器没有网络；Docker 首次使用时仍需拉取固定 digest 的官方镜像。它在项目专属 `profile` 卷内从只读 bundle 创建 Git 源，然后运行 `hermes plugins install file://… --ref <固定提交>`。阅读 Hermes 提示，确认后启用。看到 `rothcold_agent enabled at …` 表示实际安装记录、检出提交和启用状态验证通过。未启动 Gateway，也未发起配对或模型调用。
+首次手测请用新的项目名。安装不需要 `gateway-a.env`、CA、工作区令牌或模型密钥。安装容器没有网络；Docker 首次使用时仍需拉取固定 digest 的官方镜像。它在项目专属 `profile` 卷内从只读 bundle 创建 Git 源，然后运行 `hermes plugins install file://… --ref <固定提交>`。阅读 Hermes 提示，确认后启用。看到 `mimir enabled at …` 表示实际安装记录、检出提交和启用状态验证通过。未启动 Gateway，也未发起配对或模型调用。
 
 重复运行不会覆盖插件。需要免交互时，由操作员明确运行 `./gateway gateway-a install --enable`；原生扫描和策略仍然生效。旧版用只读目录挂载插件，不能作为原生安装记录。不要删除旧卷来迁移；另选新项目名，并在连接同一测试工作区之前停掉旧 Gateway。若只测安装，到此即可。仅清理不再需要的安装测试卷：`docker compose -p gateway-a --env-file /dev/null -f compose.install.yaml down -v`。
 

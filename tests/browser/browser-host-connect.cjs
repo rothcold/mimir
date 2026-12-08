@@ -233,11 +233,11 @@ async function main() {
 		const guide = dialog.getByRole("link", { name: "Setup reference for your agent" });
 		assert.equal(await guide.getAttribute("href"), `${origin}/connect.md`);
 		const command = await dialog.locator("#hermes-connect-message").innerText();
-		assert.equal(command, "/rothcold-connect");
+		assert.equal(command, "/mimir-connect");
 		await dialog.getByRole("button", { name: "Copy command", exact: true }).click();
 		await dialog.getByRole("button", { name: "Command copied", exact: true }).waitFor();
 		const copied = await page.evaluate(() => navigator.clipboard.readText());
-		assert.equal(copied, "/rothcold-connect");
+		assert.equal(copied, "/mimir-connect");
 		await publish(directory, "command.json", copied);
 		const pair = await receive(directory, "pair.json");
 		const codeField = dialog.getByLabel("Hermes connection code");

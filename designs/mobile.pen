@@ -23830,7 +23830,7 @@
                           "fill": "$code-foreground",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "/rothcold-connect",
+                          "content": "/mimir-connect",
                           "fontFamily": "IBM Plex Mono",
                           "fontSize": 15,
                           "fontWeight": "500"

@@ -16,14 +16,14 @@ script/uv build --offline --wheel --no-sources --out-dir "$scratch"
 cat > "$scratch/profile/config.yaml" <<'YAML'
 plugins:
   isolation: in_process
-  enabled: [rothcold_agent]
+  enabled: [mimir]
 gateway:
   multiplex_profiles: false
 platforms:
-  rothcold_agent: {enabled: true}
+  mimir: {enabled: true}
   api_server: {enabled: false}
 platform_toolsets:
-  rothcold_agent: [rothcold_workspace]
+  mimir: [mimir_workspace]
 tools:
   tool_search: {enabled: "off"}
 model:

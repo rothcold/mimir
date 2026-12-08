@@ -209,8 +209,8 @@ def load_release(wheel):
         for name, body in files.items():
             (package / name).write_bytes(body)
         sys.path.insert(0, directory)
-        from rothcold_agent.integration import _https_origin
-        from rothcold_agent.pairing import PairStore, has_manual_config
+        from mimir.integration import _https_origin
+        from mimir.pairing import PairStore, has_manual_config
         sys.path.remove(directory)
 
     site = _https_origin(manifest['site_origin'])
@@ -258,7 +258,7 @@ def install(wheel):
 
 def main():
     if len(sys.argv) != 2:
-        print('Usage: <Hermes Python> rothcold-hermes-connect.pyz <verified adapter wheel>', file=sys.stderr)
+        print('Usage: <Hermes Python> mimir-hermes-connect.pyz <verified adapter wheel>', file=sys.stderr)
         return 2
     try:
         install(Path(sys.argv[1]))
@@ -270,7 +270,7 @@ def main():
         print('Mimir setup could not complete; check local permissions and verified HTTPS availability.',
               file=sys.stderr)
         return 1
-    print('Verified Hermes plugin installed and the current profile provisioned. Start the supported Hermes Gateway, then send /rothcold-connect in its local chat.')
+    print('Verified Hermes plugin installed and the current profile provisioned. Start the supported Hermes Gateway, then send /mimir-connect in its local chat.')
     return 0
 
 

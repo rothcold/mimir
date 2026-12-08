@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[2]
 ADAPTER = ROOT / 'hermes-adapter'
 SITE = 'https://handtest.example.test'
 INTEGRATION = 'https://connector.example.test:9443'
-TAG = 'hermes-connect-v0.3.1'
-ZIPAPP = 'rothcold-hermes-connect.pyz'
-WHEEL = 'hermes_rothcold_agent-0.3.1-py3-none-any.whl'
-METADATA = 'hermes_rothcold_agent-0.3.1.dist-info'
+TAG = 'hermes-connect-v1.0.0'
+ZIPAPP = 'mimir-hermes-connect.pyz'
+WHEEL = 'hermes_mimir-1.0.0-py3-none-any.whl'
+METADATA = 'hermes_mimir-1.0.0.dist-info'
 NAMES = (ZIPAPP, WHEEL, 'manifest.json', 'SHA256SUMS')
 
 
@@ -38,11 +38,11 @@ def archive_entries(path):
 
 
 def make_wheel(path, changes=None):
-    entries = {f'rothcold_agent/{file.name}': file.read_bytes() for file in (ADAPTER / 'rothcold_agent').iterdir()
+    entries = {f'mimir/{file.name}': file.read_bytes() for file in (ADAPTER / 'mimir').iterdir()
                if file.suffix in {'.py', '.yaml'}}
     entries[f'{METADATA}/licenses/LICENSE'] = (ADAPTER / 'LICENSE').read_bytes()
     entries[f'{METADATA}/WHEEL'] = b'Wheel-Version: 1.0\nTag: py3-none-any\n'
-    entries[f'{METADATA}/METADATA'] = b'Name: hermes-rothcold-agent\nVersion: 0.3.1\n'
+    entries[f'{METADATA}/METADATA'] = b'Name: hermes-mimir\nVersion: 1.0.0\n'
     entries.update(changes or {})
     record = ''.join(f'{name},sha256={base64.urlsafe_b64encode(hashlib.sha256(body).digest()).decode().rstrip("=")},'
                      f'{len(body)}\n' for name, body in entries.items())
@@ -188,10 +188,10 @@ class HermesConnectWebStageTest(unittest.TestCase):
         self.reject('manifest does not match')
         self.replace_manifest(wheel_sha256=digest(wheel.read_bytes()))
         self.reject('Incomplete wheel RECORD')
-        make_wheel(wheel, {'rothcold_agent/adapter.py': b'# not checked-in source\n'})
+        make_wheel(wheel, {'mimir/adapter.py': b'# not checked-in source\n'})
         self.replace_manifest(wheel_sha256=digest(wheel.read_bytes()))
         self.reject('does not match reviewed source: adapter.py')
-        make_wheel(wheel, {f'{METADATA}/METADATA': b'Name: hermes-rothcold-agent\nVersion: 9.9.9\n'})
+        make_wheel(wheel, {f'{METADATA}/METADATA': b'Name: hermes-mimir\nVersion: 9.9.9\n'})
         self.replace_manifest(wheel_sha256=digest(wheel.read_bytes()))
         self.reject('Wheel metadata does not match')
 

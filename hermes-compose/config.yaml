@@ -6,10 +6,10 @@ gateway:
 webapp:
   enabled: false
 platforms:
-  rothcold_agent: {enabled: true}
+  mimir: {enabled: true}
   api_server: {enabled: false}
 platform_toolsets:
-  rothcold_agent: [rothcold_workspace]
+  mimir: [mimir_workspace]
 model:
   provider: minimax
   default: MiniMax-M2.7

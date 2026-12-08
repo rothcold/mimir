@@ -15,7 +15,7 @@ web/server.mjs                 # from the same tested Web stage
 web/deployment.mjs
 web/default-web-config.json
 web/dist/                     # built assets, LICENSE/notices as produced by the Web build
-adapter/hermes_rothcold_agent-….whl
+adapter/hermes_mimir-….whl
 adapter/stage_wheel.py         # verified wheel stager from that same integrated commit
 ```
 
@@ -59,10 +59,10 @@ Use the independently verified Hermes source and its existing venv; do not inspe
 
 ```sh
 "$HERMES_SOURCE/venv/bin/python" -B -I -S "$WORKSPACE/stage/adapter/stage_wheel.py" \
-    "$WORKSPACE"/stage/adapter/hermes_rothcold_agent-*.whl "$WORKSPACE/hermes/profile/plugins"
+    "$WORKSPACE"/stage/adapter/hermes_mimir-*.whl "$WORKSPACE/hermes/profile/plugins"
 ```
 
-In that new `HERMES_HOME`, enable only the `rothcold_agent` platform and plugin in its `config.yaml` (`plugins.isolation: in_process`, `plugins.enabled: [rothcold_agent]`, `gateway.multiplex_profiles: false`, `platforms.rothcold_agent.enabled: true`, `platforms.api_server.enabled: false`, `platform_toolsets.rothcold_agent: [rothcold_workspace]`). Use only the approved disposable test-model endpoint/configuration from the integration gate; do not start Gateway on a profile that has any provider egress or any real credentials. In a clean environment use the private `HOME`, `HERMES_HOME`, `TMPDIR`, `HERMES_GATEWAY_LOCK_DIR`, no source-checkout `.env`, and the verified CA path in `SSL_CERT_FILE` (private-process trust only). Run Gateway in the foreground in a separate operator session, and stop it before stopping the Host. The synthetic automatic Gateway gate remains separate; the manual harness deliberately does not launch, rebind, or revoke Hermes on behalf of the owner.
+In that new `HERMES_HOME`, enable only the `mimir` platform and plugin in its `config.yaml` (`plugins.isolation: in_process`, `plugins.enabled: [mimir]`, `gateway.multiplex_profiles: false`, `platforms.mimir.enabled: true`, `platforms.api_server.enabled: false`, `platform_toolsets.mimir: [mimir_workspace]`). Use only the approved disposable test-model endpoint/configuration from the integration gate; do not start Gateway on a profile that has any provider egress or any real credentials. In a clean environment use the private `HOME`, `HERMES_HOME`, `TMPDIR`, `HERMES_GATEWAY_LOCK_DIR`, no source-checkout `.env`, and the verified CA path in `SSL_CERT_FILE` (private-process trust only). Run Gateway in the foreground in a separate operator session, and stop it before stopping the Host. The synthetic automatic Gateway gate remains separate; the manual harness deliberately does not launch, rebind, or revoke Hermes on behalf of the owner.
 
 Only after verifying endpoints, sign in and explicitly use **Settings → Integration → Connect Hermes**. In the disposable profile's `0600` `.env`, enter `ROTHCOLD_AGENT_MODE=hosted`, `ROTHCOLD_AGENT_INTEGRATION_ENDPOINT` as the exact HTTPS **origin** reported by `status` (no `/integration/v1` suffix), and `ROTHCOLD_AGENT_INTEGRATION_TOKEN` directly via a private non-logging editor, without argv, history, export lines in your main shell, or screenshots. The token is shown once; hide it after copying and clear any private clipboard. Do not copy it to Web config or the handoff. Explicit rotate/revoke is independent of device logout. Verify offline FIFO, reconnect, late final appearing on the same turn, attachments via Noise, live approval and revoke fencing, then newest-page and older-page history, read receipts, and device revocation. Never silently replay ambiguous claims.
 

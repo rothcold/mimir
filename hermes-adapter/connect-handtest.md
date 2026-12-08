@@ -1,13 +1,13 @@
 ## Obtain and verify the private handtest candidate
 
-This private handtest stages the reviewed v0.3.1 candidate and is not a published or attested release. It supports the native `/rothcold-connect` flow only when independently approved, staged, and installed from these exact private artifacts. The previously distributed v0.3.0 does not include this command.
+This private handtest stages the reviewed v1.0.0 candidate and is not a published or attested release. It supports the native `/mimir-connect` flow only when independently approved, staged, and installed from these exact private artifacts. The previously distributed v0.3.0 does not include this command.
 
 This operator-approved pre-v1 handtest is for `$site_origin` and its separate Hermes connector `$integration_origin` only. It is not a published or attested release, and its files and instructions do not authorize an installation.
 
 In a new private download directory, save these four files under their original names:
 
-- [rothcold-hermes-connect.pyz]($download_path/rothcold-hermes-connect.pyz)
-- [hermes_rothcold_agent-0.3.1-py3-none-any.whl]($download_path/hermes_rothcold_agent-0.3.1-py3-none-any.whl)
+- [mimir-hermes-connect.pyz]($download_path/mimir-hermes-connect.pyz)
+- [hermes_mimir-1.0.0-py3-none-any.whl]($download_path/hermes_mimir-1.0.0-py3-none-any.whl)
 - [manifest.json]($download_path/manifest.json)
 - [SHA256SUMS]($download_path/SHA256SUMS)
 

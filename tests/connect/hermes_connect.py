@@ -303,7 +303,7 @@ def promote_candidate(origin):
     with ZipFile(wheel) as archive, ZipFile(bad_record / wheel.name, 'w') as invalid:
         for name in archive.namelist():
             body = archive.read(name)
-            invalid.writestr(name, body + b'\n# changed' if name == 'rothcold_agent/adapter.py' else body)
+            invalid.writestr(name, body + b'\n# changed' if name == 'mimir/adapter.py' else body)
     verify_result = subprocess.run([sys.executable, '-I', '-S', str(SOURCE / 'script/stage_wheel.py'),
                                     str(bad_record / wheel.name), str(bad_record / 'plugins')],
                                    capture_output=True, timeout=10, check=False)
@@ -313,7 +313,7 @@ def promote_candidate(origin):
     manifest = json.loads((source / 'manifest.json').read_bytes())
     assert manifest['site_origin'] == SITE and manifest['integration_origin'] == origin
     assert manifest['wheel_sha256'] == hashlib.sha256(wheel.read_bytes()).hexdigest()
-    with ZipFile(source / 'rothcold-hermes-connect.pyz') as bootstrap:
+    with ZipFile(source / 'mimir-hermes-connect.pyz') as bootstrap:
         assert json.loads(bootstrap.read('manifest.json')) == manifest
         assert set(bootstrap.namelist()) == {
             '__main__.py', 'hermes_connect_contract.py', 'stage_wheel.py', 'manifest.json',
@@ -321,7 +321,7 @@ def promote_candidate(origin):
     release = TMP / 'promoted'
     release.mkdir()
     # A separate fixture authority promotes exact files; not a web guide/signature or trust-on-first-use.
-    files = [source / 'rothcold-hermes-connect.pyz', source / wheel.name]
+    files = [source / 'mimir-hermes-connect.pyz', source / wheel.name]
     pins = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files}
     for file in files:
         shutil.copyfile(file, release / file.name)
@@ -343,7 +343,7 @@ def manifest_failures(bootstrap, wheel, install):
 
 async def storage_failures():
     sys.path.insert(0, str(PROFILE / 'plugins'))
-    from rothcold_agent import pairing
+    from mimir import pairing
 
     isolated = TMP / 'io-fixture'
     isolated.mkdir()
@@ -405,7 +405,7 @@ def run_installer(command, env, answer):
         run = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20, check=False)
         return run.returncode, run.stdout, run.stderr
     master, terminal = pty.openpty()
-    prompt = b"Enable 'rothcold_agent' now? [y/N]: "
+    prompt = b"Enable 'mimir' now? [y/N]: "
     output = bytearray()
     try:
         with subprocess.Popen(command, env=env | {'TERM': 'dumb', 'NO_COLOR': '1'},
@@ -496,7 +496,7 @@ tools:
             assert code != 0 and LINK not in output, (code, output, error)
         else:
             assert code == 0 and expected in output and not error, (code, output, error)
-        assert ("Enable 'rothcold_agent' now?" in output) == native, (code, output, error)
+        assert ("Enable 'mimir' now?" in output) == native, (code, output, error)
         return output + error
 
     with running(https), running(model):
@@ -515,7 +515,7 @@ tools:
             manifest_failures(bootstrap, wheel, install)
             deny_install_from_gateway_backed_local_chat(options, bootstrap, wheel)
             pairing = STATE.parent
-            plugin = PROFILE / 'plugins' / 'rothcold_agent'
+            plugin = PROFILE / 'plugins' / 'mimir'
             metadata = plugin.parent / '.install-metadata.json'
             assert (PROFILE / 'config.yaml').read_text() == original and not pairing.exists()
             assert not plugin.exists() and Authority.start == 0
@@ -525,13 +525,13 @@ tools:
             assert 'Hermes did not enable the verified adapter' in install(answer=b'n\n', native=True)
             assert (PROFILE / 'config.yaml').read_text() == original and not pairing.exists()
             assert (secrets_file.read_bytes() if secrets_file.exists() else None) == raw_secrets
-            assert not plugin.exists() and 'rothcold_agent' not in json.loads(metadata.read_text())
+            assert not plugin.exists() and 'mimir' not in json.loads(metadata.read_text())
             assert Authority.start == 0
             outcome = install({key: value for key, value in options.items() if key != 'SSL_CERT_FILE'},
                               answer=b'y\n', native=True,
                               expected='Verified Hermes plugin installed and the current profile provisioned.')
             assert plugin.is_dir() and Authority.start == 0, outcome
-            installed = json.loads(metadata.read_text())['rothcold_agent']
+            installed = json.loads(metadata.read_text())['mimir']
             assert installed['pinned'] and installed['source'].startswith('file://')
             assert installed['revision'] == subprocess.check_output(['git', '-C', str(plugin), 'rev-parse', 'HEAD'],
                                                                      text=True).strip()
@@ -554,7 +554,7 @@ tools:
         Model.calls = 0
         Authority.mode = 'normal'
         def command():
-            return displayed_code(CORE / 'venv/bin/hermes', '/rothcold-connect', env=options)
+            return displayed_code(CORE / 'venv/bin/hermes', '/mimir-connect', env=options)
         with gateway(options, supervised=True):
             assert command() == CODE and command() == Authority.public_codes[1]
             assert Authority.start == 2 and Authority.connects == 0 and Model.calls == 0
