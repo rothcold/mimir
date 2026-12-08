@@ -217,7 +217,7 @@ class HostHandler(BaseHTTPRequestHandler):
 
 class HostedModel(fixture_model.Handler):
     def workspace(self, request, history, text):
-        assert 'rothcold_workspace' in [t['function']['name'] for t in request['tools']]
+        assert 'mimir_workspace' in [t['function']['name'] for t in request['tools']]
         results = [json.loads(m['content']) for m in history if m['role'] == 'tool']
         if not results:
             return self.completion(None, stream=request.get('stream'), tool=(0, {
@@ -273,7 +273,7 @@ def check_attachment(port, *, connection, turn, file_id):
 
 
 def probe(env, *, expect_success):
-    cmd = ('import asyncio, sys; from rothcold_agent.adapter import standalone_send; '
+    cmd = ('import asyncio, sys; from mimir.adapter import standalone_send; '
            'result = asyncio.run(standalone_send(None, sys.argv[1], "Hosted standalone push")); '
            'assert (result.get("success") is True) == (sys.argv[2] == "True"), result')
     return subprocess.run([sys.executable, '-B', '-c', cmd, standalone_chat, str(expect_success)],
@@ -391,7 +391,7 @@ with running(model), running(https):
     assert not host.requests, 'Invalid TLS or mode reached the Host'
     host.redirect = True
     # The push-only handshake is not redirected in the fixture; probe normal connect explicitly.
-    connect_probe = ('import asyncio, sys; from rothcold_agent.integration import HostedTransport, hosted_config; '
+    connect_probe = ('import asyncio, sys; from mimir.integration import HostedTransport, hosted_config; '
                      'from aiohttp import ClientError\n'
                       'async def test():\n'
                       ' t = HostedTransport(hosted_config())\n'

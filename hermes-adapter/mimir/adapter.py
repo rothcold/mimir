@@ -189,7 +189,7 @@ async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_fi
                 await response.json()
     except (ClientError, TimeoutError):
         return {'error': 'Mimir platform did not confirm delivery'}
-    return {'success': True, 'platform': 'rothcold_agent', 'chat_id': target, 'message_id': f'push:{pid}'}
+    return {'success': True, 'platform': 'mimir', 'chat_id': target, 'message_id': f'push:{pid}'}
 
 
 class RothcoldAgent(BasePlatformAdapter):
@@ -201,7 +201,7 @@ class RothcoldAgent(BasePlatformAdapter):
         return self._pairing is not None and not self._paired_confirmed
 
     def __init__(self, config):
-        super().__init__(config, Platform('rothcold_agent'))
+        super().__init__(config, Platform('mimir'))
         self.client = None
         self._hosted: HostedTransport | None = None
         self._pairing: PairStore | None = None

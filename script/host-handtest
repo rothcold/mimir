@@ -93,7 +93,7 @@ def stage_files(bundle):
         require(stat.S_ISREG(kind), "Bundle contains a symlink or special file")
         name = path.relative_to(bundle).as_posix()
         require(name in STAGE_REQUIRED or name.startswith("web/dist/") or
-                re.fullmatch(r"adapter/hermes_rothcold_agent-[\w.-]+\.whl", name),
+                re.fullmatch(r"adapter/hermes_mimir-[\w.-]+\.whl", name),
                 f"Unexpected bundle entry: {name}")
         actual[name] = fingerprint(path)
     require(STAGE_REQUIRED <= actual.keys(), "Bundle is missing required server or Web files")

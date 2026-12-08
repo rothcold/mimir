@@ -27,7 +27,7 @@ class PairingModelFixtureTest(unittest.TestCase):
             handler.completion_request(request)
         self.assertEqual(handler.status, 400)
         self.assertEqual(handler.result, {
-            'message': 'RED: /rothcold-connect reached the model; native local slash dispatch did not intercept it'
+            'message': 'RED: /mimir-connect reached the model; native local slash dispatch did not intercept it'
         })
         self.assertNotIn('tool_calls', handler.result)
 

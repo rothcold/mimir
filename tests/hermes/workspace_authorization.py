@@ -18,8 +18,8 @@ from gateway.session_context import (
     set_session_vars,
 )
 from hermes_cli.plugins import discover_plugins
-from rothcold_agent.adapter import RothcoldAgent
-from rothcold_agent.workspace_management import WorkspaceTurn, _valid_action, invoke
+from mimir.adapter import RothcoldAgent
+from mimir.workspace_management import WorkspaceTurn, _valid_action, invoke
 
 
 async def assert_workspace_authorization(adapter_post, proof):

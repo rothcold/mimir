@@ -89,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
     def workspace(self, request, history, text):
         stream = request.get('stream', False)
         names = [t['function']['name'] for t in request.get('tools', [])]
-        assert 'rothcold_workspace' in names, names
+        assert 'mimir_workspace' in names, names
         results = [json.loads(m['content']) for m in history if m['role'] == 'tool']
         if 'WORKSPACE_FIXTURE_DENIED' in text:
             if results:
@@ -137,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
         print('Workspace fixture observed separate category and scoped thread lists', flush=True)
         return self.completion(json.dumps({'category': category, 'archived': thread, 'empty': empty}), stream=stream)
 
-    def completion(self, text, *, stream=False, tool=None, tool_name='rothcold_workspace'):
+    def completion(self, text, *, stream=False, tool=None, tool_name='mimir_workspace'):
         common = {'id':'fixture-1', 'model':MODEL, 'created':1}
         message = {'role':'assistant','content':text}
         finish = 'stop'

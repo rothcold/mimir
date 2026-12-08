@@ -20,11 +20,11 @@ probe sh -ec '
     sha256sum /opt/data/config.yaml /opt/data/plugins/.install-metadata.json > /opt/data/checksums
 '
 ./gateway "$project" install
-probe sh -ec 'sha256sum -c /opt/data/checksums; printf "\n# fixture local edit\n" >> /opt/data/plugins/rothcold_agent/plugin.yaml'
+probe sh -ec 'sha256sum -c /opt/data/checksums; printf "\n# fixture local edit\n" >> /opt/data/plugins/mimir/plugin.yaml'
 if ./gateway "$project" install --enable >"$scratch/conflict.log" 2>&1; then
     echo 'Installer accepted a modified checkout.' >&2; exit 1
 fi
 grep -Fq 'Installed plugin files differ from the approved commit' "$scratch/conflict.log"
-probe sh -ec 'grep -qx "# fixture local edit" /opt/data/plugins/rothcold_agent/plugin.yaml; sha256sum -c /opt/data/checksums'
+probe sh -ec 'grep -qx "# fixture local edit" /opt/data/plugins/mimir/plugin.yaml; sha256sum -c /opt/data/checksums'
 test -z "$(compose ps -q)"
 printf '%s\n' 'Native install, persistent enablement, repeat install and conflict refusal passed.'

@@ -15,7 +15,7 @@ from gateway.session_context import (
     async_delivery_supported,
 )
 
-TOOL = 'rothcold_workspace'
+TOOL = 'mimir_workspace'
 CATEGORY_ID_PATTERN = r'^[A-Za-z0-9_-]{1,36}$'
 CURSOR_PATTERN = r'^[1-9][0-9]{0,18}$'
 OPERATIONS = {
@@ -99,7 +99,7 @@ def _bound_owner_adapter(event):
             or event.user_id != 'owner' or _bound_session_value('HERMES_SESSION_ACTOR_ID') != 'owner'):
         return None
     source = event.source
-    if (source is None or source.platform is None or source.platform.value != 'rothcold_agent'
+    if (source is None or source.platform is None or source.platform.value != 'mimir'
             or source.chat_type != 'dm' or source.thread_id or source.is_bot
             or source.delivered_via_upstream_relay or source.user_id != 'owner'
             or not event.message_id or event.message_id != source.message_id):

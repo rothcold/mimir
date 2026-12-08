@@ -14,7 +14,7 @@ Grafana Labs ships an unrelated metrics database named Grafana Mimir. Do a trade
 
 ## Why now
 
-- No GitHub release is published. The first immutable release (`hermes-connect-v0.3.1` candidate) freezes the repository name, the wheel name and the connector file names.
+- No GitHub release is published. The first immutable release (`hermes-connect-v1.0.0` candidate) freezes the repository name, the wheel name and the connector file names.
 - The iOS app is not on TestFlight or the App Store. After that, the bundle ID cannot change.
 - The only Hermes installs that use the plugin are the owner's own Gateways and the handtest. Each later install stores the platform name in its Hermes profile.
 
@@ -25,7 +25,7 @@ Grafana Labs ships an unrelated metrics database named Grafana Mimir. Do a trade
 | Operator in privacy and terms  | The legal pages say "Rothcold operates the hosted service" and give a personal email. Choose the operator name and a service mailbox, for example `support@<domain>`. |
 | iOS bundle ID                  | Change to reverse-DNS of `<domain>` now. It is not visible, but it is permanent after the first TestFlight upload.                                                    |
 | Public domain                  | Move from `agent.rothcold.me` to `<domain>`. The domain is visible in every link, email and OAuth screen.                                                             |
-| GitHub repository name         | Rename `rothcold/rothcold-agent` to `rothcold/mimir` before the first immutable release. GitHub redirects old URLs.                                                   |
+| GitHub repository name         | Done: renamed `rothcold/rothcold-agent` to `rothcold/mimir` before the first immutable release. GitHub redirects old URLs.                                            |
 | `ROTHCOLD_*` environment names | Keep. Only operators see them, and they are shared by the server and the adapter.                                                                                     |
 
 ## Tier 1: visible text (PR 1)
@@ -36,7 +36,7 @@ Change every human-readable product mention: UI text, email subjects and body, H
 | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Web     | `web/index.html` title, `web/public/privacy.html`, `web/public/terms.html`, `web/src/components/orbital.tsx:88`, `web/src/features/inbox/hooks/use-browser-alerts.ts:18`, `web/src/features/workspace/components/workspace-command-bar.tsx:32`, `web/server.mjs:332` |
 | iPhone  | `mobile/ios/App.xcconfig` (`CFBundleDisplayName`, local network usage text), `mobile/ios/App/WorkspaceView.swift:87,100`, `mobile/ios/Features/Settings/Views/SettingsView.swift:300`                                                                                |
-| Hermes  | `label`, `platform_hint`, command and tool descriptions in `hermes-adapter/rothcold_agent/__init__.py` and `plugin.yaml`                                                                                                                                             |
+| Hermes  | `label`, `platform_hint`, command and tool descriptions in `hermes-adapter/mimir/__init__.py` and `plugin.yaml`                                                                                                                                             |
 | Designs | `designs/web.pen`, `designs/mobile.pen` (edit through the Pencil MCP tools only, the files are encrypted), titles in `assets/brand/icon-{light,dark}.svg`                                                                                                            |
 | Docs    | README title and prose, `SECURITY.md`, and about 50 prose lines in 18 Markdown files                                                                                                                                                                                 |
 
@@ -50,15 +50,15 @@ PR 2, Hermes plugin:
 
 | Old                                   | New                        | Notes                                                                                                                                |
 | ------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Package `rothcold_agent`              | `mimir_agent`              | `hermes-adapter/rothcold_agent/`, imports, tests                                                                                     |
-| Wheel `hermes-rothcold-agent`         | `hermes-mimir-agent`       | `pyproject.toml`; regenerate `uv.lock` with `script/uv lock`, do not hand-edit                                                       |
-| Platform `rothcold_agent`             | `mimir_agent`              | `register_platform`, `plugin.yaml`, every `platforms.*` and `platform_toolsets.*` key in scripts, `hermes-compose/config.yaml`, docs |
+| Package `rothcold_agent`              | `mimir`                    | `hermes-adapter/mimir/`, imports, tests                                                                                              |
+| Wheel `hermes-rothcold-agent`         | `hermes-mimir`             | `pyproject.toml`; regenerate `uv.lock` with `script/uv lock`, do not hand-edit                                                       |
+| Platform `rothcold_agent`             | `mimir`                    | `register_platform`, `plugin.yaml`, every `platforms.*` and `platform_toolsets.*` key in scripts, `hermes-compose/config.yaml`, docs |
 | Command `/rothcold-connect`           | `/mimir-connect`           | Also in Web pairing UI, `HermesConnectSheet.swift`, `server/src/host_bridge.rs`                                                      |
 | Tool and toolset `rothcold_workspace` | `mimir_workspace`          | Keep the Rust and plugin validators aligned with `tests/fixtures/workspace-listing.json`                                             |
 | `rothcold-hermes-connect.pyz`         | `mimir-hermes-connect.pyz` | `web/server.mjs` download allowlist, `script/build-hermes-connect`, `script/stage-hermes-connect-web`, connector docs                |
 | Repository references                 | `rothcold/mimir`           | `script/hermes_connect_contract.py`, `hermes-adapter/connect.md`, `connector-release.md`, `SECURITY.md`                              |
 
-Bump the plugin version, because the package identity changes. Update the `0.3.1` candidate references in `connector-release.md` to the new version.
+The plugin version is 1.0.0 and the connector release tag is `hermes-connect-v1.0.0`. All rows above are done. The Hermes profile keeps the pairing state directory `rothcold-connect`.
 
 Checks: `script/test`, `script/test-gateway`, `script/test-hermes-connect --native-package`, `script/test-hermes-connect --handtest-package`, `script/test-host-hermes`, `script/test-host-e2e`, `script/test-host-e2e --web`.
 
@@ -94,7 +94,7 @@ Add one line to `AGENTS.md`: these identifiers are intentional legacy names, so 
 3. Update the SMTP sender mailbox and the relay authorization for the new domain.
 4. Serve the `webcredentials` association for the new bundle ID on `<domain>`, and set `ROTHCOLD_GITHUB_CALLBACK_HOST`.
 5. Update the trusted Web configuration (official origin and pin mapping) and the handtest entry point origins in `hermes-adapter/handtest/entrypoint.py.in`.
-6. Rename the repository with `gh repo rename mimir --repo rothcold/rothcold-agent`, then update local remotes.
+6. Done: the repository is `rothcold/mimir`. Point local remotes at `git@github.com:rothcold/mimir.git`.
 
 ## Migrate existing installs
 

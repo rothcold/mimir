@@ -52,7 +52,7 @@ class HostHandtest(unittest.TestCase):
     def test_stage_hashes_detect_content_changes_and_symlinks(self):
         with tempfile.TemporaryDirectory(prefix="handtest-stage-") as scratch:
             root = Path(scratch)
-            for name in {*HARNESS["STAGE_REQUIRED"], "adapter/hermes_rothcold_agent-0.0.0-py3-none-any.whl"}:
+            for name in {*HARNESS["STAGE_REQUIRED"], "adapter/hermes_mimir-0.0.0-py3-none-any.whl"}:
                 path = root / name
                 path.parent.mkdir(exist_ok=True, parents=True)
                 path.write_bytes(b"public stage test fixture")

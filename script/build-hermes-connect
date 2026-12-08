@@ -70,7 +70,7 @@ def main():
         for name in RELEASE_MODULES:
             shutil.copyfile(ROOT / 'script' / name, temp / name)
         (temp / 'manifest.json').write_text(release_json, encoding='utf-8')
-        zipapp.create_archive(temp, out / 'rothcold-hermes-connect.pyz', compressed=True)
+        zipapp.create_archive(temp, out / 'mimir-hermes-connect.pyz', compressed=True)
 
 
 if __name__ == '__main__':

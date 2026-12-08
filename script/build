@@ -14,7 +14,7 @@ cmp LICENSE hermes-adapter/LICENSE
 install -m644 LICENSE dist/LICENSE
 script/uv lock --check --offline --no-build
 script/uv build --offline --wheel --no-sources --out-dir ../dist
-script/build-hermes-plugin dist/*.whl dist/rothcold_agent.bundle
+script/build-hermes-plugin dist/*.whl dist/mimir.bundle
 if [ "${1:-}" = --handtest ]; then
-    script/build-hermes-plugin --handtest dist/*.whl dist/rothcold_agent-handtest.bundle
+    script/build-hermes-plugin --handtest dist/*.whl dist/mimir-handtest.bundle
 fi

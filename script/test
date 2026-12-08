@@ -17,7 +17,7 @@ script/build
 (cd server && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings && cargo test --locked --bin rothcold-agent)
 script/test-noise
 cargo build --locked --manifest-path server/Cargo.toml --target-dir server/target --release --example noise-fixture
-"$py" -I -S -X pycache_prefix="$tmp/bytecode" -m compileall -q -f -o 0 hermes-adapter/rothcold_agent tests script/stage_wheel.py
+"$py" -I -S -X pycache_prefix="$tmp/bytecode" -m compileall -q -f -o 0 hermes-adapter/mimir tests script/stage_wheel.py
 "$py" -I -S -B script/stage_wheel.py dist/*.whl "$tmp/profile/plugins"
 install -m755 dist/rothcold-agent "$tmp/rothcold-agent"
 install -m755 server/target/release/examples/noise-fixture "$tmp/noise-fixture"

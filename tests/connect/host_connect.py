@@ -47,7 +47,7 @@ class PairingSuite(Suite):
         self.gateway_dir = SCRATCH / 'run'
 
     def build_release(self):
-        wheels = list(SCRATCH.glob('hermes_rothcold_agent-*.whl'))
+        wheels = list(SCRATCH.glob('hermes_mimir-*.whl'))
         fail_unless(len(wheels) == 1, 'Expected a single adapter-only wheel')
         wheel = wheels[0]
         run(sys.executable, '-B', ROOT / 'script' / 'build-hermes-connect', '--wheel', wheel,
@@ -55,7 +55,7 @@ class PairingSuite(Suite):
             '--integration-origin', f'https://{self.authority}', '--out', self.candidate)
         # The fixture simulates an independently promoted immutable local release, not public availability.
         # A privileged test harness reads the trusted outputs; only those files are mounted into Hermes.
-        archive = self.candidate / 'rothcold-hermes-connect.pyz'
+        archive = self.candidate / 'mimir-hermes-connect.pyz'
         staged_wheel = self.candidate / wheel.name
         manifest = self.candidate / 'manifest.json'
         for path in (archive, staged_wheel, manifest):
@@ -162,7 +162,7 @@ class PairingSuite(Suite):
         config = PROFILE / 'config.yaml'
         prior = config.read_text()
         fail_unless(prior.count('  isolation: in_process') == 1, 'Unexpected fixture plugin selection')
-        config.write_text(prior.replace('  isolation: in_process', '  isolation: in_process\n  enabled: [rothcold_agent]')
+        config.write_text(prior.replace('  isolation: in_process', '  isolation: in_process\n  enabled: [mimir]')
                           + '\ntelemetry:\n  shared_metrics: {enabled: false, send: false, offer_version: 2}\n')
         release = json.loads((self.candidate / 'manifest.json').read_bytes())
         setup = PROFILE / 'rothcold-connect'
@@ -176,7 +176,7 @@ class PairingSuite(Suite):
               extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'}) as gateway,
               self.open_browser(browser_env, pairing=True) as browser):
             command = self.receive(browser, 'command.json', 'Chromium copies the exact slash command')
-            fail_unless(command == '/rothcold-connect', 'Unexpected command copied')
+            fail_unless(command == '/mimir-connect', 'Unexpected command copied')
             (self.gateway_dir / 'command').write_text(command)
             result = self.gateway_dir / 'command-result'
 

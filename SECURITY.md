@@ -8,7 +8,7 @@ This project is before v1.0.0. Only the latest commit on `main` and the `release
 
 Do not open a public issue, pull request or discussion for a vulnerability.
 
-Report it privately with [GitHub private vulnerability reporting](https://github.com/rothcold/rothcold-agent/security/advisories/new). If you cannot use GitHub, send an email to rothcold@gmail.com.
+Report it privately with [GitHub private vulnerability reporting](https://github.com/rothcold/mimir/security/advisories/new). If you cannot use GitHub, send an email to rothcold@gmail.com.
 
 Include:
 

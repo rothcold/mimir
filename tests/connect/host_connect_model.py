@@ -9,7 +9,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1] / g) for g in ('hermes',
 
 import fixture_model  # noqa: E402
 
-COMMAND = '/rothcold-connect'
+COMMAND = '/mimir-connect'
 
 
 class Handler(fixture_model.Handler):
@@ -17,7 +17,7 @@ class Handler(fixture_model.Handler):
         messages = request.get('messages', [])
         latest = max((i for i, item in enumerate(messages) if item['role'] == 'user'), default=-1)
         if latest >= 0 and messages[latest]['content'] == COMMAND:
-            return self.refuse('RED: /rothcold-connect reached the model; native local slash dispatch did not intercept it')
+            return self.refuse('RED: /mimir-connect reached the model; native local slash dispatch did not intercept it')
         return super().completion_request(request)
 
     def refuse(self, stage):

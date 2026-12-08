@@ -282,9 +282,9 @@ with (home/'fixture.log').open('w') as f, (home/'gateway.log').open('w') as g:
         # Even a configured and discoverable tool with the correct bridge token and copied
         # routing env cannot get authority from a CLI worker.
         cli = subprocess.run(
-            [os.environ['CORE']+'/venv/bin/hermes', 'chat', '-t', 'rothcold_workspace', '-q',
+            [os.environ['CORE']+'/venv/bin/hermes', 'chat', '-t', 'mimir_workspace', '-q',
              'WORKSPACE_FIXTURE_DENIED CLI'],
-            env=dict(env, HERMES_SESSION_PLATFORM='rothcold_agent', HERMES_SESSION_CHAT_ID=chat,
+            env=dict(env, HERMES_SESSION_PLATFORM='mimir', HERMES_SESSION_CHAT_ID=chat,
                      HERMES_SESSION_USER_ID='owner', HERMES_SESSION_ACTOR_ID='owner',
                      HERMES_SESSION_MESSAGE_ID=management['id']),
             capture_output=True, text=True, timeout=40, check=True,

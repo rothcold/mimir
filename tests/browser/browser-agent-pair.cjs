@@ -90,9 +90,9 @@ test('Settings launcher opens an in-place Hermes dialog and reviews a typed code
   const guide = dialog.getByRole('link', { name: 'Setup reference for your agent' });
   assert.equal(await guide.getAttribute('href'), 'https://pairing.example.test/connect.md');
   const message = await page.locator('#hermes-connect-message').innerText();
-  assert.equal(message, '/rothcold-connect');
+  assert.equal(message, '/mimir-connect');
   await page.getByRole('button', { name: 'Copy command' }).click();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '/rothcold-connect');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '/mimir-connect');
   const entry = page.getByLabel('Hermes connection code');
   await entry.fill('BAD!');
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
@@ -186,7 +186,7 @@ test('the visible consent expires and removes the approval actions', async (t) =
 test('a spent code explains how to get a fresh one without approving either request', async (t) => {
   const { page } = await browserPage(t);
   await page.goto(`${origin}/connect#pair=ABCD-7777`);
-  await page.getByText('For a new code, send /rothcold-connect in Hermes', { exact: false }).waitFor();
+  await page.getByText('For a new code, send /mimir-connect in Hermes', { exact: false }).waitFor();
   if (process.env.SHOTS) {
     for (const width of [1100, 375]) {
       await page.setViewportSize({ width, height: 820 });

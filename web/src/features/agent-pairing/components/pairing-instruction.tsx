@@ -44,7 +44,7 @@ export function PairingInstruction({
 		"idle",
 	);
 	const dialog = useRef<HTMLDivElement>(null);
-	const message = "/rothcold-connect";
+	const message = "/mimir-connect";
 	useEffect(() => {
 		if (!open && hideLauncher) {
 			setManagement(false);
@@ -171,7 +171,7 @@ export function PairingInstruction({
 							</Button>
 							{copyStatus === "manual" && (
 								<p className="hermes-connect-copy-help" role="status">
-									Copy only /rothcold-connect manually.
+									Copy only /mimir-connect manually.
 								</p>
 							)}
 							<h2>

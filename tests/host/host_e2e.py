@@ -480,7 +480,7 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {tls_ports} accept
         text = 'Explicit standalone push from the staged Gateway plugin.'
         code = ('import asyncio, sys; from pathlib import Path\n'
                 'sys.path.insert(0, str(Path("profile/plugins").resolve()))\n'
-                'from rothcold_agent.adapter import standalone_send\n'
+                'from mimir.adapter import standalone_send\n'
                 'result = asyncio.run(standalone_send(None, sys.argv[1], sys.argv[2]))\n'
                 'assert result.get("success") is True and result["message_id"].startswith("push:")\n'
                 'print(result["message_id"].removeprefix("push:"), flush=True)')

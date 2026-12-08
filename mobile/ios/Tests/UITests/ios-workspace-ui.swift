@@ -938,7 +938,7 @@ private extension IOSWorkspaceUITests {
         tap(connect, in: app)
         let command = app.staticTexts["hermesConnectCommand"]
         XCTAssertTrue(command.waitForExistence(timeout: 5))
-        XCTAssertEqual(command.label, "/rothcold-connect")
+        XCTAssertEqual(command.label, "/mimir-connect")
         let code = app.textFields["hermesConnectionCode"]
         tap(code, in: app)
         code.typeText("abcd\n")

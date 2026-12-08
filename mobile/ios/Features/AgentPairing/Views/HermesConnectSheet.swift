@@ -44,7 +44,7 @@ private struct HermesConnectSteps: View {
     @State private var notice: String?
     @State private var copied = false
     @FocusState private var codeFocused: Bool
-    private let command = "/rothcold-connect"
+    private let command = "/mimir-connect"
 
     var body: some View {
         VStack(alignment: .leading, spacing: MeridianSize.space3) {
@@ -162,7 +162,7 @@ private struct HermesPairingReview: View {
                 Text("Checking pairing request…").font(.callout).foregroundStyle(palette.mutedForeground)
             }
             if pairing.phase == .unavailable {
-                Text(pairing.notice ?? "This workspace cannot open this request. For a new code, send /rothcold-connect in Hermes, then choose Enter another code in the intended workspace. If Hermes is already connected, disconnect it in the original workspace first.")
+                Text(pairing.notice ?? "This workspace cannot open this request. For a new code, send /mimir-connect in Hermes, then choose Enter another code in the intended workspace. If Hermes is already connected, disconnect it in the original workspace first.")
                     .font(.callout)
                 Button(pairing.submitted ? "Check pairing result" : "Review pairing request") { pairing.retry() }
                     .buttonStyle(ActionStyle(palette: palette, variant: .ghost))

@@ -87,9 +87,9 @@ def setUpModule():
     manager = PluginManager()
     manifest, = manager._scan_directory(plugins, 'user')
     assert manifest.kind == 'platform'
-    assert manager._gate_manifest(manifest, set(), {'rothcold_agent'})
+    assert manager._gate_manifest(manifest, set(), {'mimir'})
     manager._load_plugin(manifest)
-    assert platform_registry.get('rothcold_agent')
+    assert platform_registry.get('mimir')
 
 
 class GatewayContract(unittest.IsolatedAsyncioTestCase):
@@ -118,9 +118,9 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.stop_api)
         self.device = self.connect_noise()
 
-        entry = platform_registry.get('rothcold_agent')
+        entry = platform_registry.get('mimir')
         assert entry is not None and entry.check_fn()
-        adapter = platform_registry.create_adapter('rothcold_agent', PlatformConfig(enabled=True))
+        adapter = platform_registry.create_adapter('mimir', PlatformConfig(enabled=True))
         assert adapter is not None
         self.adapter = adapter
         if self._testMethodName != 'test_profile_autofill_customizations_and_live_refresh':
@@ -882,7 +882,7 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
                          [('one','answered','旧回复'),('two','unknown',None),('three','queued',None)])
 
     async def test_home_channel_push_and_standalone_send(self):
-        entry = platform_registry.get('rothcold_agent')
+        entry = platform_registry.get('mimir')
         assert entry is not None and entry.standalone_sender_fn is not None
         self.assertEqual(entry.cron_deliver_env_var, 'ROTHCOLD_AGENT_HOME_CHANNEL')
         seen = []

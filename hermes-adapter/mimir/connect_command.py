@@ -67,11 +67,11 @@ def connect_command(raw_args, *, source=None, platform=None, session_id=None, se
         store = PairStore(get_hermes_home())
         _url, code = asyncio.run(store.begin(_instance_name()))
         if code is None:
-            return 'This profile already has a connection or an activation in progress. Check the connection in Rothcold.'
+            return 'This profile already has a connection or an activation in progress. Check the connection in Mimir.'
         return f'Please enter this verification code in your Mimir workspace.\n{code}'
     except PairStartLimited as exc:
         return f'Too many pairing requests. Wait {max(1, exc.args[0])} seconds before requesting another code.'
     except BlockingIOError:
-        return 'Pairing is busy. Try /rothcold-connect again in a moment.'
+        return 'Pairing is busy. Try /mimir-connect again in a moment.'
     except Exception:  # noqa: BLE001 - never reveal private state or an unredacted exception
         return 'Mimir pairing could not start. Check the verified local setup and try again.'

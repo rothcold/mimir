@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 from zipfile import ZipFile
 
-PACKAGE = 'rothcold_agent'
-WHEEL_NAME = re.compile(r'hermes_rothcold_agent-[0-9]+\.[0-9]+\.[0-9]+-py3-none-any\.whl')
+PACKAGE = 'mimir'
+WHEEL_NAME = re.compile(r'hermes_mimir-[0-9]+\.[0-9]+\.[0-9]+-py3-none-any\.whl')
 FILES = frozenset({
     '__init__.py', 'adapter.py', 'connect_command.py', 'integration.py', 'pairing.py', 'plugin.yaml', 'slash_catalog.py',
     'thread_titles.py', 'workspace_management.py',

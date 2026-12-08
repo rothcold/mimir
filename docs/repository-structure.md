@@ -10,7 +10,7 @@ This guide maps the repository for people who read or change the code. It explai
 | `web/` | React and TypeScript browser client, its Node edge (`server.mjs`), build scripts and the Noise codec. |
 | `mobile/ios/` | SwiftUI iPhone app for iOS 26 and later. |
 | `mobile/core/` | Shared Rust product rules, exposed to Swift through UniFFI. |
-| `hermes-adapter/` | Python Hermes platform adapter. Only `rothcold_agent/` is the package. Connector guides for agents and operators also live here. |
+| `hermes-adapter/` | Python Hermes platform adapter. Only `mimir/` is the package. Connector guides for agents and operators also live here. |
 | `hermes-compose/` | Docker Compose setup for hand tests against a Hermes Gateway. |
 | `script/` | Entry points for build, test, staging and iOS work. |
 | `tests/` | Cross-platform test drivers, fixtures and Rust integration tests. |
@@ -38,7 +38,7 @@ There are three client paths. They do not share a transport.
 | `src/attachments.rs`, `src/attachments/` | Private file storage and transfer bounds. |
 | `src/approvals.rs`, `src/sessions.rs`, `src/profiles.rs` | Live approvals, device sessions and profile sync. |
 | `src/thread_titles.rs`, `src/slash_catalog.rs` | Automatic titles and the slash command directory. |
-| `src/workspace_management.rs` | Metadata operations exposed to Hermes through `rothcold_workspace`. |
+| `src/workspace_management.rs` | Metadata operations exposed to Hermes through `mimir_workspace`. |
 | `src/host_*.rs`, `src/host_*/`, `src/host_state*` | Official Host bridge, onboarding, runtime and state. |
 | `host-store/` | PostgreSQL store crate. Migrations 001 to 007 sit in `migrations/`. Pairing and onboarding SQL sit in their own folders. |
 | `noise-protocol/` | Noise v1 protocol crate. Test vectors sit in `vectors/`. |
@@ -82,10 +82,10 @@ Generated UniFFI output is not committed. `mobile/ios/Local.xcconfig` holds loca
 
 | Path | Owns |
 | --- | --- |
-| `rothcold_agent/adapter.py` | Adapter lifecycle and the loopback HTTP contract. |
-| `rothcold_agent/integration.py`, `pairing.py`, `connect_command.py` | Official Host connector, pairing and the `/rothcold-connect` command. |
-| `rothcold_agent/thread_titles.py`, `slash_catalog.py`, `workspace_management.py` | Title jobs, command discovery and workspace tools. |
-| `rothcold_agent/plugin.yaml` | Plugin manifest. |
+| `mimir/adapter.py` | Adapter lifecycle and the loopback HTTP contract. |
+| `mimir/integration.py`, `pairing.py`, `connect_command.py` | Official Host connector, pairing and the `/mimir-connect` command. |
+| `mimir/thread_titles.py`, `slash_catalog.py`, `workspace_management.py` | Title jobs, command discovery and workspace tools. |
+| `mimir/plugin.yaml` | Plugin manifest. |
 | `connect*.md`, `connector-release.md` | Operator and agent guides for the connector. |
 
 ## script/ and tests/
@@ -97,7 +97,7 @@ Scripts are the supported entry points. Run them instead of calling tools direct
 | Directory | Owns |
 | --- | --- |
 | `tests/browser/` | Chromium and Web drivers (`*.cjs`, `web-remote.mjs`), including the Host browser flows. |
-| `tests/connect/` | Hermes connector packaging, install and the `/rothcold-connect` gate. |
+| `tests/connect/` | Hermes connector packaging, install and the `/mimir-connect` gate. |
 | `tests/host/` | Official Host gates: bridge, store, runtime, e2e, onboarding, M0 and handtest. Rust roots are here with their modules. |
 | `tests/noise/` | Noise client and fixture drivers. |
 | `tests/hermes/` | Real Gateway and adapter test drivers and the fixture model. |

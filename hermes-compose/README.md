@@ -1,6 +1,6 @@
 # Hermes Compose 手测
 
-在仓库根目录运行 `script/build` 生成 `dist/rothcold_agent.bundle`，再执行：
+在仓库根目录运行 `script/build` 生成 `dist/mimir.bundle`，再执行：
 
 ```sh
 cd hermes-compose

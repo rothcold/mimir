@@ -4,7 +4,7 @@ def register(ctx):
     from .workspace_management import SCHEMA, TOOL, invoke
 
     ctx.register_command(
-        "rothcold-connect", handler=connect_command,
+        "mimir-connect", handler=connect_command,
         description="Start pairing this local Hermes profile with Mimir",
     )
 
@@ -12,7 +12,7 @@ def register(ctx):
                       description="Manage the live Mimir workspace")
 
     ctx.register_platform(
-        name="rothcold_agent", label="Mimir", adapter_factory=RothcoldAgent,
+        name="mimir", label="Mimir", adapter_factory=RothcoldAgent,
         check_fn=ready, validate_config=lambda config: ready(),
         # List both alternative credentials so the Gateway scrubs both from child environments.
         required_env=["ROTHCOLD_AGENT_ADAPTER_TOKEN", "ROTHCOLD_AGENT_INTEGRATION_TOKEN",
