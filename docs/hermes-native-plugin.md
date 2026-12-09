@@ -24,7 +24,11 @@ From this project's root, run `script/build`. It checks the adapter-only wheel a
 Set `revision` to the full plugin commit approved for this build. The value below is for this local build, not the published v1.0.1 plugin (`b9a1b49`). For a download, obtain the expected SHA-256 of the bundle and the approved commit through an independent trusted channel; a digest computed from an untrusted download is not approval.
 
 ```sh
+<<<<<<< HEAD
 revision=212ef493e6ff429ef22a0b5fb823720dcb016688
+=======
+revision=a9225847d31b7ab4530d6f4abc5fc2a1e6d33641
+>>>>>>> 2705050 (fix(hermes): isolate Mimir pairing from legacy profiles)
 hermes plugins install "file://$(pwd)/dist/mimir-$revision.git" --ref "$revision"
 ```
 
@@ -41,6 +45,8 @@ Keep the source directory at a stable path. Use a correctly URL-encoded absolute
 
 - Self-hosted: configure the existing [owner-only adapter settings](../README.md#run-separately), then start the Gateway in that profile.
 - Hosted: the first `/mimir-connect` from the profile's local owner session writes the two packaged official HTTPS origins when the profile has none. It never replaces existing settings or attaches existing pairing state. When started without settings, the adapter waits locally. After the command starts pairing, the same Gateway polls for approval and connects; no restart is needed. The separately [verified operator provisioning](../hermes-adapter/connect.md#operator-installation-for-the-current-profile) writes the same origins ahead of that command. The bootstrap recognizes the enabled native Git package if all installed files match its verified wheel. It does not need to reinstall it. A mismatched or disabled installation is refused. First-party approval is still required to connect. Do not take either origin from chat or an unverified website.
+
+The builds from this revision keep the two origins in `$HERMES_HOME/mimir/release.json` and pairing credentials in the same directory. They neither read nor update `$HERMES_HOME/rothcold-connect/`, even if it contains an active grant. Before switching, disconnect the old grant in its original workspace. Provision the new build with its matching verified release, then pair again. Do not copy the old files. The published `hermes-connect-v1.0.0` still uses the old directory; its installer and wheel do not provision these builds.
 
 The builds from this revision keep the two origins in `$HERMES_HOME/mimir/release.json` and pairing credentials in the same directory. They neither read nor update `$HERMES_HOME/rothcold-connect/`, even if it contains an active grant. Before switching, disconnect the old grant in its original workspace. Provision the new build with its matching verified release, then pair again. Do not copy the old files. The published `hermes-connect-v1.0.0` still uses the old directory; its installer and wheel do not provision these builds.
 
