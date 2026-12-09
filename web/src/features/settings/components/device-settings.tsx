@@ -6,6 +6,7 @@ import type { Device, WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type { AccountEmail } from "../../../lib/workspace/onboarding.ts";
 import { failure, type Report } from "../../../utils/report.ts";
 import { HermesConnectionSettings } from "../../agent-pairing/index.ts";
+import { GitKeySettings } from "../../knowledge/index.ts";
 import { AppearanceSettings } from "./appearance-settings.tsx";
 import { EmailSettings } from "./email-settings.tsx";
 import { PasswordSettings } from "./password-settings.tsx";
@@ -95,6 +96,7 @@ export function DeviceSettings({
 			/>
 		),
 		invites: server.supportsInvites && <InviteSettings server={server} />,
+		gitKeys: server.supportsKnowledge && <GitKeySettings server={server} />,
 	};
 	const visible = sections.filter(
 		({ kind }) => kind === "devices" || content[kind],
