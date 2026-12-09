@@ -12,6 +12,7 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
         }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--hosted" {
             try onboardingVectors()
+            try await knowledgeUnitTests()
             try await runHosted(executable: CommandLine.arguments[2])
             return
         }
