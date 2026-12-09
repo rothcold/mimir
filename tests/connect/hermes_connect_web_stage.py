@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[2]
 ADAPTER = ROOT / 'hermes-adapter'
 SITE = 'https://handtest.example.test'
 INTEGRATION = 'https://connector.example.test:9443'
-TAG = 'hermes-connect-v1.0.0'
+TAG = 'hermes-connect-v1.0.1'
 ZIPAPP = 'mimir-hermes-connect.pyz'
-WHEEL = 'hermes_mimir-1.0.0-py3-none-any.whl'
-METADATA = 'hermes_mimir-1.0.0.dist-info'
+WHEEL = 'hermes_mimir-1.0.1-py3-none-any.whl'
+METADATA = 'hermes_mimir-1.0.1.dist-info'
 NAMES = (ZIPAPP, WHEEL, 'manifest.json', 'SHA256SUMS')
 
 
@@ -42,7 +42,7 @@ def make_wheel(path, changes=None):
                if file.suffix in {'.py', '.yaml'}}
     entries[f'{METADATA}/licenses/LICENSE'] = (ADAPTER / 'LICENSE').read_bytes()
     entries[f'{METADATA}/WHEEL'] = b'Wheel-Version: 1.0\nTag: py3-none-any\n'
-    entries[f'{METADATA}/METADATA'] = b'Name: hermes-mimir\nVersion: 1.0.0\n'
+    entries[f'{METADATA}/METADATA'] = b'Name: hermes-mimir\nVersion: 1.0.1\n'
     entries.update(changes or {})
     record = ''.join(f'{name},sha256={base64.urlsafe_b64encode(hashlib.sha256(body).digest()).decode().rstrip("=")},'
                      f'{len(body)}\n' for name, body in entries.items())

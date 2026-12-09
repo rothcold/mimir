@@ -7,7 +7,7 @@ Use this for an operator-controlled local installation on the [qualified Hermes 
 From the root of the prepared handtest checkout, install the reviewed handtest build in the intended local Hermes profile and accept Hermes' enable prompt:
 
 ```sh
-hermes plugins install "file://$PWD/dist/mimir-338d3067c0a52f85b1f36b849d98ed3327978e2f-handtest.git" --ref 338d3067c0a52f85b1f36b849d98ed3327978e2f
+hermes plugins install "file://$PWD/dist/mimir-1d4eb1198a9cc4dc952238abf12bf6082e44633b-handtest.git" --ref 1d4eb1198a9cc4dc952238abf12bf6082e44633b
 ```
 
 Once the Gateway loads the plugin, send `/mimir-connect` in local Hermes chat. On a Host with connector code replacement, sending it again before activation retires the previous request and returns a new code. Use it in the intended account; an already activated connection must be disconnected in its own workspace. Upgrade the Host before the plugin: older Hosts reject the authenticated replacement request. No separate bootstrap, `release.json` edit, or visit to `/connect.md` is needed. The latter is an agent reference, not a human installation step. Installation alone neither starts pairing nor grants access. An existing generic installation is not automatically replaced: do not force an overwrite of a working profile.
@@ -24,7 +24,7 @@ From this project's root, run `script/build`. It checks the adapter-only wheel a
 Set `revision` to the full plugin commit approved for this build. The value below is for the current adapter bytes. For a download, obtain the expected SHA-256 of the bundle and the approved commit through an independent trusted channel; a digest computed from an untrusted download is not approval.
 
 ```sh
-revision=a9225847d31b7ab4530d6f4abc5fc2a1e6d33641
+revision=b9a1b49d0368dd189fc677662d2504cc8e6c1822
 hermes plugins install "file://$(pwd)/dist/mimir-$revision.git" --ref "$revision"
 ```
 
