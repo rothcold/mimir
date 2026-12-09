@@ -1,6 +1,6 @@
 # Mimir 知识库契约（D5–D12）
 
-状态：提议，待用户确认（[开发计划](knowledge-base-plan.md)阶段 0）。未实现，不授权部署。只用于官方 Hosted。D1–D4 见 [ADR 0003](adr/0003-knowledge-git-entry.md)。用户确认后，本文按决定改写，并补 Noise 类型、向量和 `/integration/v1/knowledge` 的完整请求与结果。
+状态：已决定（用户于 2026-12-09 确认 [开发计划](knowledge-base-plan.md)阶段 0 的 D5–D12）。未实现，不授权部署。只用于官方 Hosted。D1–D4 见 [ADR 0003](adr/0003-knowledge-git-entry.md)。Noise 类型见 `server/noise-protocol/src/v1.rs` 与 `server/noise-protocol/vectors/host-knowledge-v1.json`；adapter 路由见 [Hosted Hermes 契约](host-hermes-integration.md#knowledge-base)。
 
 固定 Hermes 指 [README](../README.md) 中的修订 `caafe5389ae585ef77387a962aee05b1bcf17029`。本文引用的 Hermes 文件和行号都在该修订上核对过。
 
@@ -10,7 +10,7 @@
 
 | 选项                                                           | 判断                                                                                                                                                          |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A. 每次检索直接对正式提交运行 `git grep`（建议）               | 按字节做固定字符串匹配，不依赖分词和 locale；结果总是对应正式提交，没有索引滞后；不在 PostgreSQL 中复制正文                                                   |
+| A. 每次检索直接对正式提交运行 `git grep`（已选）               | 按字节做固定字符串匹配，不依赖分词和 locale；结果总是对应正式提交，没有索引滞后；不在 PostgreSQL 中复制正文                                                   |
 | B. PostgreSQL `pg_trgm`：把正式树的文本复制到表中，建 GIN 索引 | 要复制全部正文并维护索引；PostgreSQL 17 文档说明，模式中提取不出三元组时退化为全索引扫描，而两个汉字的查询词很常见；CJK 字符是否算单词字符取决于数据库 locale |
 | C. PostgreSQL `tsvector`（`simple` 配置）                      | 不切分没有空格的 CJK 文本，子串查不到。未在本机实测                                                                                                           |
 | D. 服务端内嵌检索库（例如 Tantivy 加 CJK 二元切分）            | 新依赖和新索引目录，要处理滞后和重建                                                                                                                          |
@@ -30,9 +30,9 @@
 
 全部命中正确，没有误报和漏报。生产环境的 git（Debian trixie 2.47.3）尚未在 Linux 上复测。
 
-未完成：B 的实测没有运行。本机没有 Docker，也没有 PostgreSQL；下载的 PostgreSQL 17 二进制被本机的执行权限拦截。如需比较 B，要在 Linux 的 `postgres:17`（`en_US.utf8`）上运行同一语料。建议 A 不依赖这个结果。
+B 的实测没有运行：本机没有 Docker 和 PostgreSQL，下载的 PostgreSQL 17 二进制被本机执行权限拦截。用户确认 `git grep` 的证据已足够，不再比较 B。
 
-建议：
+决定：
 
 - 正文检索：`git grep -F -i -z --all-match -e <词1> -e <词2> … <正式提交>`。用户输入按空白切分，多个词按文件取「与」。只对 ASCII 做大小写折叠；不折叠全角与半角，不做简繁转换。
 - 文件名和路径检索：服务端对 `git ls-tree -r -z --name-only <正式提交>` 的结果做子串匹配（Unicode 小写）。
@@ -48,9 +48,11 @@
 - 结果状态：`ok`（`items` 可以为空，表示无结果）、`forbidden`（该库或附件无权限）、`disabled`（服务端未开启或用户已收回 Agent 的知识库访问）、`not_ready`（附件关联正在重建）。凭据无效仍是 HTTP 401，不是结果状态。
 - 游标：不透明，服务端签名，绑定账号、授权代次、知识库访问代次、库、提交号和操作。换绑、轮换或撤销后返回 `cursor_expired`。
 
-鉴权与计划不一致，须确认。计划写「按授权代次和连接鉴权」。固定 Hermes 可以在独立的工作进程中运行 cron 任务：`cron/scheduler.py` 的 `_launch_external_cron_worker` 启动 `python -m cron.scheduler --external-worker-file …`，见 `cron/worker_bootstrap.py`。这类进程没有 Gateway 中 adapter 的活连接。进程外发送现在用 `push_only` 连接（`hermes-adapter/mimir/adapter.py` 的 `standalone_send`），而 PRD 不允许纯推送连接访问知识库。如果在工作进程中新建普通连接，又会替换 Gateway 的连接，打断聊天。
+鉴权（与计划原文不同，用户已确认）：计划原写「按授权代次和连接鉴权」。固定 Hermes 可以在独立的工作进程中运行 cron 任务：`cron/scheduler.py` 的 `_launch_external_cron_worker` 启动 `python -m cron.scheduler --external-worker-file …`，见 `cron/worker_bootstrap.py`。这类进程没有 Gateway 中 adapter 的活连接。进程外发送现在用 `push_only` 连接（`hermes-adapter/mimir/adapter.py` 的 `standalone_send`），而 PRD 不允许纯推送连接访问知识库。如果在工作进程中新建普通连接，又会替换 Gateway 的连接，打断聊天。
 
-建议：知识库路由只用 `Authorization: Bearer <integration token>` 鉴权，检查当前授权代次和知识库访问状态，不要求连接 ID，也不要求 claim。工具在任一进程中都从 Hosted 配对存储读取令牌，与 `standalone_send` 相同，但不建立任何连接。这个令牌本来就是 Agent 的凭据，所以没有扩大信任边界。轮换或断开后令牌失效；收回知识库访问后结果为 `disabled`。
+决定：知识库路由只用 `Authorization: Bearer <integration token>` 鉴权，检查当前授权代次和知识库访问状态，不要求连接 ID，也不要求 claim。工具在任一进程中都从 Hosted 配对存储读取令牌，与 `standalone_send` 相同，但不建立任何连接。这个令牌本来就是 Agent 的凭据，所以没有扩大信任边界。轮换或断开后令牌失效；收回知识库访问后结果为 `disabled`。
+
+其他平台（用户已确认按 PRD 处理）：PRD 第 4 节规定当前 Agent 的所有任务继承知识库权限，不区分触发来源。所以操作者若在同一 Hermes profile 的其他平台（例如 Telegram 群）启用 `mimir_knowledge` 工具集，那里的消息也能触发知识库读取。服务端不检查 Hermes 的发起者。安装文档须说明这一点，只建议在 `platform_toolsets.mimir` 和 cron 中启用。
 
 ## D7：使用提示的注入位置
 
@@ -66,7 +68,7 @@
 | `gateway/run_agent_cache.py:766-790`                            | 人发的消息记录本条的 `channel_prompt`；内部事件沿用该会话上一条人发消息的值                                                     |
 | `gateway/platform_registry.py:92-95`                            | 另一选项 `platform_hint_tool_notes`：静态文字，按工具集加入每会话只构建一次的系统提示                                           |
 
-建议：
+决定：
 
 - 服务端在 claim 返回的消息行中增加 `"knowledge": true`，只在能力开启且 Agent 有知识库访问时出现。
 - adapter 在 `claim_event` 中据此设置 `channel_prompt` 为一段固定的 Mimir 使用提示。提示不含目录、摘要、正文、链接或凭据。
@@ -113,7 +115,7 @@
 - 关联：每次正式分支更新后，从正式树派生（库、路径、附件）关联。只有满足以下两条的引用才是有效关联：附件属于同一账号，用途为 `knowledge`，上传时选定的库就是这座库；引用出现在该库正式树的某个文件中。聊天附件、别的库的附件和猜出的 ID 都不构成关联，编辑器把它们显示为无效引用。
 - 读取：Agent 调用 `attachment {library, path, attachment}`。服务端检查当前正式提交中存在这条关联，且该身份能读这座库。旧提交、提议分支和工作分支都不授予读取权限。
 - 配额：沿用工作区总量 1 GiB（计入知识库附件）和单文件 25 MiB。
-- 与计划不一致，须确认：计划写「复用 24 小时孤立回收规则」，但 `docs/host-runtime-runbook.md` 第 68 行说明 Hosted 的这项回收仍是 M4 工作，尚未实现。建议在阶段 B 为知识库附件单独实现回收：从未关联的暂存上传超过 24 小时后删除；关联后又被移除引用超过 30 天后删除。30 天内用户若用 Git 恢复引用，读取权限随之恢复。
+- 回收（与计划原文不同，用户已确认）：计划原写「复用 24 小时孤立回收规则」，但 `docs/host-runtime-runbook.md` 第 68 行说明 Hosted 的这项回收仍是 M4 工作，尚未实现。决定在阶段 B 为知识库附件单独实现回收：从未关联的暂存上传超过 24 小时后删除；关联后又被移除引用超过 30 天后删除。30 天内用户若用 Git 恢复引用，读取权限随之恢复。
 
 ## D11：合并和冲突计算位置
 
@@ -132,7 +134,7 @@
 
 ## D12：配额
 
-建议的初值如下。阶段 R 压测后可以调整，但调整须记录在本节。
+初值如下。阶段 R 压测后可以调整，但调整须记录在本节。
 
 | 项目                               | 上限                                                                                     | 超限时                                                                 |
 | ---------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |

@@ -1,6 +1,6 @@
 # ADR 0003：知识库的 Git 入口、仓库存储、ref 规则与内容校验
 
-- 状态：提议，待用户确认（[开发计划](../knowledge-base-plan.md)阶段 0 的 D1–D4）。未实现，不授权部署。
+- 状态：已接受（用户于 2026-12-09 确认 [开发计划](../knowledge-base-plan.md)阶段 0 的 D1–D4）。未实现，不授权部署。
 - 日期：2026-12-09
 - 范围：只用于官方 Hosted 的知识库。不改变自托管、SQLite v8、`/adapter/*`、`selfhost` 模式或 Noise 业务通道。
 - 关联：[知识库 PRD](../knowledge-base-prd.md)、[知识库契约（D5–D12）](../knowledge-base-contract.md)、[ADR 0002](0002-noise-client-transport.md)、[Hosted Hermes 契约](../host-hermes-integration.md)。
@@ -24,13 +24,13 @@ PRD 用公钥识别用户和 Agent，所以用 SSH 传输。比较四个选项�
 | 选项                                                                                 | 优点                                                                      | 缺点                                                                                     |
 | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | A. 服务端内嵌 SSH（`russh`），子进程运行 `git upload-pack`/`receive-pack`            | 一个进程；撤销时可直接关闭会话                                            | SSH 协议安全由本项目承担；russh 近一年公告多且多为预认证内存问题；仍需在镜像中安装 `git` |
-| B. 独立 OpenSSH 容器只做 SSH 终止和公钥查询；授权、仓库和 git 进程都在服务端（建议） | SSH 由维护成熟的 OpenSSH 处理；仓库只有一个写入进程；只有服务端访问数据库 | 新增一个容器、一个公网 TCP 端口和一个私有 Unix socket                                    |
+| B. 独立 OpenSSH 容器只做 SSH 终止和公钥查询；授权、仓库和 git 进程都在服务端（已选） | SSH 由维护成熟的 OpenSSH 处理；仓库只有一个写入进程；只有服务端访问数据库 | 新增一个容器、一个公网 TCP 端口和一个私有 Unix socket                                    |
 | C. 独立 Git 平台（Forgejo、Gitea、Soft Serve 等）加授权回调                          | 现成功能多                                                                | 自带账号、权限、数据库和备份，与 Hosted 账号隔离和审批规则重复；攻击面最大               |
 | D. 经 Caddy 的 Git smart HTTP                                                        | 不开新端口                                                                | 需要 HTTP 凭据，不符合 PRD 的公钥身份；Caddy 不能按公钥鉴权                              |
 
-建议选 B，具体做法：
+选 B，具体做法：
 
-1. 新容器 `rothcold-git` 使用 Debian trixie 的 `openssh-server`，以非 root 用户运行，所有客户端都以 `git@` 登录。它只监听一个 TCP 端口（端口号待定，例如 2222）；不挂数据卷，不连 PostgreSQL，不保存仓库。Caddy 不能转发 SSH，所以这个端口直接对公网开放。
+1. 新容器 `rothcold-git` 使用 Debian trixie 的 `openssh-server`，以非 root 用户运行，所有客户端都以 `git@` 登录。它只监听 TCP 端口 2222；不挂数据卷，不连 PostgreSQL，不保存仓库。Caddy 不能转发 SSH，所以这个端口直接对公网开放。
 2. `AuthorizedKeysCommand` 调用 `rothcold-agent git-auth <type> <key>`，经新的私有 Unix socket 询问服务端。服务端查全站公钥表（D8）。已登记的公钥得到一行 `restrict,command="rothcold-agent git-serve <key-id>" <key>`；未登记的公钥得到空结果。
 3. `git-serve` 把 `SSH_ORIGINAL_COMMAND` 和标准输入输出转给服务端。服务端每次重新检查当前身份、库和读写权限，然后在服务端容器中启动 `git upload-pack` 或 `git receive-pack`。服务端镜像增加 Debian `git` 包。
 4. clone 地址是 `ssh://git@<主机>:<端口>/<库 UUID>.git`，不含凭据。路径只给出库 ID；账号和权限只由公钥身份决定，不从路径推出。库不存在和无权访问返回同一个结果。
@@ -38,13 +38,13 @@ PRD 用公钥识别用户和 Agent，所以用 SSH 传输。比较四个选项�
 6. 限流：sshd 的 `MaxStartups`、`MaxSessions`、`LoginGraceTime`，加服务端按账号的并发和速率限制（D12）。
 7. 日志：sshd 只记连接、公钥指纹和结果；服务端只记库、动作、结果和提交号，不记正文。
 
-需要用户确认的部署项：新增公网 TCP 端口及端口号、新容器、服务端镜像加 `git`、sshd 主机密钥的生成和轮换。客户端怎样核验主机密钥：Agent 从已认证的 `/integration/v1/knowledge` 取得 `known_hosts`（D8）；用户在 Settings 中看到主机密钥指纹。
+用户已批准的部署项：新增公网 TCP 端口 2222、新容器 `rothcold-git`、服务端镜像加 Debian `git` 包。sshd 主机密钥的生成和轮换写入阶段 A 的运维手册；实际部署仍须另行批准。客户端怎样核验主机密钥：Agent 从已认证的 `/integration/v1/knowledge` 取得 `known_hosts`（D8）；用户在 Settings 中看到主机密钥指纹。
 
 ## D2：仓库存储和备份一致性
 
 - 路径：`<data>/workspaces/<账号 UUID>/knowledge/<库 UUID>.git`，裸仓库。迁移来的所有者账号也使用这个路径，不放进 `data/attachments/`。阶段 R 修改删号逻辑，让它对该账号也删除 `workspaces/<账号 UUID>/`。
 - 只有服务端进程写仓库（D1 选 B 时成立）。每座库有一把进程内锁，ref 更新和备份快照都持有它。
-- 备份：restic 在推送进行中复制仓库，可能得到 ref 指向未复制对象的坏仓库。建议 restic 排除 `workspaces/*/knowledge/`；在 `pg_dump` 之后运行 `rothcold-agent knowledge snapshot <staging>`，逐库持锁写 `git bundle create --all`，再由 restic 备份 staging。这样每座库内部一致，且仓库快照不早于数据库快照。
+- 备份：restic 在推送进行中复制仓库，可能得到 ref 指向未复制对象的坏仓库。restic 排除 `workspaces/*/knowledge/`；在 `pg_dump` 之后运行 `rothcold-agent knowledge snapshot <staging>`，逐库持锁写 `git bundle create --all`，再由 restic 备份 staging。这样每座库内部一致，且仓库快照不早于数据库快照。
 - 恢复后对账（Git 正式分支是唯一事实来源）：
   - 正式提交指针、附件关联按 Git `main` 重建。
   - 数据库中有记录、Git 中没有 ref 的提议和冲突项标为失效。
