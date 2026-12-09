@@ -71,6 +71,7 @@
 		101000000000000000000311 /* KnowledgePendingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000311 /* KnowledgePendingViews.swift */; };
 		101000000000000000000312 /* KnowledgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000312 /* KnowledgeView.swift */; };
 		101000000000000000000313 /* PairLibraryChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000313 /* PairLibraryChoice.swift */; };
+		101000000000000000000320 /* ios-knowledge-ui.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000320 /* ios-knowledge-ui.swift */; };
 		101000000000000000000321 /* PlainTextEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000321 /* PlainTextEditor.swift */; };
 /* End PBXBuildFile section */
 
@@ -160,6 +161,7 @@
 		102000000000000000000311 /* KnowledgePendingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgePendingViews.swift"; sourceTree = "<group>"; };
 		102000000000000000000312 /* KnowledgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeView.swift"; sourceTree = "<group>"; };
 		102000000000000000000313 /* PairLibraryChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PairLibraryChoice.swift"; sourceTree = "<group>"; };
+		102000000000000000000320 /* ios-knowledge-ui.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ios-knowledge-ui.swift"; sourceTree = "<group>"; };
 		102000000000000000000321 /* PlainTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlainTextEditor.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -534,6 +536,7 @@
 			isa = PBXGroup;
 			children = (
 				102000000000000000000022 /* ios-onboarding-ui.swift */,
+				102000000000000000000320 /* ios-knowledge-ui.swift */,
 				102000000000000000000015 /* ios-workspace-ui.swift */,
 			);
 			path = UITests;
@@ -734,6 +737,7 @@
 			files = (
 				101000000000000000000022 /* ios-onboarding-ui.swift in Sources */,
 				101000000000000000000015 /* ios-workspace-ui.swift in Sources */,
+				101000000000000000000320 /* ios-knowledge-ui.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

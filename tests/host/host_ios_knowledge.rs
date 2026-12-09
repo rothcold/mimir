@@ -2,12 +2,12 @@
 //! knowledge requests with fixed content; it is not a Git server and computes no merges.
 use rothcold_noise_protocol::v1::{
     ErrorCode, KnowledgeChange, KnowledgeChangeKind, KnowledgeCommit, KnowledgeConflictKind,
-    KnowledgeConflictPath, KnowledgeConflictRegion, KnowledgeContent, KnowledgeDraft,
-    KnowledgeEdit, KnowledgeEntry, KnowledgeEntryKind, KnowledgeHit, KnowledgeHostKey,
-    KnowledgeHunk, KnowledgeIdentity, KnowledgeKey, KnowledgeKeyState, KnowledgeLibrary,
-    KnowledgeLibraryKind, KnowledgeLine, KnowledgeLineKind, KnowledgeLines, KnowledgeOrigin,
-    KnowledgePage, KnowledgePairChoice, KnowledgePendingItem, KnowledgePendingKind,
-    KnowledgePendingState, KnowledgeResolution, Outcome, Request,
+    KnowledgeConflictPath, KnowledgeConflictRegion, KnowledgeContent, KnowledgeDecision,
+    KnowledgeDraft, KnowledgeEdit, KnowledgeEntry, KnowledgeEntryKind, KnowledgeHit,
+    KnowledgeHostKey, KnowledgeHunk, KnowledgeIdentity, KnowledgeKey, KnowledgeKeyState,
+    KnowledgeLibrary, KnowledgeLibraryKind, KnowledgeLine, KnowledgeLineKind, KnowledgeLines,
+    KnowledgeOrigin, KnowledgePage, KnowledgePairChoice, KnowledgePendingItem,
+    KnowledgePendingKind, KnowledgePendingState, KnowledgeResolution, Outcome, Request,
 };
 use std::collections::BTreeMap;
 
@@ -192,12 +192,30 @@ impl Knowledge {
                     .collect(),
             }),
             Request::KnowledgeList { library, path, .. } => self.list(library, path),
-            Request::KnowledgeRead { library, path, .. } => self.library(library).and_then(|lib| {
-                let text = lib
+            Request::KnowledgeRead {
+                library,
+                path,
+                commit,
+            } => self.library(library).and_then(|lib| {
+                let mut text = lib
                     .files
                     .get(path)
                     .cloned()
                     .ok_or((ErrorCode::Missing, "Not found"))?;
+                // Synthetic conflict sides: the base and the staged change differ from main.
+                if path == "work/README.md"
+                    && commit.as_deref() == Some(commit_id(0x5d71c08).as_str())
+                {
+                    text = text.replacen(
+                        "- Staging must pass.\n",
+                        "- Staging must pass for 48 hours.\n- Record the sign-off in the thread.\n",
+                        1,
+                    );
+                } else if path == "work/README.md"
+                    && commit.as_deref() == Some(commit_id(1).as_str())
+                {
+                    text = text.replacen("- Staging must pass.\n", "- Staging passes.\n", 1);
+                }
                 Ok(Outcome::KnowledgeFile {
                     library: library.clone(),
                     path: path.clone(),
@@ -299,7 +317,7 @@ impl Knowledge {
                 id,
                 proposal,
                 current,
-                ..
+                decision,
             } => {
                 if let Some(done) = self.requests.get(request) {
                     return Some(Ok(clone_outcome(done)));
@@ -314,8 +332,14 @@ impl Knowledge {
                     )));
                 }
                 self.pending.remove(id);
-                self.requests.insert(request.clone(), Outcome::Ok);
-                Ok(Outcome::Ok)
+                // Approval publishes the reviewed merge; rejection changes nothing.
+                let outcome = match decision {
+                    KnowledgeDecision::Approve => self.publish(GLOBAL, "Merge proposal"),
+                    KnowledgeDecision::Reject => Outcome::Ok,
+                };
+                self.requests
+                    .insert(request.clone(), clone_outcome(&outcome));
+                Ok(outcome)
             }
             Request::KnowledgeConflict { id }
                 if self
