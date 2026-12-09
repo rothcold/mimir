@@ -1,0 +1,498 @@
+//! Process state for the knowledge base: repository paths, per-library write locks, signed
+//! cursors, short-lived staged uploads and previews, search limits and the Git authority.
+use super::{
+    git::{Access, Authority},
+    hook::{LibraryKind as HookKind, Policy, Pusher, Update},
+    import,
+    repo::Repo,
+};
+use crate::host_state::HostedState;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::{hmac, rand::SystemRandom};
+use rothcold_host_store::knowledge::{
+    GitAccess, KeyOwner, LibraryKind, RefUpdate, parse_public_key,
+};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+const STAGE_LIFETIME: Duration = Duration::from_secs(30 * 60);
+const MAX_STAGED_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ACCOUNT_STAGED: usize = 64 * 1024 * 1024;
+const SEARCH_WINDOW: Duration = Duration::from_secs(60);
+const SEARCHES_PER_MINUTE: usize = 60;
+const ACCOUNT_SEARCHES: usize = 2;
+const TOTAL_SEARCHES: usize = 8;
+
+#[derive(Clone, Debug)]
+pub struct HostKey {
+    pub algorithm: String,
+    pub fingerprint: String,
+}
+
+/// Operator configuration; the capability is advertised only when this is present.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Private socket shared with the Git container.
+    pub socket: PathBuf,
+    /// For example `ssh://git@agent.example:2222`; never contains credentials.
+    pub clone_base: String,
+    pub host_keys: Vec<HostKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Text,
+    Import,
+}
+
+struct Staged {
+    account: Uuid,
+    library: Uuid,
+    purpose: Purpose,
+    bytes: Arc<Vec<u8>>,
+    expires: Instant,
+}
+
+pub struct Preview {
+    pub account: Uuid,
+    pub library: Uuid,
+    pub base: Option<String>,
+    pub preview: import::Preview,
+    pub expires: Instant,
+}
+
+pub struct Download {
+    pub account: Uuid,
+    pub filename: String,
+    pub bytes: Vec<u8>,
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct Searches {
+    active: HashMap<Uuid, usize>,
+    total: usize,
+    recent: HashMap<Uuid, Vec<Instant>>,
+}
+
+pub struct SearchSlot {
+    searches: Arc<Mutex<Searches>>,
+    account: Uuid,
+}
+
+impl Drop for SearchSlot {
+    fn drop(&mut self) {
+        let mut searches = lock(&self.searches);
+        searches.total -= 1;
+        if let Some(count) = searches.active.get_mut(&self.account) {
+            *count -= 1;
+        }
+    }
+}
+
+pub struct Knowledge {
+    data_dir: PathBuf,
+    config: Config,
+    cursor_key: hmac::Key,
+    locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
+    staged: Mutex<HashMap<Uuid, Staged>>,
+    previews: Mutex<HashMap<Uuid, Arc<Preview>>>,
+    downloads: Mutex<HashMap<Uuid, Arc<Download>>>,
+    searches: Arc<Mutex<Searches>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Knowledge {
+    pub fn new(data_dir: PathBuf, config: Config) -> Result<Self, ring::error::Unspecified> {
+        Ok(Self {
+            data_dir,
+            config,
+            // Cursors are valid for one server process; a restart asks clients to reload.
+            cursor_key: hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())?,
+            locks: Mutex::default(),
+            staged: Mutex::default(),
+            previews: Mutex::default(),
+            downloads: Mutex::default(),
+            searches: Arc::default(),
+        })
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// `<data>/workspaces/<account>/knowledge/<library>.git` (ADR 0003 D2).
+    pub fn repo(&self, account: Uuid, library: Uuid) -> Repo {
+        Repo::at(
+            self.data_dir
+                .join("workspaces")
+                .join(account.simple().to_string())
+                .join("knowledge")
+                .join(format!("{}.git", library.hyphenated())),
+        )
+    }
+
+    pub fn clone_url(&self, library: Uuid) -> String {
+        format!(
+            "{}/{}.git",
+            self.config.clone_base.trim_end_matches('/'),
+            library.hyphenated()
+        )
+    }
+
+    /// Serializes the server's own writes to one library.
+    pub async fn write_lock(&self, library: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
+        let mutex = lock(&self.locks).entry(library).or_default().clone();
+        mutex.lock_owned().await
+    }
+
+    /// A cursor binds a position to its context (account, library, commit, operation).
+    pub fn cursor(&self, context: &[&[u8]], position: u64) -> String {
+        let tag = self.tag(context, position);
+        let mut bytes = position.to_be_bytes().to_vec();
+        bytes.extend_from_slice(tag.as_ref());
+        URL_SAFE_NO_PAD.encode(bytes)
+    }
+
+    /// The position of a cursor issued for this exact context, or `None`.
+    pub fn position(&self, context: &[&[u8]], cursor: &str) -> Option<u64> {
+        let bytes = URL_SAFE_NO_PAD.decode(cursor).ok()?;
+        let (position, tag) = bytes.split_at_checked(8)?;
+        let position = u64::from_be_bytes(position.try_into().ok()?);
+        let mut message = Vec::new();
+        for part in context {
+            message.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            message.extend_from_slice(part);
+        }
+        message.extend_from_slice(&position.to_be_bytes());
+        hmac::verify(&self.cursor_key, &message, tag).ok()?;
+        Some(position)
+    }
+
+    fn tag(&self, context: &[&[u8]], position: u64) -> hmac::Tag {
+        let mut message = Vec::new();
+        for part in context {
+            message.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            message.extend_from_slice(part);
+        }
+        message.extend_from_slice(&position.to_be_bytes());
+        hmac::sign(&self.cursor_key, &message)
+    }
+
+    /// Keeps an upload in memory until it is used or expires.
+    pub fn stage(
+        &self,
+        account: Uuid,
+        library: Uuid,
+        purpose: Purpose,
+        bytes: Vec<u8>,
+    ) -> Option<Uuid> {
+        let mut staged = lock(&self.staged);
+        let now = Instant::now();
+        staged.retain(|_, s| s.expires > now);
+        let total: usize = staged.values().map(|s| s.bytes.len()).sum();
+        let mine: usize = staged
+            .values()
+            .filter(|s| s.account == account)
+            .map(|s| s.bytes.len())
+            .sum();
+        if total + bytes.len() > MAX_STAGED_BYTES || mine + bytes.len() > MAX_ACCOUNT_STAGED {
+            return None;
+        }
+        let id = Uuid::new_v4();
+        staged.insert(
+            id,
+            Staged {
+                account,
+                library,
+                purpose,
+                bytes: Arc::new(bytes),
+                expires: now + STAGE_LIFETIME,
+            },
+        );
+        Some(id)
+    }
+
+    pub fn staged(
+        &self,
+        account: Uuid,
+        library: Uuid,
+        purpose: Purpose,
+        id: Uuid,
+    ) -> Option<Arc<Vec<u8>>> {
+        let staged = lock(&self.staged);
+        staged
+            .get(&id)
+            .filter(|s| {
+                s.account == account
+                    && s.library == library
+                    && s.purpose == purpose
+                    && s.expires > Instant::now()
+            })
+            .map(|s| s.bytes.clone())
+    }
+
+    pub fn keep_preview(&self, preview: Preview) -> Uuid {
+        let mut previews = lock(&self.previews);
+        let now = Instant::now();
+        previews.retain(|_, p| p.expires > now);
+        let id = Uuid::new_v4();
+        previews.insert(id, Arc::new(preview));
+        id
+    }
+
+    pub fn preview(&self, account: Uuid, id: Uuid) -> Option<Arc<Preview>> {
+        lock(&self.previews)
+            .get(&id)
+            .filter(|p| p.account == account && p.expires > Instant::now())
+            .cloned()
+    }
+
+    pub fn drop_preview(&self, account: Uuid, id: Uuid) -> bool {
+        let mut previews = lock(&self.previews);
+        if previews.get(&id).is_some_and(|p| p.account == account) {
+            previews.remove(&id);
+            return true;
+        }
+        false
+    }
+
+    pub fn offer_download(&self, account: Uuid, filename: String, bytes: Vec<u8>) -> Uuid {
+        let mut downloads = lock(&self.downloads);
+        let now = Instant::now();
+        downloads.retain(|_, d| d.expires > now);
+        let id = Uuid::new_v4();
+        downloads.insert(
+            id,
+            Arc::new(Download {
+                account,
+                filename,
+                bytes,
+                expires: now + STAGE_LIFETIME,
+            }),
+        );
+        id
+    }
+
+    pub fn download(&self, account: Uuid, id: Uuid) -> Option<Arc<Download>> {
+        lock(&self.downloads)
+            .get(&id)
+            .filter(|d| d.account == account && d.expires > Instant::now())
+            .cloned()
+    }
+
+    /// D12 search limits: per-account rate and concurrency, and a server-wide bound.
+    pub fn search_slot(&self, account: Uuid) -> Option<SearchSlot> {
+        let mut searches = lock(&self.searches);
+        let now = Instant::now();
+        let recent = searches.recent.entry(account).or_default();
+        recent.retain(|t| now.duration_since(*t) < SEARCH_WINDOW);
+        if recent.len() >= SEARCHES_PER_MINUTE {
+            return None;
+        }
+        recent.push(now);
+        if searches.total >= TOTAL_SEARCHES
+            || searches.active.get(&account).copied().unwrap_or(0) >= ACCOUNT_SEARCHES
+        {
+            return None;
+        }
+        searches.total += 1;
+        *searches.active.entry(account).or_default() += 1;
+        Some(SearchSlot {
+            searches: self.searches.clone(),
+            account,
+        })
+    }
+}
+
+pub fn preview_expiry() -> Instant {
+    Instant::now() + STAGE_LIFETIME
+}
+
+/// Resolves Git keys and access through the Hosted store on every command and push.
+pub struct HostAuthority {
+    pub state: HostedState,
+    pub knowledge: Arc<Knowledge>,
+}
+
+impl HostAuthority {
+    async fn resolve(&self, key: &str, library: Uuid) -> Option<(GitAccess, Repo)> {
+        let key = Uuid::parse_str(key).ok()?;
+        let access = self
+            .state
+            .run(move |host| host.store().git_access(key, library))
+            .await
+            .ok()??;
+        let repo = self.knowledge.repo(access.account.as_uuid(), library);
+        repo.init().await.ok()?;
+        Some((access, repo))
+    }
+}
+
+fn policy(access: &GitAccess) -> Policy {
+    Policy {
+        pusher: match access.owner {
+            KeyOwner::User => Pusher::User,
+            KeyOwner::Agent => Pusher::Agent,
+        },
+        id: access.prefix.clone(),
+        library: match access.kind {
+            LibraryKind::Global => HookKind::Global,
+            LibraryKind::Agent => HookKind::Agent,
+        },
+    }
+}
+
+impl Authority for HostAuthority {
+    async fn key(&self, algorithm: &str, key: &str) -> Option<String> {
+        let parsed = parse_public_key(&format!("{algorithm} {key}"), KeyOwner::User).ok()?;
+        let id = self
+            .state
+            .run(move |host| host.store().git_key(&parsed))
+            .await
+            .ok()??;
+        Some(id.to_string())
+    }
+
+    async fn open(&self, key: &str, library: Uuid, _write: bool) -> Option<Access> {
+        let (access, repo) = self.resolve(key, library).await?;
+        Some(Access {
+            account: access.account.as_uuid(),
+            library,
+            repo: repo.dir().to_owned(),
+            policy: policy(&access),
+        })
+    }
+
+    async fn recheck(&self, key: &str, access: &Access) -> bool {
+        self.resolve(key, access.library)
+            .await
+            .is_some_and(|(current, repo)| {
+                current.account.as_uuid() == access.account
+                    && repo.dir() == access.repo
+                    && policy(&current) == access.policy
+            })
+    }
+
+    async fn received(&self, key: &str, access: &Access, updates: Vec<Update>) {
+        let Some((current, _)) = self.resolve(key, access.library).await else {
+            return;
+        };
+        let updates: Vec<RefUpdate> = updates
+            .into_iter()
+            .map(|u| RefUpdate {
+                reference: u.reference,
+                old: u.old,
+                new: u.new,
+            })
+            .collect();
+        let _ = self
+            .state
+            .run(move |host| host.store().record_git_push(&current, &updates))
+            .await;
+    }
+}
+
+/// Removes a stale socket path left by a previous process, never another kind of file.
+pub fn clear_socket(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(path),
+        Ok(_) => Err(std::io::Error::other(
+            "Git socket path exists and is not a socket",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn knowledge() -> Result<Knowledge, Box<dyn std::error::Error>> {
+        Ok(Knowledge::new(
+            PathBuf::from("/data"),
+            Config {
+                socket: PathBuf::from("/run/git.sock"),
+                clone_base: "ssh://git@agent.example:2222/".into(),
+                host_keys: Vec::new(),
+            },
+        )
+        .map_err(|_| "no key")?)
+    }
+
+    #[test]
+    fn cursors_are_bound_to_their_context() -> Result<(), Box<dyn std::error::Error>> {
+        let k = knowledge()?;
+        let cursor = k.cursor(&[b"account", b"library", b"list"], 40);
+        assert_eq!(
+            k.position(&[b"account", b"library", b"list"], &cursor),
+            Some(40)
+        );
+        assert_eq!(k.position(&[b"account", b"other", b"list"], &cursor), None);
+        assert_eq!(k.position(&[b"accountlibrary", b"list"], &cursor), None);
+        assert_eq!(
+            k.position(&[b"account", b"library", b"list"], "AAAAAAAAACg"),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn paths_and_clone_urls_derive_only_from_ids() -> Result<(), Box<dyn std::error::Error>> {
+        let k = knowledge()?;
+        let account = Uuid::from_u128(1);
+        let library = Uuid::from_u128(2);
+        assert_eq!(
+            k.repo(account, library).dir(),
+            Path::new(
+                "/data/workspaces/00000000000000000000000000000001/knowledge/00000000-0000-0000-0000-000000000002.git"
+            )
+        );
+        assert_eq!(
+            k.clone_url(library),
+            "ssh://git@agent.example:2222/00000000-0000-0000-0000-000000000002.git"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn staged_uploads_are_scoped_to_account_library_and_purpose()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let k = knowledge()?;
+        let (a, b, lib) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let id = k
+            .stage(a, lib, Purpose::Text, b"x".to_vec())
+            .ok_or("not staged")?;
+        assert!(k.staged(a, lib, Purpose::Text, id).is_some());
+        assert!(k.staged(b, lib, Purpose::Text, id).is_none());
+        assert!(k.staged(a, Uuid::from_u128(4), Purpose::Text, id).is_none());
+        assert!(k.staged(a, lib, Purpose::Import, id).is_none());
+        assert!(
+            k.stage(a, lib, Purpose::Import, vec![0; MAX_ACCOUNT_STAGED])
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn search_slots_limit_concurrency_per_account() -> Result<(), Box<dyn std::error::Error>> {
+        let k = knowledge()?;
+        let a = Uuid::from_u128(1);
+        let first = k.search_slot(a).ok_or("first")?;
+        let _second = k.search_slot(a).ok_or("second")?;
+        assert!(k.search_slot(a).is_none());
+        drop(first);
+        assert!(k.search_slot(a).is_some());
+        Ok(())
+    }
+}

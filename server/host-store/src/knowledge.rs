@@ -8,6 +8,8 @@ use postgres::Transaction;
 use uuid::Uuid;
 
 pub const MAX_USER_KEYS: i64 = 10;
+pub const MAX_OPEN_CONFLICTS: i64 = 20;
+pub const MAX_OPEN_PROPOSALS: i64 = 50;
 const GLOBAL_NAME: &str = "Global";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,6 +324,66 @@ impl Store {
         })
     }
 
+    /// Display name for commits the editor writes on the user's behalf.
+    pub fn knowledge_author(&mut self, scope: &DeviceScope) -> Result<String> {
+        self.knowledge_enabled()?;
+        self.with_device(scope, |tx| {
+            Ok(tx.query_one("SELECT username FROM host_account WHERE singleton", &[])?.get(0))
+        })
+    }
+
+    /// Records a conflict the editor could not merge. The candidate commit is already kept
+    /// under `refs/mimir/pending/<id>`, so the item survives without the client.
+    pub fn create_knowledge_conflict(
+        &mut self,
+        scope: &DeviceScope,
+        id: Uuid,
+        library: Uuid,
+        base: &str,
+        candidate: &str,
+    ) -> Result<()> {
+        self.knowledge_enabled()?;
+        self.with_device(scope, |tx| {
+            libraries(tx, Some(library))?.into_iter().next().ok_or(Error::Missing)?;
+            let open: i64 = tx
+                .query_one("SELECT count(*) FROM host_knowledge_pending WHERE library=$1 AND kind='conflict' AND state IN ('open','draft')", &[&library])?
+                .get(0);
+            if open >= MAX_OPEN_CONFLICTS {
+                return Err(Error::Limit);
+            }
+            let time = now();
+            tx.execute(
+                "INSERT INTO host_knowledge_pending (id,library,kind,origin,base,candidate,created_at,updated_at) VALUES ($1,$2,'conflict','user',$3,$4,$5,$5)",
+                &[&id, &library, &base, &candidate, &time],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Open pending items, newest first.
+    pub fn knowledge_pending(
+        &mut self,
+        scope: &DeviceScope,
+        library: Option<Uuid>,
+        after: Option<(i64, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<Pending>> {
+        self.knowledge_enabled()?;
+        self.with_device(scope, |tx| {
+            let (time, id) = after.map_or((None, None), |(t, i)| (Some(t), Some(i)));
+            tx.query(
+                "SELECT id,library,kind,origin,state,base,candidate,reference,created_at FROM host_knowledge_pending
+                  WHERE state IN ('open','draft') AND ($1::uuid IS NULL OR library=$1)
+                    AND ($2::bigint IS NULL OR (created_at,id) < ($2,$3))
+                  ORDER BY created_at DESC, id DESC LIMIT $4",
+                &[&library, &time, &id, &limit],
+            )?
+            .into_iter()
+            .map(|row| pending(&row))
+            .collect()
+        })
+    }
+
     pub fn knowledge_keys(&mut self, scope: &DeviceScope) -> Result<Vec<Key>> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {
@@ -464,6 +526,33 @@ impl Store {
             Ok(())
         })
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct Pending {
+    pub id: Uuid,
+    pub library: Uuid,
+    pub proposal: bool,
+    pub origin: KeyOwner,
+    pub draft: bool,
+    pub base: String,
+    pub candidate: String,
+    pub reference: Option<String>,
+    pub created_at: i64,
+}
+
+fn pending(row: &postgres::Row) -> Result<Pending> {
+    Ok(Pending {
+        id: row.get("id"),
+        library: row.get("library"),
+        proposal: row.get::<_, &str>("kind") == "proposal",
+        origin: if row.get::<_, &str>("origin") == "agent" { KeyOwner::Agent } else { KeyOwner::User },
+        draft: row.get::<_, &str>("state") == "draft",
+        base: row.get("base"),
+        candidate: row.get("candidate"),
+        reference: row.get("reference"),
+        created_at: row.get("created_at"),
+    })
 }
 
 fn key(row: &postgres::Row) -> Result<Key> {

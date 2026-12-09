@@ -21,6 +21,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "host_runtime_knowledge.rs"]
+mod knowledge;
+
 const USERNAME: &str = "fixture-owner";
 const PASSWORD: &str = "a synthetic fixture password (before reset)";
 const REPLACEMENT: &str = "a synthetic fixture password (after reset)";

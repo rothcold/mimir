@@ -30,6 +30,7 @@ pub struct HostedState {
     pairing_queue: Option<mpsc::Sender<Operation<Store>>>,
     pairing_origin: Option<Arc<str>>,
     account_deletion: bool,
+    knowledge: Option<Arc<crate::knowledge::runtime::Knowledge>>,
 }
 
 pub struct HostedStore {
@@ -114,6 +115,7 @@ impl HostedState {
             pairing_queue,
             pairing_origin: pairing_origin.map(Arc::from),
             account_deletion,
+            knowledge: None,
         })
     }
 
@@ -123,6 +125,32 @@ impl HostedState {
 
     pub fn account_deletion(&self) -> bool {
         self.account_deletion
+    }
+
+    /// The knowledge base, only when the operator enabled it on this isolated Hosted service.
+    pub fn knowledge(&self) -> Option<&Arc<crate::knowledge::runtime::Knowledge>> {
+        self.knowledge.as_ref()
+    }
+
+    /// Installs the key schema and runs first-upgrade step 1 (one empty global library per
+    /// workspace, repository included) before the capability is advertised. Rerunnable.
+    pub async fn enable_knowledge(
+        &mut self,
+        knowledge: crate::knowledge::runtime::Knowledge,
+    ) -> Result<(), HostedError> {
+        self.run(|host| host.store.install_knowledge_schema()).await?;
+        let libraries = self
+            .run(|host| host.store.ensure_global_libraries())
+            .await?;
+        for (account, library) in libraries {
+            knowledge
+                .repo(account.as_uuid(), library)
+                .init()
+                .await
+                .map_err(|_| HostedError::Storage)?;
+        }
+        self.knowledge = Some(Arc::new(knowledge));
+        Ok(())
     }
 
     pub async fn run<T: Send + 'static>(
