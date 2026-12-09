@@ -244,7 +244,7 @@ To change a secret later, create it again with `podman secret create --replace` 
 
 ## 10. Agent pairing (Connect Hermes)
 
-Pairing lets each user connect a Hermes agent from Settings, section 04 (Connect agent). It needs the published connector release [`hermes-connect-v1.0.0`](https://github.com/rothcold/mimir/releases/tag/hermes-connect-v1.0.0). That release is built for `https://mimir.rothcold.me` and `https://mimir-connect.rothcold.me`. If you change one of these names, publish a new connector release first.
+Pairing lets each user connect a Hermes agent from Settings, section 04 (Connect agent). It needs the published connector release [`hermes-connect-v1.0.1`](https://github.com/rothcold/mimir/releases/tag/hermes-connect-v1.0.1). That release is built for `https://mimir.rothcold.me` and `https://mimir-connect.rothcold.me`. If you change one of these names, publish a new connector release first.
 
 1. As `rothcold-host`, add the pairing entry to `~/rothcold/web.json`. The checksum is from the guide in the current release:
 

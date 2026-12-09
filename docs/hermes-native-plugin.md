@@ -24,11 +24,7 @@ From this project's root, run `script/build`. It checks the adapter-only wheel a
 Set `revision` to the full plugin commit approved for this build. The value below is for this local build, not the published v1.0.1 plugin (`b9a1b49`). For a download, obtain the expected SHA-256 of the bundle and the approved commit through an independent trusted channel; a digest computed from an untrusted download is not approval.
 
 ```sh
-<<<<<<< HEAD
 revision=212ef493e6ff429ef22a0b5fb823720dcb016688
-=======
-revision=a9225847d31b7ab4530d6f4abc5fc2a1e6d33641
->>>>>>> 2705050 (fix(hermes): isolate Mimir pairing from legacy profiles)
 hermes plugins install "file://$(pwd)/dist/mimir-$revision.git" --ref "$revision"
 ```
 

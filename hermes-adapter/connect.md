@@ -33,7 +33,11 @@ An authorized operator must run the verified installer from a separate local ter
 
 When upgrading from v1.0.0, first disconnect its grant in the original workspace. Version 1.0.1 uses `$HERMES_HOME/mimir/` and does not migrate the previous directory or its credentials. Do not copy `state.json` or mix installer and plugin versions.
 
+<<<<<<< HEAD
 If your operator already installed and enabled the matching verified Git plugin with `hermes plugins install`, keep it in place. For the published v1.0.1 plugin, the following step is required. It verifies that tree and provisions the two approved Hosted origins without granting access.
+=======
+If your operator already installed and enabled the matching verified Git plugin with `hermes plugins install`, keep it in place. The following step verifies that tree and provisions the two approved Hosted origins; a native install by itself does not configure them or grant access.
+>>>>>>> 1ae1a6c (chore(hermes): prepare plugin and connector v1.0.1)
 
 Use the existing profile's `HERMES_HOME` and its installed Hermes venv Python. Do not guess the Python location, choose another profile, or substitute system Python. Run the bootstrap with the verified wheel:
 
