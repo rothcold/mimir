@@ -139,7 +139,8 @@ impl HostedState {
         &mut self,
         knowledge: crate::knowledge::runtime::Knowledge,
     ) -> Result<(), HostedError> {
-        self.run(|host| host.store.install_knowledge_schema()).await?;
+        self.run(|host| host.store.install_knowledge_schema())
+            .await?;
         let libraries = self
             .run(|host| host.store.ensure_global_libraries())
             .await?;
@@ -152,8 +153,27 @@ impl HostedState {
                 .await
                 .map_err(|_| HostedError::Storage)?;
         }
-        self.run(|host| host.store.request_initial_agent_keys()).await?;
-        self.knowledge = Some(Arc::new(knowledge));
+        self.run(|host| host.store.request_initial_agent_keys())
+            .await?;
+        let knowledge = Arc::new(knowledge);
+        self.knowledge = Some(knowledge.clone());
+        // Links are derived: mark them rebuilding (reads report not_ready), then rebuild from
+        // each formal commit. Cleanup of knowledge attachments runs hourly.
+        let libraries = self
+            .run(|host| host.store.invalidate_knowledge_links())
+            .await?;
+        let state = self.clone();
+        tokio::spawn(async move {
+            for (account, library) in libraries {
+                crate::knowledge::runtime::refresh_links(&state, &knowledge, account, library)
+                    .await;
+            }
+            let mut hourly = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                hourly.tick().await;
+                let _ = state.run(|host| host.purge_knowledge_attachments()).await;
+            }
+        });
         Ok(())
     }
 
@@ -296,6 +316,19 @@ impl HostedStore {
                 account.simple()
             ),
         }
+    }
+
+    /// Deletes expired knowledge attachments (D10) and then their private files.
+    pub fn purge_knowledge_attachments(&mut self) -> Result<(), HostedError> {
+        for (account, id) in self.store.purge_knowledge_attachments()? {
+            let _ = fs::remove_file(self.attachment_path(account).join(id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The private file of a knowledge attachment the store has just authorized.
+    pub fn knowledge_attachment_file(&mut self, account: AccountId, id: Uuid) -> PathBuf {
+        self.attachment_path(account).join(id.to_string())
     }
 
     pub fn device_attachment_storage(

@@ -227,24 +227,6 @@ fn input_hash(parts: &impl serde::Serialize) -> Result<[u8; 32]> {
         .map_err(|_| HostedError::Storage)
 }
 
-fn references(text: &str) -> Vec<KnowledgeReference> {
-    const PREFIX: &str = "mimir://attachment/";
-    let mut seen = BTreeSet::new();
-    text.match_indices(PREFIX)
-        .filter_map(|(at, _)| text.get(at + PREFIX.len()..at + PREFIX.len() + 36))
-        .filter_map(|id| {
-            Uuid::parse_str(id)
-                .ok()
-                .filter(|u| u.hyphenated().to_string() == id)
-        })
-        .filter(|id| seen.insert(*id))
-        .map(|id| KnowledgeReference {
-            id: id.to_string(),
-            attachment: None,
-        })
-        .collect()
-}
-
 impl Ctx<'_> {
     fn account(&self) -> Uuid {
         self.scope.account().as_uuid()
@@ -283,6 +265,22 @@ impl Ctx<'_> {
     }
 
     async fn execute(&self, request: Request) -> Result<Outcome> {
+        let outcome = self.dispatch(request).await;
+        if let Ok(Outcome::KnowledgeSaved { library, .. }) = &outcome
+            && let Ok(library) = uuid(library)
+        {
+            rothcold_agent::knowledge::runtime::refresh_links(
+                self.host,
+                self.knowledge,
+                self.scope.account(),
+                library,
+            )
+            .await;
+        }
+        outcome
+    }
+
+    async fn dispatch(&self, request: Request) -> Result<Outcome> {
         match request {
             Request::KnowledgeLibraries {} => self.libraries().await,
             Request::KnowledgeList {
@@ -539,7 +537,25 @@ impl Ctx<'_> {
         let file = repo.file(&commit, path).await.map_err(git)?;
         let bytes = repo.blob(&file.oid, content::MAX_FILE).await.map_err(git)?;
         let text = String::from_utf8(bytes).map_err(|_| HostedError::Storage)?;
-        let references = Some(references(&text));
+        let ids = rothcold_agent::knowledge::runtime::references(&text);
+        let (library_id, commit_id, file_path) = (library.id, commit.to_string(), path.to_owned());
+        let linked = self
+            .store(move |s, scope| {
+                s.knowledge_references(scope, library_id, &commit_id, &file_path)
+            })
+            .await?;
+        // Absent while links are rebuilt; otherwise every reference, linked or not.
+        let references = linked.map(|mut linked| {
+            ids.iter()
+                .map(|id| KnowledgeReference {
+                    id: id.to_string(),
+                    attachment: linked
+                        .iter()
+                        .position(|a| a.id == id.to_string())
+                        .map(|at| linked.swap_remove(at)),
+                })
+                .collect::<Vec<_>>()
+        });
         let mut outcome = Outcome::KnowledgeFile {
             library: library.id.to_string(),
             path: path.to_owned(),
@@ -1779,10 +1795,7 @@ async fn upload(
         KnowledgeUploadPurpose::Text => (Purpose::Text, content::MAX_FILE as u64),
         KnowledgeUploadPurpose::Import => (Purpose::Import, import::MAX_ARCHIVE),
         KnowledgeUploadPurpose::Attachment => {
-            return Err(Error::from(HostedError::Invalid(
-                "Request not supported by this workspace",
-            ))
-            .into());
+            (Purpose::Attachment, crate::attachments::FILE_LIMIT as u64)
         }
     };
     if size == 0 || size > max {
@@ -1815,6 +1828,45 @@ async fn upload(
             _ => return Err(Failure::Close),
         }
     }
+    if purpose == Purpose::Attachment {
+        let filename = crate::attachments::sanitize_filename(&filename)?;
+        let (kind, mime) = crate::attachments::classify(&bytes, "", &filename);
+        let scope = ctx.scope.clone();
+        let library_id = library.id;
+        let attachment = ctx
+            .host
+            .run(move |host| {
+                let (store, root) = host.device_attachment_storage(&scope)?;
+                let id = Uuid::new_v4();
+                store.stage_knowledge_attachment(
+                    &scope,
+                    library_id,
+                    rothcold_host_store::Upload {
+                        id,
+                        filename: &filename,
+                        mime,
+                        kind,
+                        size,
+                    },
+                    || {
+                        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+                        let mut file = std::fs::OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .mode(0o600)
+                            .custom_flags(libc::O_NOFOLLOW)
+                            .open(root.join(id.to_string()))
+                            .map_err(|_| HostedError::Storage)?;
+                        file.write_all(&bytes)
+                            .and_then(|()| file.sync_all())
+                            .map_err(|_| HostedError::Storage)
+                    },
+                )
+            })
+            .await
+            .map_err(Error::from)?;
+        return link.reply(Reply::UploadComplete { attachment }).await;
+    }
     ctx.store(|s, scope| s.check_device(scope).map(|_| ()))
         .await
         .map_err(Error::from)?;
@@ -1823,8 +1875,8 @@ async fn upload(
         .stage(ctx.account(), library.id, purpose, bytes)
         .ok_or_else(|| Failure::from(Error::from(HostedError::Limit)))?;
     let mime = match purpose {
-        Purpose::Text => "text/plain; charset=utf-8",
         Purpose::Import => "application/zip",
+        _ => "text/plain; charset=utf-8",
     };
     link.reply(Reply::UploadComplete {
         attachment: Attachment {

@@ -30,7 +30,7 @@ USAGE_HINT = (
     'push with your Mimir Git identity (the libraries operation gives the clone command). For the '
     'global library push only to your proposals branch; the owner reviews and approves it.'
 )
-OPERATIONS = ('libraries', 'list', 'search', 'read')
+OPERATIONS = ('libraries', 'list', 'search', 'read', 'attachment')
 SCHEMA = {
     'name': TOOL,
     'description': (
@@ -48,6 +48,7 @@ SCHEMA = {
             'commit': {'type': 'string', 'description': 'Optional earlier formal commit to read.'},
             'query': {'type': 'string', 'description': 'One to eight words for search.'},
             'cursor': {'type': 'string', 'description': 'next_cursor from the previous page.'},
+            'id': {'type': 'string', 'description': 'Attachment ID from a read result reference.'},
         },
         'required': ['operation'],
         'additionalProperties': False,
@@ -182,14 +183,46 @@ def available():
 def _valid(args):
     if not isinstance(args, dict) or args.get('operation') not in OPERATIONS:
         return False
-    allowed = {'operation', 'library', 'path', 'commit', 'query', 'cursor'}
+    allowed = {'operation', 'library', 'path', 'commit', 'query', 'cursor', 'id'}
     return set(args) <= allowed and all(isinstance(v, str) and len(v) <= 4096 for v in args.values())
+
+
+async def attachment(config, args):
+    """Saves a linked attachment under the profile cache; the server checks the link."""
+    if str(UUID(args.get('id', ''))) != args.get('id'):
+        raise ValueError('Invalid attachment ID')
+    headers = {'Authorization': 'Bearer ' + config.token, 'Accept-Encoding': 'identity'}
+    body = {'library': args.get('library'), 'path': args.get('path'), 'id': args['id']}
+    async with ClientSession(timeout=ClientTimeout(total=60), headers=headers,
+                             cookie_jar=DummyCookieJar(), trust_env=False, auto_decompress=False) as client:
+        async with client.post(config.origin / 'integration/v1/knowledge/attachment', json=body,
+                               allow_redirects=False) as response:
+            if response.content_type == 'application/json':
+                return json.loads(await response.read())
+            if response.status != 200:
+                raise ClientError(f'Mimir attachment request failed with status {response.status}')
+            data = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                data.extend(chunk)
+                if len(data) > 25 * 1024 * 1024:
+                    raise ClientError('Mimir attachment exceeds size limit')
+    from hermes_constants import get_hermes_home
+
+    cache = Path(get_hermes_home()) / 'cache' / 'mimir-knowledge'
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = cache / args['id']
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(data)
+    return {'status': 'ok', 'path': str(target), 'size': len(data)}
 
 
 async def call(args):
     config = _credentials()
     if config is None:
         return {'status': 'disabled'}
+    if args['operation'] == 'attachment':
+        return await attachment(config, args)
     body = {'op': args['operation']}
     for name in ('library', 'path', 'commit', 'query', 'cursor'):
         if name in args:

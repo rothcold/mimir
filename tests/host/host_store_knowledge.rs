@@ -420,3 +420,119 @@ fn upgrade_steps_two_and_three_follow_valid_grants_and_rerun() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn attachments_are_readable_only_through_links_in_the_current_formal_commit() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let global = store.knowledge_libraries(&scope)?[0].id;
+    let token = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway",
+    )?;
+    store.connect_integration(&token, false)?;
+    let id = Uuid::new_v4();
+    let staged = store.stage_knowledge_attachment(
+        &scope,
+        global,
+        rothcold_host_store::Upload {
+            id,
+            filename: "diagram.png",
+            mime: "image/png",
+            kind: "image",
+            size: 10,
+        },
+        || Ok(()),
+    )?;
+    assert_eq!(staged.id, id.to_string());
+    // Staged but not referenced: no read, even with the exact ID.
+    store.rebuild_knowledge_links(scope.account(), global, Some("c1"), &[])?;
+    assert!(
+        store
+            .knowledge_agent_attachment(&token, global, "c1", "a.md", id)?
+            .is_none()
+    );
+    // Referenced from a.md in the formal commit: readable from that path only.
+    store.rebuild_knowledge_links(scope.account(), global, Some("c2"), &[("a.md".into(), id)])?;
+    assert!(
+        store
+            .knowledge_agent_attachment(&token, global, "c2", "a.md", id)?
+            .is_some()
+    );
+    assert!(
+        store
+            .knowledge_agent_attachment(&token, global, "c2", "b.md", id)?
+            .is_none()
+    );
+    assert!(
+        store
+            .knowledge_agent_attachment(&token, global, "c1", "a.md", id)?
+            .is_none()
+    );
+    // A chat attachment or another library's ID never links.
+    store.rebuild_knowledge_links(
+        scope.account(),
+        global,
+        Some("c3"),
+        &[("a.md".into(), Uuid::new_v4())],
+    )?;
+    assert!(
+        store
+            .knowledge_agent_attachment(&token, global, "c3", "a.md", id)?
+            .is_none()
+    );
+    // Removed: kept 30 days for a Git restore, then purged; never-linked uploads go after 24 h.
+    let mut db = config.connect(NoTls)?;
+    let schema = format!("rothcold_ws_{}", scope.account().as_uuid().simple());
+    let unlinked: Option<i64> = db
+        .query_one(
+            &format!("SELECT unlinked_at FROM {schema}.host_attachments WHERE id=$1"),
+            &[&id],
+        )?
+        .get(0);
+    assert!(unlinked.is_some());
+    assert!(store.purge_knowledge_attachments()?.is_empty());
+    db.execute(
+        &format!(
+            "UPDATE {schema}.host_attachments SET unlinked_at=unlinked_at-31*86400 WHERE id=$1"
+        ),
+        &[&id],
+    )?;
+    assert_eq!(store.purge_knowledge_attachments()?.len(), 1);
+    // Revoked knowledge access closes attachment reads too.
+    let other = Uuid::new_v4();
+    store.stage_knowledge_attachment(
+        &scope,
+        global,
+        rothcold_host_store::Upload {
+            id: other,
+            filename: "n.txt",
+            mime: "text/plain",
+            kind: "file",
+            size: 3,
+        },
+        || Ok(()),
+    )?;
+    store.rebuild_knowledge_links(
+        scope.account(),
+        global,
+        Some("c4"),
+        &[("a.md".into(), other)],
+    )?;
+    let agent = store.knowledge_agent(&scope)?;
+    store.set_knowledge_access(&scope, &agent.generation, false)?;
+    assert!(
+        store
+            .knowledge_agent_attachment(&token, global, "c4", "a.md", other)?
+            .is_none()
+    );
+    Ok(())
+}

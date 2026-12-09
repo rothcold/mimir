@@ -50,6 +50,8 @@ pub struct Config {
 pub enum Purpose {
     Text,
     Import,
+    /// Bytes go to private attachment storage, never into Git (D10).
+    Attachment,
 }
 
 struct Staged {
@@ -410,6 +412,15 @@ impl Authority for HostAuthority {
             .await;
         // Agent pushes to its own proposals/ refs in the global library become pending items
         // for the owner to review against the formal commit at that time.
+        if updates.iter().any(|u| u.reference == super::repo::MAIN) {
+            refresh_links(
+                &self.state,
+                &self.knowledge,
+                current.account,
+                access.library,
+            )
+            .await;
+        }
         if let Some(binding) = proposals {
             let account = current.account;
             let library = access.library;
@@ -427,6 +438,53 @@ impl Authority for HostAuthority {
                 .await;
         }
     }
+}
+
+/// `mimir://attachment/<uuid>` references in a text, in order, without duplicates (D10).
+pub fn references(text: &str) -> Vec<Uuid> {
+    const PREFIX: &str = "mimir://attachment/";
+    let mut seen = Vec::new();
+    for (at, _) in text.match_indices(PREFIX) {
+        if let Some(id) = text.get(at + PREFIX.len()..at + PREFIX.len() + 36)
+            && let Ok(uuid) = Uuid::parse_str(id)
+            && uuid.hyphenated().to_string() == id
+            && !seen.contains(&uuid)
+        {
+            seen.push(uuid);
+        }
+    }
+    seen
+}
+
+/// Rebuilds a library's attachment links from its formal commit. Call after every update of
+/// the formal branch; links are derived data and Git stays the source of truth.
+pub async fn refresh_links(
+    state: &HostedState,
+    knowledge: &Knowledge,
+    account: rothcold_host_store::AccountId,
+    library: Uuid,
+) {
+    let repo = knowledge.repo(account.as_uuid(), library);
+    let Ok(head) = repo.head().await else { return };
+    let mut found = Vec::new();
+    if let Some(head) = &head
+        && let Ok(hits) = repo
+            .grep(head, &["mimir://attachment/"], Duration::from_secs(30))
+            .await
+    {
+        for hit in hits {
+            for id in references(&hit.text) {
+                found.push((hit.path.clone(), id));
+            }
+        }
+    }
+    let commit = head.map(|h| h.to_string());
+    let _ = state
+        .run(move |host| {
+            host.store()
+                .rebuild_knowledge_links(account, library, commit.as_deref(), &found)
+        })
+        .await;
 }
 
 /// Removes a stale socket path left by a previous process, never another kind of file.

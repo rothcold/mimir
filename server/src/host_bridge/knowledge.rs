@@ -70,6 +70,96 @@ fn status(status: &str) -> Json<Value> {
     Json(json!({ "status": status }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentRequest {
+    library: Uuid,
+    path: String,
+    id: Uuid,
+}
+
+/// `POST knowledge/attachment`: raw bytes only for an attachment linked from this path in the
+/// current formal commit of a library the Agent can read (D10).
+pub(super) async fn attachment(
+    State(state): State<Bridge>,
+    req: Request,
+) -> Result<axum::response::Response, Failure> {
+    use axum::response::IntoResponse;
+    let token = token(req.headers())?;
+    let _permit = state
+        .downloads
+        .try_acquire()
+        .map_err(|_| Failure(StatusCode::TOO_MANY_REQUESTS))?;
+    let body = read_body(req.into_body(), REQUEST_LIMIT).await?;
+    let deny = |code: StatusCode, status: &str| {
+        Ok((code, Json(json!({"status": status}))).into_response())
+    };
+    let Some(knowledge) = state.host.knowledge().cloned() else {
+        return deny(StatusCode::NOT_FOUND, "disabled");
+    };
+    let input: AttachmentRequest = serde_json::from_slice(&body)
+        .map_err(|_| HostedError::Invalid("Invalid knowledge request"))?;
+    let ctx = {
+        let token = token.clone();
+        state
+            .host
+            .run(move |host| host.store().knowledge_agent_context(&token))
+            .await?
+    };
+    if !ctx.access {
+        return deny(StatusCode::FORBIDDEN, "disabled");
+    }
+    let repo = knowledge.repo(ctx.account.as_uuid(), input.library);
+    let Ok(Some(head)) = repo.head().await else {
+        return deny(StatusCode::FORBIDDEN, "forbidden");
+    };
+    let (library, path, id, commit) = (input.library, input.path, input.id, head.to_string());
+    let found = state
+        .host
+        .run(move |host| {
+            let Some((account, attachment)) = host
+                .store()
+                .knowledge_agent_attachment(&token, library, &commit, &path, id)?
+            else {
+                return Ok(None);
+            };
+            Ok(Some((
+                attachment,
+                host.knowledge_attachment_file(account, id),
+            )))
+        })
+        .await?;
+    let Some((attachment, file)) = found else {
+        return deny(StatusCode::FORBIDDEN, "forbidden");
+    };
+    let bytes = tokio::fs::read(&file)
+        .await
+        .map_err(|_| HostedError::Storage)?;
+    if bytes.len() as u64 != attachment.size {
+        return Err(HostedError::Storage.into());
+    }
+    let mut response = bytes.into_response();
+    let headers = response.headers_mut();
+    let content_type = attachment.mime.parse().map_err(|_| HostedError::Storage)?;
+    headers.insert(header::CONTENT_TYPE, content_type);
+    let filename: String = attachment
+        .filename
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    headers.insert(
+        "x-rothcold-filename",
+        filename.parse().map_err(|_| HostedError::Storage)?,
+    );
+    Ok(response)
+}
+
 pub(super) async fn knowledge(
     State(state): State<Bridge>,
     req: Request,
@@ -454,11 +544,21 @@ impl Agent<'_> {
             .await
             .map_err(|_| HostedError::Storage)?;
         let text = String::from_utf8(bytes).map_err(|_| HostedError::Storage)?;
-        // Attachment links are not served yet: every reference reads as not linked.
-        let references: Vec<Value> = references(&text)
-            .into_iter()
-            .map(|id| json!({"id": id, "attachment": null}))
-            .collect();
+        let mut references = Vec::new();
+        for id in crate::knowledge::runtime::references(&text) {
+            let token = self.token.clone();
+            let (library_id, commit_id, file_path) =
+                (library.id, commit.to_string(), path.to_owned());
+            let linked = self
+                .state
+                .host
+                .run(move |host| {
+                    host.store()
+                        .knowledge_agent_attachment(&token, library_id, &commit_id, &file_path, id)
+                })
+                .await?;
+            references.push(json!({"id": id, "attachment": linked.map(|(_, a)| a)}));
+        }
         Ok(
             json!({"status": "ok", "library": library.id, "path": path, "commit": commit.as_str(), "size": file.size, "text": text, "references": references}),
         )
@@ -573,19 +673,4 @@ impl Agent<'_> {
             Err(error) => Err(error),
         }
     }
-}
-
-pub(crate) fn references(text: &str) -> Vec<Uuid> {
-    const PREFIX: &str = "mimir://attachment/";
-    let mut seen = Vec::new();
-    for (at, _) in text.match_indices(PREFIX) {
-        if let Some(id) = text.get(at + PREFIX.len()..at + PREFIX.len() + 36)
-            && let Ok(uuid) = Uuid::parse_str(id)
-            && uuid.hyphenated().to_string() == id
-            && !seen.contains(&uuid)
-        {
-            seen.push(uuid);
-        }
-    }
-    seen
 }

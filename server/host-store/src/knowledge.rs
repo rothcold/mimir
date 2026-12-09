@@ -12,6 +12,8 @@ pub mod agent;
 pub const MAX_USER_KEYS: i64 = 10;
 pub const MAX_OPEN_CONFLICTS: i64 = 20;
 pub const MAX_OPEN_PROPOSALS: i64 = 50;
+/// Shared with chat attachments: 1 GiB per workspace.
+const WORKSPACE_FILES: i64 = 1024 * 1024 * 1024;
 const GLOBAL_NAME: &str = "Global";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -463,6 +465,167 @@ impl Store {
         })
     }
 
+    /// Stages an attachment uploaded for a library (D10). It becomes readable by the Agent only
+    /// once a reference in that library's formal tree links it.
+    pub fn stage_knowledge_attachment(
+        &mut self,
+        scope: &DeviceScope,
+        library: Uuid,
+        upload: crate::Upload<'_>,
+        publish: impl FnOnce() -> Result<()>,
+    ) -> Result<rothcold_noise_protocol::Attachment> {
+        self.knowledge_enabled()?;
+        self.with_device(scope, |tx| {
+            libraries(tx, Some(library))?.into_iter().next().ok_or(Error::Missing)?;
+            let used: i64 = tx.query_one("SELECT COALESCE(sum(size),0)::bigint FROM host_attachments", &[])?.get(0);
+            if used + upload.size as i64 > WORKSPACE_FILES {
+                return Err(Error::Limit);
+            }
+            let row = tx.query_one(
+                "INSERT INTO host_attachments (id,device,purpose,filename,mime,kind,size,library,created_at) VALUES ($1,$2,'knowledge',$3,$4,$5,$6,$7,$8) RETURNING id,filename,mime,kind,size",
+                &[&upload.id, &scope.id, &upload.filename, &upload.mime, &upload.kind, &(upload.size as i64), &library, &now()],
+            )?;
+            publish()?;
+            Ok(crate::files::attachment(&row))
+        })
+    }
+
+    /// Replaces the links derived from a library's formal commit and marks them ready. Only
+    /// knowledge attachments uploaded for this library can be linked; anything else in the text
+    /// stays an invalid reference.
+    pub fn rebuild_knowledge_links(
+        &mut self,
+        account: AccountId,
+        library: Uuid,
+        commit: Option<&str>,
+        references: &[(String, Uuid)],
+    ) -> Result<()> {
+        self.knowledge_enabled()?;
+        self.transaction(account, |tx| {
+            let time = now();
+            let previous: Vec<Uuid> = tx
+                .query("SELECT DISTINCT attachment FROM host_knowledge_links WHERE library=$1", &[&library])?
+                .into_iter()
+                .map(|r| r.get(0))
+                .collect();
+            tx.execute("DELETE FROM host_knowledge_links WHERE library=$1", &[&library])?;
+            if let Some(commit) = commit {
+                for (path, attachment) in references {
+                    tx.execute(
+                        "INSERT INTO host_knowledge_links (library,path,attachment,commit_id) SELECT $1,$2,id,$4 FROM host_attachments WHERE id=$3 AND purpose='knowledge' AND library=$1 ON CONFLICT DO NOTHING",
+                        &[&library, path, attachment, &commit],
+                    )?;
+                }
+            }
+            // Linked again: keep. Newly unlinked: start the 30-day window. Never linked: the
+            // 24-hour window from upload applies.
+            tx.execute(
+                "UPDATE host_attachments a SET unlinked_at=NULL WHERE a.library=$1 AND EXISTS (SELECT 1 FROM host_knowledge_links l WHERE l.attachment=a.id)",
+                &[&library],
+            )?;
+            tx.execute(
+                "UPDATE host_attachments a SET unlinked_at=$2 WHERE a.id=ANY($1) AND a.unlinked_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_knowledge_links l WHERE l.attachment=a.id)",
+                &[&previous, &time],
+            )?;
+            tx.execute(
+                "INSERT INTO host_knowledge_link_state (library,commit_id,ready) VALUES ($1,$2,true) ON CONFLICT (library) DO UPDATE SET commit_id=EXCLUDED.commit_id,ready=true",
+                &[&library, &commit],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Marks every library's links as rebuilding, after a restart or restore.
+    pub fn invalidate_knowledge_links(&mut self) -> Result<Vec<(AccountId, Uuid)>> {
+        self.knowledge_enabled()?;
+        let mut all = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self.workspace_page(after)?;
+            let Some(last) = page.last().copied() else {
+                return Ok(all);
+            };
+            for account in page {
+                let ids = self.transaction(account, |tx| {
+                    tx.execute("UPDATE host_knowledge_link_state SET ready=false", &[])?;
+                    Ok(tx
+                        .query("SELECT id FROM host_knowledge_libraries", &[])?
+                        .into_iter()
+                        .map(|r| r.get::<_, Uuid>(0))
+                        .collect::<Vec<_>>())
+                })?;
+                all.extend(ids.into_iter().map(|id| (account, id)));
+            }
+            after = Some(last);
+        }
+    }
+
+    /// Linked attachments of one file at the formal commit, or `None` while links rebuild.
+    pub fn knowledge_references(
+        &mut self,
+        scope: &DeviceScope,
+        library: Uuid,
+        commit: &str,
+        path: &str,
+    ) -> Result<Option<Vec<rothcold_noise_protocol::Attachment>>> {
+        self.knowledge_enabled()?;
+        self.with_device(scope, |tx| linked(tx, library, commit, path, None))
+    }
+
+    /// The Agent's read check (D10): the attachment must be linked from this path in the
+    /// current formal commit of a library the Agent can read. An ID alone never suffices.
+    pub fn knowledge_agent_attachment(
+        &mut self,
+        token: &str,
+        library: Uuid,
+        commit: &str,
+        path: &str,
+        id: Uuid,
+    ) -> Result<Option<(AccountId, rothcold_noise_protocol::Attachment)>> {
+        let token = crate::integration::verifier(b"integration-token", token)?;
+        self.knowledge_enabled()?;
+        self.grant_transaction(&token, |tx, account| {
+            let (generation, _, _) = crate::integration::grant(tx, &token)?;
+            let access: bool = tx.query_one("SELECT access FROM host_knowledge_agent WHERE singleton", &[])?.get(0);
+            let readable = tx
+                .query_opt("SELECT 1 FROM host_knowledge_libraries WHERE id=$1 AND (kind='global' OR (binding IS NOT NULL AND bound_generation=$2))", &[&library, &generation])?
+                .is_some();
+            if !access || !readable {
+                return Ok(None);
+            }
+            Ok(linked(tx, library, commit, path, Some(id))?.and_then(|mut found| found.pop()).map(|a| (account, a)))
+        })
+    }
+
+    /// Deletes knowledge attachments never linked within 24 hours or unlinked for 30 days.
+    pub fn purge_knowledge_attachments(&mut self) -> Result<Vec<(AccountId, Uuid)>> {
+        self.knowledge_enabled()?;
+        let time = now();
+        let mut purged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self.workspace_page(after)?;
+            let Some(last) = page.last().copied() else {
+                return Ok(purged);
+            };
+            for account in page {
+                let ids = self.transaction(account, |tx| {
+                    Ok(tx
+                        .query(
+                            "DELETE FROM host_attachments a WHERE a.purpose='knowledge' AND NOT EXISTS (SELECT 1 FROM host_knowledge_links l WHERE l.attachment=a.id)
+                               AND ((a.unlinked_at IS NULL AND a.created_at<=$1) OR a.unlinked_at<=$2) RETURNING id",
+                            &[&(time - 24 * 3600), &(time - 30 * 24 * 3600)],
+                        )?
+                        .into_iter()
+                        .map(|r| r.get::<_, Uuid>(0))
+                        .collect::<Vec<_>>())
+                })?;
+                purged.extend(ids.into_iter().map(|id| (account, id)));
+            }
+            after = Some(last);
+        }
+    }
+
     pub fn knowledge_keys(&mut self, scope: &DeviceScope) -> Result<Vec<Key>> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {
@@ -636,6 +799,33 @@ fn pending(row: &postgres::Row) -> Result<Pending> {
         reference: row.get("reference"),
         created_at: row.get("created_at"),
     })
+}
+
+fn linked(
+    tx: &mut Transaction<'_>,
+    library: Uuid,
+    commit: &str,
+    path: &str,
+    only: Option<Uuid>,
+) -> Result<Option<Vec<rothcold_noise_protocol::Attachment>>> {
+    let ready = tx
+        .query_opt(
+            "SELECT 1 FROM host_knowledge_link_state WHERE library=$1 AND ready AND commit_id=$2",
+            &[&library, &commit],
+        )?
+        .is_some();
+    if !ready {
+        return Ok(None);
+    }
+    Ok(Some(
+        tx.query(
+            "SELECT a.id,a.filename,a.mime,a.kind,a.size FROM host_knowledge_links l JOIN host_attachments a ON a.id=l.attachment WHERE l.library=$1 AND l.path=$2 AND l.commit_id=$3 AND ($4::uuid IS NULL OR a.id=$4)",
+            &[&library, &path, &commit, &only],
+        )?
+        .iter()
+        .map(crate::files::attachment)
+        .collect(),
+    ))
 }
 
 fn key(row: &postgres::Row) -> Result<Key> {
