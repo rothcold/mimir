@@ -51,7 +51,7 @@ To check appearance manually, choose Light with the system set to Dark, reload t
 
 ## Build and verify
 
-Build the platform with Rust (edition 2024), Cargo, pkg-config and system SQLite development files. `Cargo.lock` pins crate versions; for disconnected builds, fetch the lockfile dependencies before entering the test namespace (`cargo fetch --locked --manifest-path server/Cargo.toml`). Use Node 24.13.0, pnpm 10.33.0, uv 0.13.9 and the pinned Hermes checkout with a CPython 3.14 venv at `venv/`. `script/pnpm` and `script/uv` keep build tools local. Set `HERMES_SOURCE` if the source checkout is not at `$HOME/.hermes/hermes-agent`.
+Build the platform with Rust (edition 2024), Cargo, pkg-config and system SQLite development files. `Cargo.lock` pins crate versions; for disconnected builds, fetch the lockfile dependencies before entering the test namespace (`cargo fetch --locked --manifest-path server/Cargo.toml`). Use Node 26.14.0, pnpm 10.33.0, uv 0.13.9 and the pinned Hermes checkout with a CPython 3.14 venv at `venv/`. `script/pnpm` and `script/uv` keep build tools local. Set `HERMES_SOURCE` if the source checkout is not at `$HOME/.hermes/hermes-agent`.
 
 ```sh
 script/pnpm install --frozen-lockfile --ignore-scripts
@@ -66,7 +66,7 @@ script/test-gateway
 
 ## Run separately
 
-After building, stage into a fresh release directory you own. `py` is a Python interpreter for staging the adapter only. The platform binary links system SQLite. Keep `LICENSE` alongside the binary. Separately stage `web/server.mjs`, `web/deployment.mjs`, and `web/default-web-config.json` together alongside a copy of the complete `web/dist/` as its `dist/` directory (including `licenses.md`). Run Node 24.13.0 on that `server.mjs` with only web settings; no Node dependencies or build are needed after staging.
+After building, stage into a fresh release directory you own. `py` is a Python interpreter for staging the adapter only. The platform binary links system SQLite. Keep `LICENSE` alongside the binary. Separately stage `web/server.mjs`, `web/deployment.mjs`, and `web/default-web-config.json` together alongside a copy of the complete `web/dist/` as its `dist/` directory (including `licenses.md`). Run Node 26.14.0 on that `server.mjs` with only web settings; no Node dependencies or build are needed after staging.
 
 ```sh
 "$py" -I -S script/stage_wheel.py dist/*.whl "$release/plugins"

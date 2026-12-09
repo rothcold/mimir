@@ -1,0 +1,11 @@
+{
+	"defaultBackend": "official",
+	"backends": {
+		"official": { "label": "Mimir", "port": 8767 }
+	},
+	"official": {
+		"version": 1,
+		"backend": "official",
+		"pin": "REPLACE_WITH_NOISE_PIN"
+	}
+}

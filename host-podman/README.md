@@ -1,0 +1,309 @@
+# Mimir Hosted on one VPS with rootless Podman
+
+This guide installs the official Hosted service on one Debian 13 server. Caddy runs on the host and terminates HTTPS. PostgreSQL, the server and the Web edge run as rootless Podman containers under a dedicated user, started by systemd through Quadlet. Backups go to Google Drive through restic and rclone.
+
+`script/test-host-podman` runs these steps in a disposable Debian 13 system container. Run it after you change a file in this directory.
+
+| Part                     | Runs as                         | Network                        | Data                                |
+| ------------------------ | ------------------------------- | ------------------------------ | ----------------------------------- |
+| Caddy                    | `caddy` (Debian service)        | Public 80 and 443              | Certificates in `/var/lib/caddy`    |
+| `rothcold-postgres`      | `rothcold-host`, rootless       | None (Unix socket only)        | Volume `rothcold-pgdata`            |
+| `rothcold-host`          | `rothcold-host`, rootless       | Host: loopback and public 8768 | Volume `rothcold-host-state`        |
+| `rothcold-web`           | `rothcold-host`, rootless       | Host: `127.0.0.1:8765`         | Release files, read-only            |
+| Backup and ledger timers | `rothcold-host`, systemd timers | Outbound to Google Drive       | restic repository and ledger copy   |
+
+The server and the Web edge use host networking because the browser Noise and connector listeners must be loopback addresses that Caddy can reach. Nothing is published through Podman, so ufw controls every open port.
+
+The files use these names and addresses. Replace `ops@example.com` with your email address for Let's Encrypt notices.
+
+| Value                               | Use                                       |
+| ----------------------------------- | ----------------------------------------- |
+| `https://mimir.rothcold.me`         | Web origin: browser app and browser Noise |
+| `mimir.rothcold.me:8768`            | iPhone native Noise endpoint              |
+| `https://mimir-connect.rothcold.me` | Hermes connector origin                   |
+| `207.148.79.53`                     | Public IPv4 address of `ginnungagap`      |
+
+## 1. Build a release
+
+On your build machine, from the repository root, with the toolchain in [AGENTS.md](../AGENTS.md):
+
+```sh
+script/host-release
+scp -r host-podman dist/host-release/rothcold-host-<commit>.tar.gz ginnungagap:
+```
+
+`script/host-release` stops if the binary needs a newer glibc than Debian 13 has. The archive contains `SHA256SUMS` for its files.
+
+## 2. Prepare the server
+
+Do these steps as your login user with sudo.
+
+1. Allow SSH keys only. Keep your current session open until a new login works.
+
+   ```sh
+   chmod 600 ~/.ssh/authorized_keys
+   printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' |
+       sudo tee /etc/ssh/sshd_config.d/10-keys-only.conf
+   sudo sshd -t && sudo systemctl reload ssh
+   ```
+
+2. Open only SSH, HTTP, HTTPS and native Noise:
+
+   ```sh
+   sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw allow 8768/tcp
+   sudo ufw enable && sudo ufw status verbose
+   ```
+
+3. Update the system and install the packages from Debian:
+
+   ```sh
+   sudo apt update && sudo apt full-upgrade
+   sudo apt install podman uidmap passt catatonit systemd-container restic
+   ```
+
+4. Install Caddy from its official repository. Debian's Caddy is too old for this configuration.
+
+   ```sh
+   sudo apt install --yes debian-keyring debian-archive-keyring apt-transport-https curl
+   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+   sudo chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+   sudo apt update && sudo apt install caddy
+   sudo systemctl stop caddy
+   ```
+
+   Automatic updates do not include this repository. Run `sudo apt upgrade` monthly, or add the `o=` value from `apt-cache policy caddy` to `Unattended-Upgrade::Origins-Pattern`.
+
+5. Install rclone from a signed release. Debian's rclone is from 2022. Get the current version from <https://rclone.org/downloads/>.
+
+   ```sh
+   cd "$(mktemp -d)"
+   V=v1.xx.x
+   curl -fsSLO "https://downloads.rclone.org/$V/rclone-$V-linux-amd64.deb"
+   curl -fsSLO "https://downloads.rclone.org/$V/SHA256SUMS"
+   curl -fsSL https://rclone.org/KEYS | gpg --import
+   gpg --verify SHA256SUMS        # the key must be FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA
+   gpg --output SHA256SUMS.signed --decrypt SHA256SUMS
+   sha256sum -c --ignore-missing SHA256SUMS.signed
+   sudo apt install "./rclone-$V-linux-amd64.deb"
+   ```
+
+6. Point the DNS records (A `207.148.79.53`, and AAAA for the server's IPv6 address) for `mimir.rothcold.me` and `mimir-connect.rothcold.me` to the server. In Cloudflare, set both records to DNS only, not Proxied. The proxy does not forward port 8768, so the iPhone cannot connect through it. HTTPS must also end at Caddy on this server. Check from the server: `getent ahosts mimir.rothcold.me` must show only the server's addresses.
+
+## 3. Service user
+
+The service user has no password, no SSH key and no sudo. Its containers cannot get root on the host.
+
+```sh
+sudo useradd --create-home --shell /bin/bash rothcold-host
+grep rothcold-host /etc/subuid /etc/subgid
+sudo loginctl enable-linger rothcold-host
+sudo cp -R ~/host-podman ~/rothcold-host-*.tar.gz /home/rothcold-host/
+sudo chown -R rothcold-host:rothcold-host /home/rothcold-host
+sudo machinectl shell rothcold-host@
+```
+
+If `grep` shows no range, run `sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 rothcold-host` with a range that no other line uses. Do sections 4 to 6 and 8 in the `machinectl` shell. `podman info --format '{{.Host.Security.Rootless}}'` must print `true` there.
+
+## 4. Install the files
+
+As `rothcold-host`. Set `R` to the release name without `.tar.gz`.
+
+```sh
+R=rothcold-host-<commit>
+mkdir -p ~/rothcold/releases ~/rothcold/secrets ~/.config/containers/systemd ~/.config/systemd/user
+chmod 700 ~/rothcold ~/rothcold/secrets
+tar -C ~/rothcold/releases -xzf ~/$R.tar.gz
+(cd ~/rothcold/releases/$R && sha256sum --quiet -c SHA256SUMS)
+ln -sfn $R ~/rothcold/releases/current
+ln -sfn $R ~/rothcold/releases/previous
+cp -R ~/host-podman/bin ~/host-podman/postgres-init ~/rothcold/
+cp ~/host-podman/quadlet/* ~/.config/containers/systemd/
+cp ~/host-podman/systemd/* ~/.config/systemd/user/
+install -m 0600 ~/host-podman/config/host.env.example ~/rothcold/host.env
+install -m 0600 ~/host-podman/config/web.env.example ~/rothcold/web.env
+install -m 0600 ~/host-podman/config/backup.env.example ~/rothcold/backup.env
+cp ~/host-podman/config/web.json.example ~/rothcold/web.json
+```
+
+The files already contain the names and the address from the table at the top. If you change one, `ROTHCOLD_WEB_ORIGIN` and `ROTHCOLD_NOISE_WS_ORIGIN` must stay the same origin. Podman reads the env files literally: do not add quotes, or a comment or space after a value. `ROTHCOLD_NOISE_NATIVE_BIND` and `ROTHCOLD_NOISE_WS_BIND` must be literal `IP:port` addresses, not host names. To see the exact values, run `grep -E '^ROTHCOLD_NOISE_(NATIVE|WS)_BIND' ~/rothcold/host.env | cat -A`: each line must end with the port and `$`.
+
+## 5. Secrets
+
+Podman stores the secrets for the service user. Configuration files and command lines never contain them.
+
+```sh
+random() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+random | podman secret create rothcold-pg-superuser -
+app=$(random)
+printf %s "$app" | podman secret create rothcold-pg-app -
+printf 'host=/var/run/postgresql user=rothcold_host dbname=rothcold password=%s' "$app" |
+    podman secret create rothcold-host-database-url -
+unset app
+random >~/rothcold/secrets/restic-password
+cat ~/rothcold/secrets/restic-password
+```
+
+Save the restic password in your password manager now. Without it, a backup cannot be restored on a new server. The database passwords do not need a copy: a restore creates a new database.
+
+## 6. First start
+
+```sh
+R=$(basename "$(readlink -f ~/rothcold/releases/current)")
+cd ~/rothcold/releases/current
+podman build --tag localhost/rothcold-host:$R .
+podman tag localhost/rothcold-host:$R localhost/rothcold-host:current
+podman run --rm --network=none --env-file ~/rothcold/host.env \
+    --volume rothcold-host-state:/var/lib/rothcold localhost/rothcold-host:current noise-pin
+```
+
+`noise-pin` creates the Noise identity once and prints the public pin. Replace `REPLACE_WITH_NOISE_PIN` in `~/rothcold/web.json` with it, and keep a copy for the iPhone app configuration. The server does not create a missing identity at startup, and a new identity changes the pin for every client.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user start rothcold-postgres rothcold-host rothcold-web
+systemctl --user enable --now podman-auto-update.timer
+podman exec -it rothcold-host rothcold-agent create-account rothcold
+podman healthcheck run rothcold-host && echo healthy
+```
+
+The first start pulls the PostgreSQL and Node images and creates the database. The units start again after a reboot because they are installed for `default.target`.
+
+## 7. Caddy
+
+As your login user:
+
+```sh
+sudo install -m 0644 /home/rothcold-host/host-podman/config/Caddyfile.example /etc/caddy/Caddyfile
+sudoedit /etc/caddy/Caddyfile        # email address
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl enable --now caddy
+curl -sSI https://mimir.rothcold.me/ | head -1
+```
+
+The admin API is off. After each Caddyfile change, run `caddy validate` and `sudo systemctl restart caddy`; `reload` does not work.
+
+Open `https://mimir.rothcold.me/` and sign in with the account from section 6.
+
+## 8. Backups
+
+The nightly job dumps PostgreSQL, then backs up the dump, the server data directory (attachments and the Noise identity) and the settings to restic. It keeps 30 daily snapshots and removes older data from the repository at once (`--max-unused 0`), which keeps the promise that deleted accounts leave the backups within 30 days. A second timer copies the deletion ledger every 5 minutes. The ledger is never part of a snapshot, so a restore always gets the newest one.
+
+1. In Google Cloud Console, create an OAuth client of type Desktop app for the Google Drive API. Publish the app (Audience, Publish app). An app in Testing gets tokens that expire after 7 days, and backups then stop.
+2. As `rothcold-host`, run `rclone config` and create a remote named `gdrive`: type `drive`, your client ID and secret, scope `drive.file`, and in the advanced settings `use_trash = false`. Answer `n` to the browser question and run the printed `rclone authorize` command on a computer with a browser. `drive.file` lets the server see only the files that rclone creates, not the rest of your Drive. Without `use_trash = false`, removed backup data stays in the Drive trash for 30 more days.
+3. Start the repository and the timers:
+
+   ```sh
+   set -a; . ~/rothcold/backup.env; set +a
+   RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password restic init
+   systemctl --user daemon-reload
+   systemctl --user enable --now rothcold-backup.timer rothcold-ledger-sync.timer
+   systemctl --user start rothcold-backup
+   RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password restic snapshots
+   ```
+
+Do a restore test (section "Restore") before you invite users.
+
+## 9. Registration and invites
+
+Registration needs authenticated SMTP with TLS. See [Hosted onboarding](../docs/host-onboarding.md) for each setting.
+
+1. In `~/rothcold/host.env`, set `ROTHCOLD_HOST_REGISTRATION=email`, `ROTHCOLD_HOST_INVITES=1` and the `ROTHCOLD_HOST_SMTP_*` values.
+2. Create the two secrets as `rothcold-host`. Podman secrets belong to one user: a secret that your login user creates is not visible to the service.
+
+   ```sh
+   head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' | podman secret create rothcold-host-onboarding-key -
+   read -rsp 'SMTP password: ' smtp; echo
+   printf %s "$smtp" | podman secret create rothcold-host-smtp-password - && unset smtp
+   podman secret ls
+   ```
+
+   The list must show `rothcold-host-onboarding-key` and `rothcold-host-smtp-password`. If one is missing, the server does not start: Podman reports `no secret with name or id`.
+3. In `~/.config/containers/systemd/rothcold-host.container`, remove the `#` from the two matching `Secret=` lines.
+4. Run `systemctl --user daemon-reload && systemctl --user restart rothcold-host`.
+5. Create an invite: `podman exec rothcold-host rothcold-agent invite create`. Share it as `https://mimir.rothcold.me/#invite=CODE`. Signed-in users can also create invites in Settings.
+
+For GitHub sign-in as well, do the steps above, then:
+
+1. On GitHub, open Settings, Developer settings, OAuth Apps, New OAuth App. Use an OAuth App only for Mimir, not a GitHub App. Set the homepage URL to `https://mimir.rothcold.me` and the authorization callback URL to `https://mimir.rothcold.me/auth/callback`. Copy the client ID, generate a client secret and copy it; GitHub shows it only once.
+2. Store the secret as `rothcold-host`:
+
+   ```sh
+   read -rsp 'GitHub client secret: ' gh; echo
+   printf %s "$gh" | podman secret create rothcold-host-github-secret - && unset gh
+   podman secret ls
+   ```
+
+3. In `~/rothcold/host.env`, set `ROTHCOLD_HOST_REGISTRATION=1`, `ROTHCOLD_HOST_GITHUB_CLIENT_ID` and `ROTHCOLD_HOST_GITHUB_CALLBACK=https://mimir.rothcold.me/auth/callback`. The callback must be the same as on GitHub, with no trailing slash.
+4. Remove the `#` from the `rothcold-host-github-secret` line in `rothcold-host.container`, then run `systemctl --user daemon-reload && systemctl --user restart rothcold-host`. Check `journalctl --user -u rothcold-host -e`: an invalid setting stops the server before it opens the database.
+
+To change a secret later, create it again with `podman secret create --replace` and restart `rothcold-host`. The container reads secrets only when it starts.
+
+## Daily operation
+
+All commands as `rothcold-host`.
+
+| Task                    | Command                                                                 |
+| ----------------------- | ----------------------------------------------------------------------- |
+| Status                  | `systemctl --user status rothcold-postgres rothcold-host rothcold-web`  |
+| Server log              | `journalctl --user -u rothcold-host -e`                                 |
+| Health                  | `podman healthcheck run rothcold-host`                                   |
+| Operator commands       | `podman exec -it rothcold-host rothcold-agent invite list`              |
+| Last backup             | `journalctl --user -u rothcold-backup -e`                               |
+
+Updates:
+
+- Debian packages update automatically through unattended-upgrades. Caddy and rclone need a manual `apt upgrade`.
+- `podman-auto-update.timer` pulls new `postgres:17` and `node:26-trixie-slim` images every night and restarts the changed units. It returns to the previous image when the new container does not start. A PostgreSQL restart also restarts the server.
+- The server image uses `debian:trixie-slim`. Rebuild it monthly to get its security fixes: `podman build --pull=always` with the commands in "Deploy a new release".
+
+## Deploy a new release
+
+Build and copy the release as in section 1, then as `rothcold-host`:
+
+```sh
+systemctl --user start rothcold-backup      # a schema upgrade cannot be undone without it
+R=rothcold-host-<new commit>
+tar -C ~/rothcold/releases -xzf ~/$R.tar.gz
+(cd ~/rothcold/releases/$R && sha256sum --quiet -c SHA256SUMS)
+ln -sfn "$(readlink ~/rothcold/releases/current)" ~/rothcold/releases/previous
+ln -sfn $R ~/rothcold/releases/current
+cd ~/rothcold/releases/current
+podman build --tag localhost/rothcold-host:$R .
+podman tag localhost/rothcold-host:$R localhost/rothcold-host:current
+systemctl --user restart rothcold-host rothcold-web
+```
+
+The Web edge also serves the assets of `previous`, so pages that are already open keep working.
+
+To roll back a release that did not change the database schema, point `current` back, tag the old image as `current` and restart both units. If the new release migrated the schema, the old server cannot start on it: restore the backup from before the update.
+
+## Restore
+
+On a new server, do sections 2 to 5 first (new database passwords are correct), then configure the `gdrive` remote as in section 8, and copy the saved restic password to `~/rothcold/secrets/restic-password`. As `rothcold-host`:
+
+```sh
+systemctl --user stop rothcold-web rothcold-host rothcold-postgres
+podman volume rm rothcold-host-state rothcold-pgdata rothcold-pgsocket
+set -a; . ~/rothcold/backup.env; set +a
+export RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password
+podman unshare restic restore latest --tag rothcold --target ~/rothcold/restore
+systemctl --user start rothcold-postgres
+podman exec -i rothcold-postgres sh -c 'PGPASSWORD=$(cat /run/secrets/rothcold-pg-app) exec pg_restore --host=/var/run/postgresql --username=rothcold_host --dbname=rothcold --no-owner --no-privileges --exit-on-error' \
+    <~/rothcold/restore/home/rothcold-host/rothcold/backup-staging/rothcold.pgdump
+podman run --rm --entrypoint /bin/true --volume rothcold-host-state:/var/lib/rothcold localhost/rothcold-host:current
+state=$(podman volume inspect --format '{{.Mountpoint}}' rothcold-host-state)
+podman unshare cp -a ~/rothcold/restore$state/data/. "$state/data/"
+podman unshare rclone copyto "$ROTHCOLD_LEDGER_REMOTE/deleted-accounts" "$state/ledger/deleted-accounts"
+podman unshare sh -c 'chown 10001:10001 "$1" && chmod 0600 "$1"' sh "$state/ledger/deleted-accounts"
+podman unshare rm -rf ~/rothcold/restore
+systemctl --user start rothcold-host rothcold-web
+```
+
+On a new server, also copy `host.env`, `web.env` and `web.json` from `~/rothcold/restore/home/rothcold-host/rothcold/` before you remove the restore directory. The restored data directory keeps the Noise identity, so the pin and all client configurations stay the same. Devices signed in after the backup must sign in again. At startup the server deletes again every account in the ledger.
+
+## Not in this guide
+
+- Agent pairing and the Hermes connector release. Pairing stays off; see the [pairing contract](../docs/host-agent-pairing-contract.md) and the [connector release](../hermes-adapter/connector-release.md).
+- The iPhone app configuration. In `ios-official.json` (see [iPhone wiring](../docs/noise-ios.md)), use `"endpoint": "mimir.rothcold.me:8768"` and the pin from section 6. The native listener is IPv4 only; the app falls back to IPv4 when the AAAA address refuses the connection.
+- Monitoring and alerts for health, disk space and backup age.

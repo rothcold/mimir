@@ -9,7 +9,7 @@ PLAYWRIGHT_DIR=/path/to/playwright CHROMIUM=/path/to/chromium \
 script/test-host-connect
 ```
 
-Use pinned Hermes v0.23.3, its existing Python venv, Node 24.13.0, local offline pnpm/uv caches, a local `postgres:17` image, and the same Linux namespace tools as `script/test-host-e2e`. The source must be separate from the owner Hermes tree. The runner uses a private disposable profile, fixture-only TLS trust, local test services, and synthetic credentials. It never publishes or downloads a public package.
+Use pinned Hermes v0.23.3, its existing Python venv, Node 26.14.0, local offline pnpm/uv caches, a local `postgres:17` image, and the same Linux namespace tools as `script/test-host-e2e`. The source must be separate from the owner Hermes tree. The runner uses a private disposable profile, fixture-only TLS trust, local test services, and synthetic credentials. It never publishes or downloads a public package.
 
 ## Supported interaction and evidence boundaries
 

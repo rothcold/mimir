@@ -1,0 +1,37 @@
+[Unit]
+Description=Rothcold Hosted server
+# Restarting PostgreSQL (also by podman auto-update) restarts the server.
+Requires=rothcold-postgres.service
+After=rothcold-postgres.service
+
+[Container]
+ContainerName=rothcold-host
+# Tag a new release with script steps in README.md, then restart this unit.
+Image=localhost/rothcold-host:current
+# Host networking: the browser Noise and connector listeners must be loopback
+# addresses that Caddy on the host can reach. Nothing is published.
+Network=host
+Volume=rothcold-host-state.volume:/var/lib/rothcold
+Volume=rothcold-pgsocket.volume:/var/run/postgresql
+EnvironmentFile=%h/rothcold/host.env
+Secret=rothcold-host-database-url,type=env,target=ROTHCOLD_HOST_DATABASE_URL
+# Uncomment together with ROTHCOLD_HOST_REGISTRATION in host.env.
+#Secret=rothcold-host-onboarding-key,type=env,target=ROTHCOLD_HOST_ONBOARDING_KEY
+#Secret=rothcold-host-smtp-password,type=env,target=ROTHCOLD_HOST_SMTP_PASSWORD
+# Full GitHub mode (ROTHCOLD_HOST_REGISTRATION=1) only.
+#Secret=rothcold-host-github-secret,type=env,target=ROTHCOLD_HOST_GITHUB_CLIENT_SECRET
+ReadOnly=true
+Tmpfs=/tmp
+NoNewPrivileges=true
+DropCapability=all
+HealthCmd=/usr/local/bin/rothcold-agent health ready
+HealthInterval=15s
+HealthStartPeriod=120s
+Notify=healthy
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

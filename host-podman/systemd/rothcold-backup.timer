@@ -1,0 +1,11 @@
+[Unit]
+Description=Rothcold nightly backup
+
+[Timer]
+# 03:30 in Singapore.
+OnCalendar=*-*-* 19:30:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

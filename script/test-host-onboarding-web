@@ -16,7 +16,7 @@ chromium=$(realpath "$(command -v "$CHROMIUM")")
 node=$(realpath "$(command -v node)")
 test -d "$playwright"
 test -x "$chromium"
-[ "$("$node" -v)" = v24.13.0 ] || { echo 'Node v24.13.0 required.' >&2; exit 1; }
+[ "$("$node" -v)" = v26.14.0 ] || { echo 'Node v26.14.0 required.' >&2; exit 1; }
 test -f .tools/pnpm/bin/pnpm.cjs || { echo 'Prime the pinned pnpm cache before running this offline test.' >&2; exit 1; }
 docker_local() {
     env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host unix:///var/run/docker.sock "$@"
