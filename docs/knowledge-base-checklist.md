@@ -15,29 +15,29 @@
 
 - [ ] PG 迁移 009 可从 v8 升级，重复启动不重复执行；未知版本组合拒绝启动。（已实现：提交 346752e。未验证：`migration_009_adds_knowledge_tables_to_every_workspace_once` 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分）；本机无 PostgreSQL，Homebrew 安装被本机执行策略拦截）
 - [ ] 首次升级第 1 步：每个已有工作区恰有一座空全局库，包括无 Agent 的工作区；中断重跑不增库、不清空。（已实现：提交 346752e、dc41fe9。未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
-- [ ] Web 和 iPhone 均有知识库入口，分开展示全局库、当前 Agent 库和未绑定的库；空库可新建文本、导入和复制 clone 地址。（未验证：Web 和 iPhone 客户端在独立分支 kb/web、kb/ios 开发中，尚未合入）
-- [ ] 浏览、全文检索、打开、创建、修改、移动、删除、查看差异和最近提交在两端可用；结果标明库、路径和版本。（服务端已实现：提交 dc41fe9。未验证：客户端未合入；运行时 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
-- [ ] 显式保存一次产生一次提交；基线已变时不覆盖。三种发布状态在两端可区分。（服务端已实现：提交 dc41fe9，过期基线在 `knowledge::tests::stale_base_cannot_overwrite_a_newer_commit` 中验证不覆盖。未验证：两端状态展示；运行时测试 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
-- [ ] Settings 10 在 Web 和 iPhone 的编号与 ID 一致；只接受公钥，拒绝私钥文件；不出现 Agent 公钥管理。（服务端公钥解析和拒绝私钥已实现：提交 346752e，`cargo test -p rothcold-host-store --lib knowledge` 通过。未验证：两端 Settings 未合入）
-- [ ] 用户个人公钥可 clone 和 push；push 后两端看到同一提交，无须手动导入。（已实现：提交 dc41fe9。未验证：运行时测试经 `git-auth` 和强制命令做真实 clone/push，需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分）；两端显示待客户端合入）
+- [ ] Web 和 iPhone 均有知识库入口，分开展示全局库、当前 Agent 库和未绑定的库；空库可新建文本、导入和复制 clone 地址。（未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收）
+- [ ] 浏览、全文检索、打开、创建、修改、移动、删除、查看差异和最近提交在两端可用；结果标明库、路径和版本。（服务端已实现：提交 dc41fe9。未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收；运行时 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
+- [ ] 显式保存一次产生一次提交；基线已变时不覆盖。三种发布状态在两端可区分。（服务端已实现：提交 dc41fe9，过期基线在 `knowledge::tests::stale_base_cannot_overwrite_a_newer_commit` 中验证不覆盖。未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收；运行时测试 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
+- [ ] Settings 10 在 Web 和 iPhone 的编号与 ID 一致；只接受公钥，拒绝私钥文件；不出现 Agent 公钥管理。（服务端公钥解析和拒绝私钥已实现：提交 346752e，`cargo test -p rothcold-host-store --lib knowledge` 通过。未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收；`python3 -B tests/ios/ios_design.py` 十个分区一致）
+- [ ] 用户个人公钥可 clone 和 push；push 后两端看到同一提交，无须手动导入。（已实现：提交 dc41fe9。未验证：运行时测试经 `git-auth` 和强制命令做真实 clone/push，需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分）；客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收）
 - [x] 推送钩子拒绝二进制、可执行模式、符号链接、子模块、越界路径和超限内容，检查推送中的全部新对象；非法推送整批拒绝，正式分支不变。（提交 26b30e8、4cb75fb；`MIMIR_TEST_SSHD=/usr/sbin/sshd cargo test --locked --manifest-path server/Cargo.toml --test knowledge-git` 7 项通过，真实 git 客户端经 `git-serve` 推送：历史中已删除的二进制、100755、120000、160000、`CON.md`、大小写碰撞、超过 512 KiB、标签、其他 ref、删除 main 和强推均被拒，`--atomic` 中同批合法 ref 也未落地，main 不变；另用本机 OpenSSH 10.5 的非特权 sshd 和随附 `sshd_config` 走完真实公钥鉴权。环境：macOS、Apple Git 2.54。未在 Debian trixie 的 git 2.47.3 上复测）
 - [ ] 索引滞后时标明版本并可刷新；不显示为「没有这份资料」。（D5 不建全文索引，检索总对应正式提交；附件关联重建期间返回 `not_ready`/`references` 缺省：提交 6d209ed。未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 - [ ] KB-01 导入：预览准确，同名文件保留，二进制不入 Git，取消无写入，确认只产生一次提交。（服务端已实现：提交 dc41fe9，`knowledge::import::tests` 3 项通过（同名保留、二进制跳过、限额）。未验证：确认只产生一次提交的运行时和两端界面）
-- [ ] KB-02 用户 Git 往返：Web、iPhone 和本地三端一致；未授权用户不能 clone 或检索。（未验证：服务端已实现；三端一致需客户端合入和 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
+- [ ] KB-02 用户 Git 往返：Web、iPhone 和本地三端一致；未授权用户不能 clone 或检索。（未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收；三端一致需 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 - [ ] KB-11 绕过 UI 的非法推送和索引延迟恢复。（非法推送部分已验证，见上方推送钩子条目；附件关联重建恢复未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
-- [ ] KB-17 用户公钥：个人身份可 clone 和 push；两端 Settings 无 Agent 公钥入口；误选私钥被拒。（未验证：服务端已实现；两端 Settings 未合入）
+- [ ] KB-17 用户公钥：个人身份可 clone 和 push；两端 Settings 无 Agent 公钥入口；误选私钥被拒。（未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收）
 - [ ] KB-18 用户侧：同一公钥重复新增被拒且不披露归属；并发最多一个成功；同一请求重试不新增登记。（已实现：提交 346752e；`user_keys_are_unique_site_wide_idempotent_and_never_disclose_their_owner` 未运行，需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 
 ## 阶段 B：绑定与发现
 
-- [ ] 配对确认页提供「新建空 Agent 库」和「链接已有 Agent 库」；替换已绑定的库须显式确认；不按机器名、昵称或路径自动继承。（服务端已实现：提交 5299f71。未验证：两端界面未合入；`pairing_binds_a_library_only_on_activation_and_rotation_revokes_agent_keys` 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
+- [ ] 配对确认页提供「新建空 Agent 库」和「链接已有 Agent 库」；替换已绑定的库须显式确认；不按机器名、昵称或路径自动继承。（服务端已实现：提交 5299f71。未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收；`pairing_binds_a_library_only_on_activation_and_rotation_revokes_agent_keys` 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 - [ ] 取消、超时或激活失败不改变旧绑定；激活与换绑在同一事务中完成；任一时刻至多一个有效绑定。（已实现：提交 5299f71，绑定只在激活事务中变更。未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 - [ ] 首次升级第 2 步：只为有效授权（含离线）新建并绑定空 Agent 库；断开的工作区不建；不动未绑定的旧库；可重跑。
-- [ ] 用户可单独收回和恢复 Agent 的知识库访问，聊天连接保持。（服务端已实现：提交 5299f71。未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分）；两端界面未合入）
+- [ ] 用户可单独收回和恢复 Agent 的知识库访问，聊天连接保持。（服务端已实现：提交 5299f71。未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分）；客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收）
 - [ ] `/integration/v1/knowledge` 按 integration 令牌和当前授权代次鉴权，不要求连接或 claim；外部 cron 工作进程可读；结果带库、路径和提交号；四种空结果状态可区分；换绑或撤销后旧游标失效。（已实现：提交 5299f71。未验证：外部 cron 进程读取需 `script/test-host-e2e` 的真实 Gateway（Linux）；PG 部分 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 - [ ] 附件只能经正式版本中的有效引用读取；暂存、旧提交、提议分支和裸 ID 不产生读取权；移除引用后该处立即不可用。（已实现：提交 6d209ed。未验证：`attachments_are_readable_only_through_links_in_the_current_formal_commit` 需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 - [ ] 新工具只在 Hosted 且服务端宣告能力时注册；旧 adapter 聊天照常。（已实现：提交 e5c0081。未验证：需固定 Hermes venv 的 `SCREENSHOTS=1 script/test` 和 `script/test-gateway`）
-- [ ] KB-03 重连、取消、新建和选旧库。（未验证：需客户端和 Linux 上的 `script/test-host-e2e`）
+- [ ] KB-03 重连、取消、新建和选旧库。（未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收；需 Linux 上的 `script/test-host-e2e`）
 - [ ] KB-04 每次交付仅一份使用提示，无资料正文；原话原样保存；无任务重放；旧版 adapter 聊天正常。（已实现：提交 e5c0081（`channel_prompt`）。未验证：需 Linux 上的真实 Gateway，`script/test-host-e2e`）
 - [ ] KB-05 读部分：创建者和触发来源不同的后台任务，无活跃聊天，均可读两库和有效附件；撤权后全部拒绝。（未验证：需 Linux 上的真实 Gateway，`script/test-host-e2e`）
 - [ ] KB-10 第二个账号、旧 Agent 和纯推送连接在 Git、adapter 和客户端三条入口均被拒绝。（Git 入口部分已由 `knowledge-git` 的跨账号测试覆盖；adapter 和客户端未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
@@ -53,12 +53,12 @@
 - [ ] KB-05 写部分：后台任务可直写自己的库；全局库未经批准不变。（未验证：需 Linux 上的真实 Gateway）
 - [ ] KB-06 Agent 前后台直写；push 成功但回执丢失时不虚报、不重复发布。（未验证：需 Linux 上的真实 Gateway）
 - [ ] KB-07 直推被拒；拒绝和批准各验一次；异步提议不依赖原聊天在线。（直推被拒已由 `knowledge-git` 验证；审批流程未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
-- [ ] KB-08 Web 和 iPhone 各独立解决一次冲突并发布；高级分支流程在用户合入前不改正式分支。（服务端已实现：提交 224d09c，冲突区间映射单元测试通过。未验证：客户端未合入）
+- [ ] KB-08 Web 和 iPhone 各独立解决一次冲突并发布；高级分支流程在用户合入前不改正式分支。（服务端已实现：提交 224d09c，冲突区间映射单元测试通过。未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收。已知缺口：冲突文件结果不含合并文本，两端以当前版本加区间拼出全文，候选版本在区间外的改动可能丢失，须先定契约）
 - [ ] KB-09 审批或解冲突期间再推送；并发激活和并发合入。（未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 - [ ] KB-13 轮换后旧公钥、旧 adapter 凭据和运行中的后台任务均被拒绝；用户 Git、仓库和历史不变。（已实现：提交 5299f71，`change_grant` 同事务吊销 Agent 公钥。未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 - [ ] KB-14 新配对上报公钥；取消不授权；重连公钥不变。（未验证：需 Linux 上的真实 Gateway）
 - [ ] KB-15 四类工作区首次升级的顺序、补收、重跑和回执丢失。（未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
-- [ ] KB-16 Web 和 iPhone 的 Connect panel 换钥；离线丢钥恢复；库 ID 不变；重复命令和迟到回报无效。（服务端已实现：提交 5299f71。未验证：客户端未合入）
+- [ ] KB-16 Web 和 iPhone 的 Connect panel 换钥；离线丢钥恢复；库 ID 不变；重复命令和迟到回报无效。（服务端已实现：提交 5299f71。未验证：客户端已合入（Web 592b539，iPhone 0293cbf）：Web 在模拟服务端的 Chromium 检查 `tests/browser/browser-knowledge.cjs` 6 项通过，`script/pnpm test` 61 项通过；iPhone 的 `script/test-ios` 退出码 0（含知识库单元和合成 Noise 夹具检查），模拟器浅色和深色截图检查无裁切；均未连接真实 PostgreSQL 服务端，不是真机验收。已知缺口：冲突文件结果不含合并文本，两端以当前版本加区间拼出全文，候选版本在区间外的改动可能丢失，须先定契约）
 - [ ] KB-18 全部：用户和 Agent 两种入口双向查重；Agent 不能因此获得用户对全局库的直写权。（未验证：需 Linux：`script/test-host-knowledge`（PostgreSQL 17 和网络命名空间部分））
 
 ## 阶段 R：发布门
