@@ -309,6 +309,10 @@ pub(crate) fn change_grant(
     token: Option<&Key>,
 ) -> Result<()> {
     crate::pairing::invalidate_pairs(tx, account)?;
+    let keys = tx
+        .query_one("SELECT to_regclass('rothcold_host.knowledge_keys') IS NOT NULL", &[])?
+        .get::<_, bool>(0);
+    crate::knowledge::agent::grant_changed(tx, account, keys)?;
     if let Some(token) = token {
         tx.execute("INSERT INTO rothcold_host.grant_routes (account,verifier) VALUES ($1,$2) ON CONFLICT (account) DO UPDATE SET verifier=EXCLUDED.verifier", &[&account.as_uuid(), &&token[..]])?;
     } else {

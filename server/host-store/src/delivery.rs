@@ -37,6 +37,8 @@ pub struct Claim {
     pub text: String,
     pub attachments: Vec<Attachment>,
     pub workspace_capability: String,
+    /// The knowledge base is on and the Agent has access: the adapter adds the usage hint.
+    pub knowledge: bool,
 }
 pub struct TitleJob {
     pub id: Uuid,
@@ -46,6 +48,8 @@ pub struct TitleJob {
 
 pub enum IntegrationPoll {
     Profile(crate::profile::ProfileRequest),
+    /// D9 control row, only for a consumer that declared knowledge_v1 in hello.
+    KnowledgeKey(crate::knowledge::agent::KeyRequest),
     Turn(Option<Claim>),
 }
 
@@ -65,6 +69,7 @@ fn reserve_turn(tx: &mut Transaction<'_>, i: &Integration) -> Result<Option<Clai
         title: row.get(3),
         attachments: attachments(tx, id)?,
         workspace_capability,
+        knowledge: false,
     }))
 }
 
@@ -145,11 +150,23 @@ impl Store {
 
     /// Commit the selected delivery and this consumer's successful poll together.
     pub fn poll_integration(&mut self, integration: &Integration) -> Result<IntegrationPoll> {
+        let knowledge = self.knowledge;
         self.with_integration_poll(integration, |tx, i| {
             if let Some(sync) = crate::profile::send_profile_sync(tx, i)? {
                 return Ok(IntegrationPoll::Profile(sync));
             }
-            Ok(IntegrationPoll::Turn(reserve_turn(tx, i)?))
+            if knowledge
+                && let Some(request) = Store::due_key_request(tx, i.epoch, i.generation)?
+            {
+                return Ok(IntegrationPoll::KnowledgeKey(request));
+            }
+            let mut claim = reserve_turn(tx, i)?;
+            if knowledge && let Some(claim) = claim.as_mut() {
+                claim.knowledge = tx
+                    .query_one("SELECT access FROM host_knowledge_agent WHERE singleton", &[])?
+                    .get(0);
+            }
+            Ok(IntegrationPoll::Turn(claim))
         })
     }
 

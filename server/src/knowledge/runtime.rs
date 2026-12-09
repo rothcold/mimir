@@ -42,6 +42,8 @@ pub struct Config {
     /// For example `ssh://git@agent.example:2222`; never contains credentials.
     pub clone_base: String,
     pub host_keys: Vec<HostKey>,
+    /// `known_hosts` lines for the clone host, handed to the Agent by `hello` (D8).
+    pub known_hosts: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -383,9 +385,13 @@ impl Authority for HostAuthority {
     }
 
     async fn received(&self, key: &str, access: &Access, updates: Vec<Update>) {
-        let Some((current, _)) = self.resolve(key, access.library).await else {
+        let Some((current, repo)) = self.resolve(key, access.library).await else {
             return;
         };
+        let proposals = (current.owner == KeyOwner::Agent && current.kind == LibraryKind::Global)
+            .then(|| Uuid::parse_str(&current.prefix).ok())
+            .flatten();
+        let head = repo.head().await.ok().flatten().map(|h| h.to_string());
         let updates: Vec<RefUpdate> = updates
             .into_iter()
             .map(|u| RefUpdate {
@@ -396,8 +402,30 @@ impl Authority for HostAuthority {
             .collect();
         let _ = self
             .state
-            .run(move |host| host.store().record_git_push(&current, &updates))
+            .run({
+                let current = current.clone();
+                let updates = updates.clone();
+                move |host| host.store().record_git_push(&current, &updates)
+            })
             .await;
+        // Agent pushes to its own proposals/ refs in the global library become pending items
+        // for the owner to review against the formal commit at that time.
+        if let Some(binding) = proposals {
+            let account = current.account;
+            let library = access.library;
+            let _ = self
+                .state
+                .run(move |host| {
+                    host.store().record_agent_proposals(
+                        account,
+                        library,
+                        binding,
+                        head.as_deref(),
+                        &updates,
+                    )
+                })
+                .await;
+        }
     }
 }
 
@@ -425,6 +453,7 @@ mod tests {
                 socket: PathBuf::from("/run/git.sock"),
                 clone_base: "ssh://git@agent.example:2222/".into(),
                 host_keys: Vec::new(),
+                known_hosts: Vec::new(),
             },
         )
         .map_err(|_| "no key")?)

@@ -1,0 +1,591 @@
+//! `/integration/v1/knowledge` (contract D6): the Agent reads with its integration token only.
+//! No connection or claim is required, so background workers can read; revoking knowledge
+//! access returns `disabled` and a rotated or disconnected grant is 401.
+use super::{Bridge, CONNECTION, Failure, one, read_body, secret, token};
+use crate::{
+    host_state::HostedError,
+    knowledge::{
+        content,
+        repo::{Oid, Repo},
+        runtime::Knowledge,
+    },
+};
+use axum::{
+    Json,
+    extract::{Request, State},
+    http::{StatusCode, header},
+};
+use rothcold_host_store::knowledge::{
+    KeyOwner, agent::AgentContext, agent::Registered, parse_public_key,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+use uuid::Uuid;
+
+const REQUEST_LIMIT: usize = 64 * 1024;
+const PAGE: usize = 200;
+const SEARCH_PAGE: usize = 50;
+const SEARCH_TIME: Duration = Duration::from_secs(3);
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Op {
+    Hello {
+        #[serde(default)]
+        features: Vec<String>,
+    },
+    Libraries {},
+    List {
+        library: String,
+        #[serde(default)]
+        path: String,
+        commit: Option<String>,
+        cursor: Option<String>,
+    },
+    Search {
+        query: String,
+        library: Option<String>,
+        cursor: Option<String>,
+    },
+    Read {
+        library: String,
+        path: String,
+        commit: Option<String>,
+    },
+    RegisterKey {
+        request_id: Uuid,
+        public_key: String,
+    },
+    StageConflict {
+        request_id: Uuid,
+        library: String,
+        #[serde(rename = "ref")]
+        reference: String,
+        base: String,
+    },
+}
+
+fn status(status: &str) -> Json<Value> {
+    Json(json!({ "status": status }))
+}
+
+pub(super) async fn knowledge(
+    State(state): State<Bridge>,
+    req: Request,
+) -> Result<Json<Value>, Failure> {
+    let token = token(req.headers())?;
+    let connection = one(req.headers(), &CONNECTION)
+        .filter(|c| secret(c))
+        .map(str::to_owned);
+    let json = one(req.headers(), &header::CONTENT_TYPE)
+        .and_then(|s| s.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    if !json {
+        return Err(Failure(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+    }
+    let _permit = state
+        .bodies
+        .try_acquire()
+        .map_err(|_| Failure(StatusCode::TOO_MANY_REQUESTS))?;
+    let body = read_body(req.into_body(), REQUEST_LIMIT).await?;
+    let Some(knowledge) = state.host.knowledge().cloned() else {
+        return Ok(status("disabled"));
+    };
+    let op: Op = serde_json::from_slice(&body)
+        .map_err(|_| HostedError::Invalid("Invalid knowledge request"))?;
+    let agent = Agent {
+        state: &state,
+        knowledge,
+        token,
+    };
+    if let Op::Hello { features } = op {
+        let declared = features.iter().any(|f| f == "knowledge_v1");
+        let connection = connection.filter(|_| declared);
+        let token = agent.token.clone();
+        let ctx = state
+            .host
+            .run(move |host| host.store().knowledge_hello(&token, connection.as_deref()))
+            .await?;
+        return Ok(Json(agent.hello(&ctx)));
+    }
+    let ctx = agent.context().await?;
+    if !ctx.access {
+        return Ok(status("disabled"));
+    }
+    Ok(Json(match op {
+        Op::Hello { .. } => return Err(HostedError::Storage.into()),
+        Op::Libraries {} => agent.libraries(&ctx).await?,
+        Op::List {
+            library,
+            path,
+            commit,
+            cursor,
+        } => {
+            agent
+                .list(&ctx, &library, &path, commit.as_deref(), cursor.as_deref())
+                .await?
+        }
+        Op::Search {
+            query,
+            library,
+            cursor,
+        } => {
+            agent
+                .search(&ctx, &query, library.as_deref(), cursor.as_deref())
+                .await?
+        }
+        Op::Read {
+            library,
+            path,
+            commit,
+        } => agent.read(&ctx, &library, &path, commit.as_deref()).await?,
+        Op::RegisterKey {
+            request_id,
+            public_key,
+        } => agent.register(request_id, &public_key).await?,
+        Op::StageConflict {
+            request_id,
+            library,
+            reference,
+            base,
+        } => {
+            agent
+                .stage(&ctx, request_id, &library, &reference, &base)
+                .await?
+        }
+    }))
+}
+
+struct Agent<'a> {
+    state: &'a Bridge,
+    knowledge: Arc<Knowledge>,
+    token: String,
+}
+
+/// A library this Agent may read, or `None` (reported as `forbidden`).
+struct Readable {
+    id: Uuid,
+    writable: bool,
+    repo: Repo,
+}
+
+impl Agent<'_> {
+    async fn context(&self) -> Result<AgentContext, HostedError> {
+        let token = self.token.clone();
+        self.state
+            .host
+            .run(move |host| host.store().knowledge_agent_context(&token))
+            .await
+    }
+
+    fn hello(&self, ctx: &AgentContext) -> Value {
+        let binding = ctx.library.map(|(_, binding)| binding.to_string());
+        json!({
+            "status": "ok",
+            "enabled": true,
+            "access": ctx.access,
+            "key": ctx.key,
+            "git": {
+                "known_hosts": self.knowledge.config().known_hosts,
+                "identity": binding,
+                "proposal_prefix": binding.as_ref().map(|b| format!("refs/heads/proposals/{b}/")),
+                "work_prefix": binding.as_ref().map(|b| format!("refs/heads/work/{b}/")),
+            },
+        })
+    }
+
+    fn readable(&self, ctx: &AgentContext, id: &str) -> Option<Readable> {
+        let id = Uuid::parse_str(id).ok()?;
+        let writable = match ctx.library {
+            Some((library, _)) if library == id => true,
+            _ if ctx.global == id => false,
+            _ => return None,
+        };
+        Some(Readable {
+            id,
+            writable,
+            repo: self.knowledge.repo(ctx.account.as_uuid(), id),
+        })
+    }
+
+    async fn libraries(&self, ctx: &AgentContext) -> Result<Value, HostedError> {
+        let mut out = Vec::new();
+        let ids = std::iter::once(ctx.global).chain(ctx.library.map(|(id, _)| id));
+        for id in ids {
+            let Some(library) = self.readable(ctx, &id.to_string()) else {
+                continue;
+            };
+            library
+                .repo
+                .init()
+                .await
+                .map_err(|_| HostedError::Storage)?;
+            let commit = library
+                .repo
+                .head()
+                .await
+                .map_err(|_| HostedError::Storage)?;
+            out.push(json!({
+                "id": id,
+                "kind": if library.writable { "agent" } else { "global" },
+                "name": if library.writable { "Agent" } else { "Global" },
+                "commit": commit.map(|c| c.to_string()),
+                "clone_url": self.knowledge.clone_url(id),
+                "access": if library.writable { "read_write" } else { "read_propose" },
+            }));
+        }
+        Ok(json!({"status": "ok", "libraries": out}))
+    }
+
+    /// The formal commit, or an ancestor of it. Proposals and work branches are never read here.
+    async fn at(
+        &self,
+        repo: &Repo,
+        commit: Option<&str>,
+    ) -> Result<Option<Option<Oid>>, HostedError> {
+        repo.init().await.map_err(|_| HostedError::Storage)?;
+        let head = repo.head().await.map_err(|_| HostedError::Storage)?;
+        let Some(commit) = commit else {
+            return Ok(Some(head));
+        };
+        let (Some(commit), Some(head)) = (Oid::parse(commit), head) else {
+            return Ok(None);
+        };
+        if commit == head || repo.is_ancestor(&commit, &head).await.unwrap_or(false) {
+            Ok(Some(Some(commit)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn context_bytes(ctx: &AgentContext, parts: &[&[u8]]) -> Vec<Vec<u8>> {
+        let mut context = vec![
+            ctx.account.as_uuid().as_bytes().to_vec(),
+            ctx.generation.to_be_bytes().to_vec(),
+            b"agent".to_vec(),
+        ];
+        context.extend(parts.iter().map(|p| p.to_vec()));
+        context
+    }
+
+    fn position(&self, context: &[Vec<u8>], cursor: Option<&str>) -> Option<usize> {
+        let context: Vec<&[u8]> = context.iter().map(Vec::as_slice).collect();
+        match cursor {
+            None => Some(0),
+            Some(cursor) => self
+                .knowledge
+                .position(&context, cursor)
+                .map(|p| p as usize),
+        }
+    }
+
+    fn next(&self, context: &[Vec<u8>], end: usize, total: usize) -> Value {
+        let context: Vec<&[u8]> = context.iter().map(Vec::as_slice).collect();
+        if end < total {
+            Value::String(self.knowledge.cursor(&context, end as u64))
+        } else {
+            Value::Null
+        }
+    }
+
+    async fn list(
+        &self,
+        ctx: &AgentContext,
+        id: &str,
+        path: &str,
+        commit: Option<&str>,
+        cursor: Option<&str>,
+    ) -> Result<Value, HostedError> {
+        let Some(library) = self.readable(ctx, id) else {
+            return Ok(json!({"status": "forbidden"}));
+        };
+        if !path.is_empty() && content::path(path).is_err() {
+            return Ok(json!({"status": "forbidden"}));
+        }
+        let Some(commit) = self.at(&library.repo, commit).await? else {
+            return Ok(json!({"status": "forbidden"}));
+        };
+        let mut entries = match &commit {
+            Some(commit) => match library.repo.entries(commit, path).await {
+                Ok(entries) => entries,
+                Err(_) => return Ok(json!({"status": "forbidden"})),
+            },
+            None => Vec::new(),
+        };
+        entries.sort_by(|a, b| {
+            b.directory
+                .cmp(&a.directory)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let head = commit.as_ref().map_or(String::new(), ToString::to_string);
+        let context = Self::context_bytes(
+            ctx,
+            &[
+                library.id.as_bytes(),
+                head.as_bytes(),
+                path.as_bytes(),
+                b"list",
+            ],
+        );
+        let Some(start) = self.position(&context, cursor) else {
+            return Ok(json!({"status": "cursor_expired"}));
+        };
+        let total = entries.len();
+        let end = (start + PAGE).min(total);
+        let items: Vec<Value> = entries
+            .into_iter()
+            .skip(start)
+            .take(PAGE)
+            .map(|e| {
+                json!({
+                    "path": if path.is_empty() { e.name } else { format!("{path}/{}", e.name) },
+                    "kind": if e.directory { "directory" } else { "file" },
+                    "size": e.size,
+                })
+            })
+            .collect();
+        Ok(
+            json!({"status": "ok", "library": library.id, "commit": commit.map(|c| c.to_string()), "entries": items, "next_cursor": self.next(&context, end, total)}),
+        )
+    }
+
+    async fn search(
+        &self,
+        ctx: &AgentContext,
+        query: &str,
+        only: Option<&str>,
+        cursor: Option<&str>,
+    ) -> Result<Value, HostedError> {
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        if terms.is_empty() || terms.len() > 8 || terms.iter().any(|t| t.chars().count() > 200) {
+            return Ok(json!({"status": "limit", "rule": "search words"}));
+        }
+        let ids: Vec<String> = match only {
+            Some(id) => vec![id.to_owned()],
+            None => std::iter::once(ctx.global)
+                .chain(ctx.library.map(|(id, _)| id))
+                .map(|id| id.to_string())
+                .collect(),
+        };
+        let Some(_slot) = self.knowledge.search_slot(ctx.account.as_uuid()) else {
+            return Ok(json!({"status": "limit", "rule": "search rate"}));
+        };
+        let deadline = tokio::time::Instant::now() + SEARCH_TIME;
+        let folded: Vec<String> = terms.iter().map(|t| t.to_lowercase()).collect();
+        let mut parts: Vec<Vec<u8>> = vec![query.as_bytes().to_vec(), b"search".to_vec()];
+        let (mut by_path, mut by_text) = (Vec::new(), Vec::new());
+        for id in ids {
+            let Some(library) = self.readable(ctx, &id) else {
+                return Ok(json!({"status": "forbidden"}));
+            };
+            library
+                .repo
+                .init()
+                .await
+                .map_err(|_| HostedError::Storage)?;
+            let Some(head) = library
+                .repo
+                .head()
+                .await
+                .map_err(|_| HostedError::Storage)?
+            else {
+                continue;
+            };
+            parts.push(library.id.as_bytes().to_vec());
+            parts.push(head.as_str().as_bytes().to_vec());
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(json!({"status": "limit", "rule": "search time"}));
+            }
+            for file in library
+                .repo
+                .files(head.as_str())
+                .await
+                .map_err(|_| HostedError::Storage)?
+            {
+                let lower = file.path.to_lowercase();
+                if folded.iter().all(|t| lower.contains(t.as_str())) {
+                    by_path.push(json!({"library": library.id, "path": file.path, "commit": head.as_str(), "line": null, "snippet": null}));
+                }
+            }
+            match library.repo.grep(&head, &terms, remaining).await {
+                Ok(hits) => by_text.extend(hits.into_iter().map(|h| {
+                    let snippet: String = h.text.trim().chars().take(200).collect();
+                    json!({"library": library.id, "path": h.path, "commit": head.as_str(), "line": h.line, "snippet": snippet})
+                })),
+                Err(crate::knowledge::repo::Error::Limit) => return Ok(json!({"status": "limit", "rule": "search time"})),
+                Err(_) => return Err(HostedError::Storage),
+            }
+        }
+        by_path.extend(by_text);
+        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let context = Self::context_bytes(ctx, &refs);
+        let Some(start) = self.position(&context, cursor) else {
+            return Ok(json!({"status": "cursor_expired"}));
+        };
+        let total = by_path.len();
+        let end = (start + SEARCH_PAGE).min(total);
+        let results: Vec<Value> = by_path.into_iter().skip(start).take(SEARCH_PAGE).collect();
+        Ok(
+            json!({"status": "ok", "results": results, "next_cursor": self.next(&context, end, total)}),
+        )
+    }
+
+    async fn read(
+        &self,
+        ctx: &AgentContext,
+        id: &str,
+        path: &str,
+        commit: Option<&str>,
+    ) -> Result<Value, HostedError> {
+        let Some(library) = self.readable(ctx, id) else {
+            return Ok(json!({"status": "forbidden"}));
+        };
+        let Some(Some(commit)) = self.at(&library.repo, commit).await? else {
+            return Ok(json!({"status": "forbidden"}));
+        };
+        let Ok(file) = library.repo.file(&commit, path).await else {
+            return Ok(json!({"status": "forbidden"}));
+        };
+        let bytes = library
+            .repo
+            .blob(&file.oid, content::MAX_FILE)
+            .await
+            .map_err(|_| HostedError::Storage)?;
+        let text = String::from_utf8(bytes).map_err(|_| HostedError::Storage)?;
+        // Attachment links are not served yet: every reference reads as not linked.
+        let references: Vec<Value> = references(&text)
+            .into_iter()
+            .map(|id| json!({"id": id, "attachment": null}))
+            .collect();
+        Ok(
+            json!({"status": "ok", "library": library.id, "path": path, "commit": commit.as_str(), "size": file.size, "text": text, "references": references}),
+        )
+    }
+
+    async fn register(&self, request: Uuid, public_key: &str) -> Result<Value, HostedError> {
+        let key = match parse_public_key(public_key, KeyOwner::Agent) {
+            Ok(key) => key,
+            Err(_) => return Ok(json!({"status": "limit", "rule": "ssh-ed25519 public key only"})),
+        };
+        let token = self.token.clone();
+        let display = key.display_fingerprint();
+        match self
+            .state
+            .host
+            .run(move |host| host.store().register_agent_key(&token, request, &key))
+            .await?
+        {
+            Registered::Fingerprint(_) => Ok(json!({"status": "ok", "fingerprint": display})),
+            Registered::Stale => Ok(json!({"status": "stale"})),
+        }
+    }
+
+    /// Copies the Agent's own branch commit to a private ref before answering, so the user can
+    /// resolve it even if the Agent goes offline or deletes the branch.
+    async fn stage(
+        &self,
+        ctx: &AgentContext,
+        request: Uuid,
+        id: &str,
+        reference: &str,
+        base: &str,
+    ) -> Result<Value, HostedError> {
+        let Some(library) = self.readable(ctx, id) else {
+            return Ok(json!({"status": "forbidden"}));
+        };
+        let Some((_, binding)) = ctx.library else {
+            return Ok(json!({"status": "forbidden"}));
+        };
+        let namespace = if library.writable {
+            "work"
+        } else {
+            "proposals"
+        };
+        let own = reference
+            .strip_prefix(&format!("refs/heads/{namespace}/{binding}/"))
+            .is_some_and(|name| !name.is_empty());
+        if !own {
+            return Ok(json!({"status": "forbidden"}));
+        }
+        library
+            .repo
+            .init()
+            .await
+            .map_err(|_| HostedError::Storage)?;
+        let Some(candidate) = library
+            .repo
+            .resolve(reference)
+            .await
+            .map_err(|_| HostedError::Storage)?
+        else {
+            return Ok(json!({"status": "forbidden"}));
+        };
+        let Some(base) = Oid::parse(base) else {
+            return Ok(json!({"status": "forbidden"}));
+        };
+        let head = library
+            .repo
+            .head()
+            .await
+            .map_err(|_| HostedError::Storage)?;
+        let base_in_history = match &head {
+            Some(head) => {
+                base == *head || library.repo.is_ancestor(&base, head).await.unwrap_or(false)
+            }
+            None => false,
+        };
+        if !base_in_history
+            || !library
+                .repo
+                .is_ancestor(&base, &candidate)
+                .await
+                .unwrap_or(false)
+        {
+            return Ok(json!({"status": "forbidden"}));
+        }
+        let pending = Uuid::new_v4();
+        library
+            .repo
+            .update(&format!("refs/mimir/pending/{pending}"), &candidate, None)
+            .await
+            .map_err(|_| HostedError::Storage)?;
+        let token = self.token.clone();
+        let (library_id, reference, base, candidate) = (
+            library.id,
+            reference.to_owned(),
+            base.to_string(),
+            candidate.to_string(),
+        );
+        let stored = self
+            .state
+            .host
+            .run(move |host| {
+                host.store().stage_agent_conflict(
+                    &token, request, pending, library_id, &reference, &base, &candidate,
+                )
+            })
+            .await;
+        match stored {
+            Ok(id) => Ok(json!({"status": "ok", "pending": id})),
+            Err(HostedError::Limit) => Ok(json!({"status": "limit", "rule": "open conflicts"})),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+pub(crate) fn references(text: &str) -> Vec<Uuid> {
+    const PREFIX: &str = "mimir://attachment/";
+    let mut seen = Vec::new();
+    for (at, _) in text.match_indices(PREFIX) {
+        if let Some(id) = text.get(at + PREFIX.len()..at + PREFIX.len() + 36)
+            && let Ok(uuid) = Uuid::parse_str(id)
+            && uuid.hyphenated().to_string() == id
+            && !seen.contains(&uuid)
+        {
+            seen.push(uuid);
+        }
+    }
+    seen
+}

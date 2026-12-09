@@ -2,9 +2,13 @@
 //! registry and Git access resolution. Synthetic accounts and keys only.
 use super::{PASSWORD, PIN, TestResult, database, new_database};
 use rothcold_host_store::{
-    Error, Store,
-    knowledge::{KeyOwner, LibraryKind, parse_public_key},
+    Error, IntegrationPoll, Store,
+    knowledge::{KeyOwner, LibraryKind, agent::Registered, parse_public_key},
+    pairing::PairPoll,
     postgres::NoTls,
+};
+use rothcold_noise_protocol::v1::{
+    AgentPairDecision as Decision, KnowledgeKeyState, KnowledgePairChoice,
 };
 use uuid::Uuid;
 
@@ -199,5 +203,220 @@ fn git_access_resolves_only_the_keys_own_account_and_follows_removal() -> TestRe
     store.remove_knowledge_key(&a, added.id)?;
     assert_eq!(store.git_key(&key)?, None);
     assert!(store.git_access(id, own)?.is_none());
+    Ok(())
+}
+
+fn pair(
+    store: &mut Store,
+    scope: &rothcold_host_store::DeviceScope,
+    config: &rothcold_host_store::postgres::Config,
+    choice: Option<KnowledgePairChoice>,
+    name: &str,
+) -> TestResult<String> {
+    let start = store.start_pair(name)?;
+    let preview = store.pair_preview(scope, &start.user_code)?;
+    store.pair_decide_with_library(
+        scope,
+        &start.user_code,
+        &preview.generation,
+        Decision::Allow,
+        choice.as_ref(),
+    )?;
+    config
+        .connect(NoTls)?
+        .batch_execute("UPDATE rothcold_host.agent_pairs SET next_poll=0")?;
+    match store.poll_pair(&start.device_code)? {
+        PairPoll::Approved(token) => Ok(token),
+        _ => Err("expected a candidate".into()),
+    }
+}
+
+fn bound(
+    store: &mut Store,
+    scope: &rothcold_host_store::DeviceScope,
+) -> TestResult<Vec<(Uuid, bool)>> {
+    Ok(store
+        .knowledge_libraries(scope)?
+        .into_iter()
+        .filter(|l| l.kind == LibraryKind::Agent)
+        .map(|l| (l.id, l.binding.is_some()))
+        .collect())
+}
+
+#[test]
+fn pairing_binds_a_library_only_on_activation_and_rotation_revokes_agent_keys() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+
+    // With the knowledge base on, an approval must name a library.
+    let start = store.start_pair("Gateway A")?;
+    let preview = store.pair_preview(&scope, &start.user_code)?;
+    assert!(matches!(
+        store.pair_decide_with_library(
+            &scope,
+            &start.user_code,
+            &preview.generation,
+            Decision::Allow,
+            None
+        ),
+        Err(Error::Invalid(_))
+    ));
+
+    // A new empty library binds when the grant activates, not at approval.
+    let token = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway A",
+    )?;
+    assert!(bound(&mut store, &scope)?.is_empty());
+    let connection = store.connect_integration(&token, false)?;
+    let first = bound(&mut store, &scope)?;
+    assert_eq!(first.len(), 1);
+    assert!(first[0].1);
+    let ctx = store.knowledge_agent_context(&token)?;
+    assert_eq!(ctx.library.map(|(id, _)| id), Some(first[0].0));
+    assert_eq!(ctx.key, KnowledgeKeyState::Waiting);
+
+    // The key request reaches only a consumer that declared knowledge_v1.
+    let lease = store.authenticate_integration(&token, &connection)?;
+    assert!(!matches!(
+        store.poll_integration(&lease)?,
+        IntegrationPoll::KnowledgeKey(_)
+    ));
+    store.knowledge_hello(&token, Some(&connection))?;
+    let IntegrationPoll::KnowledgeKey(request) = store.poll_integration(&lease)? else {
+        return Err("expected a key request".into());
+    };
+    assert!(!request.regenerate);
+    let key = parse_public_key(KEY, KeyOwner::Agent)?;
+    assert!(matches!(
+        store.register_agent_key(&token, Uuid::new_v4(), &key)?,
+        Registered::Stale
+    ));
+    let registered = store.register_agent_key(&token, request.request, &key)?;
+    assert_eq!(
+        store.register_agent_key(&token, request.request, &key)?,
+        registered
+    );
+    let id = store.git_key(&key)?.ok_or("agent key not found")?;
+    assert!(store.git_access(id, first[0].0)?.is_some());
+    // The same key cannot also be registered as a user key, and the reply reveals nothing.
+    assert_eq!(
+        store
+            .add_knowledge_key(
+                &scope,
+                Uuid::new_v4(),
+                &parse_public_key(KEY, KeyOwner::User)?
+            )
+            .map(|k| k.id),
+        Err(Error::Conflict("This key is already registered"))
+    );
+
+    // Revoking knowledge access keeps the chat grant and closes Git.
+    let agent = store.knowledge_agent(&scope)?;
+    store.set_knowledge_access(&scope, &agent.generation, false)?;
+    assert!(store.git_access(id, first[0].0)?.is_none());
+    assert!(!store.knowledge_agent_context(&token)?.access);
+    store.set_knowledge_access(&scope, &agent.generation, true)?;
+    assert!(store.git_access(id, first[0].0)?.is_some());
+
+    // A cancelled replacement pairing changes nothing.
+    let start = store.start_pair("Gateway B")?;
+    let preview = store.pair_preview(&scope, &start.user_code)?;
+    store.pair_decide_with_library(
+        &scope,
+        &start.user_code,
+        &preview.generation,
+        Decision::Allow,
+        Some(&KnowledgePairChoice::New),
+    )?;
+    store.pair_cancel(&scope, &start.user_code)?;
+    assert_eq!(bound(&mut store, &scope)?, first);
+    assert!(store.git_access(id, first[0].0)?.is_some());
+
+    // Linking the bound library needs explicit replacement; activation moves the binding and
+    // revokes the old Agent key in the same transaction.
+    let start = store.start_pair("Gateway B")?;
+    let preview = store.pair_preview(&scope, &start.user_code)?;
+    let existing = |replace| KnowledgePairChoice::Existing {
+        id: first[0].0.to_string(),
+        replace,
+    };
+    assert!(matches!(
+        store.pair_decide_with_library(
+            &scope,
+            &start.user_code,
+            &preview.generation,
+            Decision::Allow,
+            Some(&existing(false))
+        ),
+        Err(Error::Conflict(_))
+    ));
+    let replacement = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(existing(true)),
+        "Gateway B",
+    )?;
+    store.connect_integration(&replacement, false)?;
+    assert!(store.git_access(id, first[0].0)?.is_none());
+    assert_eq!(store.git_key(&key)?, None);
+    assert!(matches!(
+        store.knowledge_agent_context(&token),
+        Err(Error::Unauthorized)
+    ));
+    let after = store.knowledge_agent_context(&replacement)?;
+    assert_eq!(after.library.map(|(lib, _)| lib), Some(first[0].0));
+    // A revoked Agent key can never be registered again, by anyone.
+    assert_eq!(
+        store
+            .add_knowledge_key(
+                &scope,
+                Uuid::new_v4(),
+                &parse_public_key(KEY, KeyOwner::User)?
+            )
+            .map(|k| k.id),
+        Err(Error::Conflict("This key is already registered"))
+    );
+    Ok(())
+}
+
+#[test]
+fn upgrade_steps_two_and_three_follow_valid_grants_and_rerun() -> TestResult {
+    let (_config, mut store) = database()?;
+    for user in ["fixture-none", "fixture-online", "fixture-gone"] {
+        store.create_account(user, PASSWORD)?;
+    }
+    let none = store
+        .login_native(&PIN, "fixture-none", PASSWORD, "owner")?
+        .scope;
+    let online = store
+        .login_native(&[31; 32], "fixture-online", PASSWORD, "owner")?
+        .scope;
+    let gone = store
+        .login_native(&[32; 32], "fixture-gone", PASSWORD, "owner")?
+        .scope;
+    store.issue_integration(&online)?;
+    store.issue_integration(&gone)?;
+    store.revoke_integration(&gone)?;
+    store.install_knowledge_schema()?;
+    assert_eq!(store.ensure_global_libraries()?.len(), 3);
+    let created = store.ensure_agent_libraries()?;
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].0, online.account());
+    assert_eq!(store.ensure_agent_libraries()?, created);
+    assert_eq!(store.request_initial_agent_keys()?, 1);
+    assert_eq!(store.request_initial_agent_keys()?, 0);
+    for (scope, agents) in [(&none, 0), (&online, 1), (&gone, 0)] {
+        assert_eq!(bound(&mut store, scope)?.len(), agents);
+    }
     Ok(())
 }

@@ -187,23 +187,33 @@ fn knowledge_config(
                 .is_some_and(|authority| integration_authority(authority).is_ok())
         })
         .ok_or_else(|| io::Error::other(format!("Set {GIT_URL} to ssh://git@HOST[:PORT]")))?;
-    let host_keys = host_keys
+    let keys = host_keys
         .ok_or_else(|| io::Error::other(format!("Set {GIT_HOST_KEYS} to the Git host public keys")))?
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             parse_public_key(line, KeyOwner::User)
-                .map(|key| knowledge::runtime::HostKey {
-                    algorithm: key.algorithm.clone(),
-                    fingerprint: key.display_fingerprint(),
-                })
                 .map_err(|_| io::Error::other(format!("Invalid public key in {GIT_HOST_KEYS}")))
         })
         .collect::<io::Result<Vec<_>>>()?;
+    let authority = url.trim_start_matches("ssh://git@");
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port != "22" => format!("[{host}]:{port}"),
+        Some((host, _)) => host.to_owned(),
+        None => authority.to_owned(),
+    };
+    let known_hosts = keys.iter().map(|key| format!("{host} {}", key.openssh())).collect();
+    let host_keys = keys
+        .iter()
+        .map(|key| knowledge::runtime::HostKey {
+            algorithm: key.algorithm.clone(),
+            fingerprint: key.display_fingerprint(),
+        })
+        .collect::<Vec<_>>();
     if host_keys.is_empty() {
         return Err(io::Error::other(format!("{GIT_HOST_KEYS} lists no host key")));
     }
-    Ok(Some(knowledge::runtime::Config { socket, clone_base: url.to_owned(), host_keys }))
+    Ok(Some(knowledge::runtime::Config { socket, clone_base: url.to_owned(), host_keys, known_hosts }))
 }
 
 async fn serve() -> io::Result<()> {
@@ -466,6 +476,7 @@ mod tests {
         let config = full(Some("1"))?.ok_or_else(|| io::Error::other("expected configuration"))?;
         assert_eq!(config.clone_base, "ssh://git@agent.example:2222");
         assert_eq!(config.host_keys[0].fingerprint, "SHA256:mskTYBA3qUJMLx2Et5Oa0JbOrkfALm/wd/HJNlxALqk");
+        assert!(config.known_hosts[0].starts_with("[agent.example]:2222 ssh-ed25519 AAAAC3"));
         assert!(full(Some("yes")).is_err());
         assert!(knowledge_config(Some("1"), false, Some("/run/git.sock"), Some("ssh://git@agent.example:2222"), Some(HOST_KEY)).is_err());
         for url in ["https://agent.example", "ssh://agent.example:2222", "ssh://git@agent.example/path", "ssh://git@user@agent.example"] {

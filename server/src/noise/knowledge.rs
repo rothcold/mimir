@@ -365,6 +365,42 @@ impl Ctx<'_> {
                     key: wire_key(added),
                 })
             }
+            Request::KnowledgePairLibraries { user_code } => {
+                let libraries = self
+                    .store(|s, scope| s.knowledge_pair_libraries(scope))
+                    .await?;
+                let mut out = Vec::with_capacity(libraries.len());
+                for library in libraries {
+                    out.push(self.wire_library(library).await?);
+                }
+                Ok(Outcome::KnowledgePairLibraries {
+                    user_code,
+                    libraries: out,
+                })
+            }
+            Request::KnowledgeAgent {} => {
+                let agent = self.store(|s, scope| s.knowledge_agent(scope)).await?;
+                Ok(Outcome::KnowledgeAgent {
+                    generation: agent.generation,
+                    access: agent.access,
+                    library: agent.library.map(|id| id.to_string()),
+                    key: agent.key,
+                    updated_at: agent.updated_at,
+                })
+            }
+            Request::KnowledgeSetAgentAccess {
+                generation,
+                enabled,
+            } => {
+                self.store(move |s, scope| s.set_knowledge_access(scope, &generation, enabled))
+                    .await?;
+                Ok(Outcome::Ok)
+            }
+            Request::KnowledgeRegenerateAgentKey { generation } => {
+                self.store(move |s, scope| s.regenerate_agent_key(scope, &generation))
+                    .await?;
+                Ok(Outcome::Ok)
+            }
             Request::KnowledgeRemoveKey { id } => {
                 let id = uuid(&id)?;
                 self.store(move |s, scope| s.remove_knowledge_key(scope, id))
@@ -385,32 +421,36 @@ impl Ctx<'_> {
         let libraries = self.store(|s, scope| s.knowledge_libraries(scope)).await?;
         let mut out = Vec::with_capacity(libraries.len());
         for library in libraries {
-            let repo = self.knowledge.repo(self.account(), library.id);
-            repo.init().await.map_err(git)?;
-            let head = repo.head().await.map_err(git)?;
-            let updated_at = match &head {
-                Some(head) => repo
-                    .log(head, None, 0, 1)
-                    .await
-                    .map_err(git)?
-                    .first()
-                    .map(|c| c.time),
-                None => None,
-            };
-            out.push(KnowledgeLibrary {
-                id: library.id.to_string(),
-                kind: match library.kind {
-                    LibraryKind::Global => KnowledgeLibraryKind::Global,
-                    LibraryKind::Agent => KnowledgeLibraryKind::Agent,
-                },
-                name: library.name,
-                bound: library.binding.is_some(),
-                head: head.map(|h| h.to_string()),
-                updated_at,
-                clone_url: self.knowledge.clone_url(library.id),
-            });
+            out.push(self.wire_library(library).await?);
         }
         Ok(Outcome::KnowledgeLibraries { libraries: out })
+    }
+
+    async fn wire_library(&self, library: store::Library) -> Result<KnowledgeLibrary> {
+        let repo = self.knowledge.repo(self.account(), library.id);
+        repo.init().await.map_err(git)?;
+        let head = repo.head().await.map_err(git)?;
+        let updated_at = match &head {
+            Some(head) => repo
+                .log(head, None, 0, 1)
+                .await
+                .map_err(git)?
+                .first()
+                .map(|c| c.time),
+            None => None,
+        };
+        Ok(KnowledgeLibrary {
+            id: library.id.to_string(),
+            kind: match library.kind {
+                LibraryKind::Global => KnowledgeLibraryKind::Global,
+                LibraryKind::Agent => KnowledgeLibraryKind::Agent,
+            },
+            name: library.name,
+            bound: library.binding.is_some(),
+            head: head.map(|h| h.to_string()),
+            updated_at,
+            clone_url: self.knowledge.clone_url(library.id),
+        })
     }
 
     async fn list(

@@ -26,9 +26,18 @@ CREATE TABLE host_knowledge_agent (
     key_state text NOT NULL DEFAULT 'none' CHECK (key_state IN ('none','waiting','registered','failed')),
     key_sent_at bigint,
     key_updated_at bigint,
+    -- Consumer epoch whose adapter declared knowledge_v1 in hello (D9): only it gets key rows.
+    declared_epoch bigint,
     CHECK ((key_request IS NULL) = (key_reason IS NULL))
 );
 INSERT INTO host_knowledge_agent DEFAULT VALUES;
+
+-- The library choice of an approved pairing; applied only when that grant activates.
+CREATE TABLE host_knowledge_pair_choices (
+    pair uuid PRIMARY KEY,
+    library uuid REFERENCES host_knowledge_libraries(id),
+    created_at bigint NOT NULL
+);
 
 -- Idempotent device requests (save, import, decision, publish): a retry returns the original.
 CREATE TABLE host_knowledge_requests (

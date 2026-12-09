@@ -9,7 +9,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use postgres::Transaction;
 use rothcold_noise_protocol::{
     Key,
-    v1::{AgentPairDecision, AgentPairProgress, AgentPresence},
+    v1::{AgentPairDecision, AgentPairProgress, AgentPresence, KnowledgePairChoice},
 };
 use std::net::IpAddr;
 use uuid::Uuid;
@@ -220,7 +220,29 @@ impl Store {
         ticket: &str,
         decision: AgentPairDecision,
     ) -> Result<()> {
+        self.pair_decide_with_library(scope, code, ticket, decision, None)
+    }
+
+    /// With the knowledge base on, an approval must name the Agent library: a new empty one or
+    /// an existing one. The choice binds only when this grant activates; cancellation, expiry
+    /// or a failed activation leave the current binding unchanged.
+    pub fn pair_decide_with_library(
+        &mut self,
+        scope: &DeviceScope,
+        code: &str,
+        ticket: &str,
+        decision: AgentPairDecision,
+        library: Option<&KnowledgePairChoice>,
+    ) -> Result<()> {
         self.pairing_enabled()?;
+        let knowledge = self.knowledge;
+        match (knowledge, decision, library) {
+            (true, AgentPairDecision::Allow, None) => {
+                return Err(Error::Invalid("Choose a knowledge library for this Agent"));
+            }
+            (false, _, Some(_)) => return Err(Error::Invalid("Knowledge base is not enabled")),
+            _ => (),
+        }
         let code = code_verifier(code)?;
         let ticket = Uuid::parse_str(ticket).map_err(|_| CHANGED)?;
         self.with_device(scope, |tx| {
@@ -229,6 +251,9 @@ impl Store {
             let pair: Uuid = tx.query_opt("SELECT p.id FROM rothcold_host.agent_pairs p JOIN rothcold_host.agent_pair_previews v ON v.pair=p.id WHERE p.code_verifier=$1 AND v.account=$2 AND v.device=$3 AND v.ticket=$4 AND v.generation=$5 AND p.status='pending' AND p.expires_at>$6 FOR UPDATE OF p", &[&&code[..], &account, &scope.id, &ticket, &generation, &now()])?.ok_or(CHANGED)?.get(0);
             let status = match decision { AgentPairDecision::Allow => "approved", AgentPairDecision::Deny => "denied" };
             tx.execute("UPDATE rothcold_host.agent_pairs SET status=$2,account=$3,observed_generation=$4,approving_device=$5 WHERE id=$1", &[&pair, &status, &account, &generation, &scope.id])?;
+            if let (AgentPairDecision::Allow, Some(choice)) = (decision, library) {
+                crate::knowledge::agent::record_pair_choice(tx, pair, choice)?;
+            }
             Ok(())
         })
     }
@@ -403,6 +428,7 @@ pub(crate) fn activate_candidate(
     let generation = grant_state(tx)?.0;
     tx.execute("UPDATE rothcold_host.agent_pairs SET status='activated',observed_generation=$2 WHERE id=$1", &[&id, &generation])?;
     tx.execute("INSERT INTO rothcold_host.agent_pair_connections (account,generation,instance_name) VALUES ($1,$2,$3)", &[&account_uuid, &generation, &name])?;
+    crate::knowledge::agent::apply_pair_choice(tx, id, generation, name)?;
     Ok(())
 }
 

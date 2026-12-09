@@ -132,8 +132,9 @@ impl HostedState {
         self.knowledge.as_ref()
     }
 
-    /// Installs the key schema and runs first-upgrade step 1 (one empty global library per
-    /// workspace, repository included) before the capability is advertised. Rerunnable.
+    /// Installs the key schema and runs the first-upgrade steps in order before the capability
+    /// is advertised: global libraries, Agent libraries for valid grants (repositories
+    /// included), then key requests. Every step is rerunnable.
     pub async fn enable_knowledge(
         &mut self,
         knowledge: crate::knowledge::runtime::Knowledge,
@@ -142,13 +143,16 @@ impl HostedState {
         let libraries = self
             .run(|host| host.store.ensure_global_libraries())
             .await?;
-        for (account, library) in libraries {
+        // Step 2: an Agent library for every still-valid grant; step 3 only after both exist.
+        let agents = self.run(|host| host.store.ensure_agent_libraries()).await?;
+        for (account, library) in libraries.into_iter().chain(agents) {
             knowledge
                 .repo(account.as_uuid(), library)
                 .init()
                 .await
                 .map_err(|_| HostedError::Storage)?;
         }
+        self.run(|host| host.store.request_initial_agent_keys()).await?;
         self.knowledge = Some(Arc::new(knowledge));
         Ok(())
     }

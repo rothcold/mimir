@@ -454,11 +454,14 @@ fn execute(
             decision,
             library,
         } => {
-            // Library choice arrives with the knowledge base; until then it is not accepted.
-            if library.is_some() {
-                return Err(HostedError::Invalid("Knowledge base is not enabled"));
-            }
-            store.pair_decide(scope, &user_code, &generation, decision)?;
+            // The store requires a library choice exactly when the knowledge base is on.
+            store.pair_decide_with_library(
+                scope,
+                &user_code,
+                &generation,
+                decision,
+                library.as_ref(),
+            )?;
             Outcome::Ok
         }
         Request::AgentPairProgress { user_code } => Outcome::AgentPairProgress {

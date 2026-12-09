@@ -7,6 +7,8 @@ use base64::{Engine, engine::general_purpose::STANDARD, engine::general_purpose:
 use postgres::Transaction;
 use uuid::Uuid;
 
+pub mod agent;
+
 pub const MAX_USER_KEYS: i64 = 10;
 pub const MAX_OPEN_CONFLICTS: i64 = 20;
 pub const MAX_OPEN_PROPOSALS: i64 = 50;
@@ -74,6 +76,7 @@ pub struct GitAccess {
     pub prefix: String,
 }
 
+#[derive(Clone, Debug)]
 pub struct RefUpdate {
     pub reference: String,
     pub old: Option<String>,
@@ -328,7 +331,9 @@ impl Store {
     pub fn knowledge_author(&mut self, scope: &DeviceScope) -> Result<String> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {
-            Ok(tx.query_one("SELECT username FROM host_account WHERE singleton", &[])?.get(0))
+            Ok(tx
+                .query_one("SELECT username FROM host_account WHERE singleton", &[])?
+                .get(0))
         })
     }
 
@@ -546,7 +551,11 @@ fn pending(row: &postgres::Row) -> Result<Pending> {
         id: row.get("id"),
         library: row.get("library"),
         proposal: row.get::<_, &str>("kind") == "proposal",
-        origin: if row.get::<_, &str>("origin") == "agent" { KeyOwner::Agent } else { KeyOwner::User },
+        origin: if row.get::<_, &str>("origin") == "agent" {
+            KeyOwner::Agent
+        } else {
+            KeyOwner::User
+        },
         draft: row.get::<_, &str>("state") == "draft",
         base: row.get("base"),
         candidate: row.get("candidate"),

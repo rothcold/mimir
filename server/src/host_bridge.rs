@@ -1,5 +1,6 @@
 //! Dedicated HTTP ingress for the outbound Hermes connector. Client business traffic uses Noise.
 mod files;
+mod knowledge;
 mod pairing;
 
 use crate::host_state::{ApprovalCard, DeliveryPoll, HostedError, HostedState, HostedStore};
@@ -70,6 +71,7 @@ pub fn router(host: HostedState, authority: Authority, trusted_peer_header: bool
         .route("/integration/v1/title-result", post(command))
         .route("/integration/v1/profile", post(command))
         .route("/integration/v1/slash-catalog", post(command))
+        .route("/integration/v1/knowledge", post(knowledge::knowledge))
         .route("/integration/v1/avatar", post(files::avatar))
         .route("/integration/v1/attachments/{id}", get(files::attachment))
         .layer(middleware::from_fn_with_state(bridge.clone(), ingress))
@@ -447,11 +449,20 @@ impl Command {
                     DeliveryPoll::Durable(IntegrationPoll::Profile(sync)) => {
                         json!({"sync_profile": true, "sync_id": sync.id})
                     }
+                    DeliveryPoll::Durable(IntegrationPoll::KnowledgeKey(request)) => {
+                        json!({"knowledge_key": true, "request_id": request.request,
+                            "reason": if request.regenerate { "regenerate" } else { "initial" }})
+                    }
                     DeliveryPoll::Durable(IntegrationPoll::Turn(claim)) => {
                         claim.map_or(Value::Null, |claim| {
-                            json!({"id": claim.id, "chat": claim.chat, "text": claim.text,
+                            let mut row = json!({"id": claim.id, "chat": claim.chat, "text": claim.text,
                             "title": claim.title, "attachments": claim.attachments,
-                            "workspace_capability": claim.workspace_capability})
+                            "workspace_capability": claim.workspace_capability});
+                            // Present only when on, so claims are unchanged while it is off.
+                            if claim.knowledge {
+                                row["knowledge"] = Value::Bool(true);
+                            }
+                            row
                         })
                     }
                 });
