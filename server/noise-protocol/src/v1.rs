@@ -569,7 +569,7 @@ pub enum KnowledgePairChoice {
     Existing { id: String, replace: bool },
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeUploadPurpose {
     Text,
@@ -601,7 +601,7 @@ pub enum KnowledgeContent {
     Staged { upload: String },
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeDecision {
     Approve,
@@ -1049,7 +1049,7 @@ pub struct KnowledgePage<T> {
     pub next: Option<KnowledgeCursor>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeLibraryKind {
     Global,
@@ -1070,7 +1070,7 @@ pub struct KnowledgeLibrary {
     pub clone_url: String,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeEntryKind {
     File,
@@ -1101,7 +1101,7 @@ pub struct KnowledgeHit {
     pub snippet: Option<String>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeIdentity {
     User,
@@ -1126,7 +1126,7 @@ pub struct KnowledgeCommit {
     pub committed_at: i64,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeChangeKind {
     Added,
@@ -1142,7 +1142,7 @@ pub struct KnowledgeChange {
     pub previous: Option<String>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeLineKind {
     Context,
@@ -1170,7 +1170,7 @@ pub struct KnowledgeLines {
     pub count: u32,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeImportAction {
     Add,
@@ -1178,7 +1178,7 @@ pub enum KnowledgeImportAction {
 }
 
 /// The D4 content rule, import check or limit that applies to an entry.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeRule {
     Binary,
@@ -1201,14 +1201,14 @@ pub struct KnowledgeImportEntry {
     pub rule: Option<KnowledgeRule>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgePendingKind {
     Proposal,
     Conflict,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgePendingState {
     Open,
@@ -1227,7 +1227,7 @@ pub struct KnowledgePendingItem {
     pub created_at: i64,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeConflictKind {
     Content,
@@ -1279,7 +1279,7 @@ pub struct KnowledgeHostKey {
     pub fingerprint: String,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeKeyState {
     /// No Agent key requested yet.

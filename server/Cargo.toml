@@ -23,11 +23,15 @@ path = "../tests/noise/noise_v1.rs"
 name = "host-bridge"
 path = "../tests/host/host_bridge.rs"
 
+[[test]]
+name = "knowledge-git"
+path = "../tests/host/knowledge_git.rs"
+
 [dependencies]
 rothcold-host-store = { path = "host-store" }
 rothcold-noise-protocol = { path = "noise-protocol" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "ws"] }
-tokio = { version = "1", features = ["macros", "rt", "net", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt", "net", "sync", "time", "fs", "io-util", "process"] }
 getrandom = "0.4"
 ring = "0.17"
 curve25519-dalek = "4.1"
@@ -36,7 +40,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 subtle = "2"
-rustix = { version = "1.1.4", features = ["fs", "process"] }
+rustix = { version = "1.1.4", features = ["fs", "net", "process"] }
 libc = "0.2"
 sha2 = "0.10"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -49,6 +53,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["form", "r
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 zeroize = "1"
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 rcgen = "0.14"

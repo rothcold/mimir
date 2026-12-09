@@ -331,6 +331,9 @@ fn secret(name: &str) -> std::io::Result<String> {
 async fn main() -> std::io::Result<()> {
     // Restrict new DB, journal and directory modes, even outside systemd.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+    if let Some(code) = knowledge_command().await? {
+        std::process::exit(code);
+    }
     match env::var("ROTHCOLD_AGENT_MODE") {
         Err(env::VarError::NotPresent) => run_selfhost().await,
         Ok(mode) if mode == "selfhost" => run_selfhost().await,
@@ -339,6 +342,23 @@ async fn main() -> std::io::Result<()> {
             "Set ROTHCOLD_AGENT_MODE to selfhost or hosted",
         )),
     }
+}
+
+/// Hosted Git entry helpers: run by OpenSSH in the Git container and by `receive-pack` hooks.
+/// They only talk to the Hosted server's private socket and need no other configuration.
+async fn knowledge_command() -> std::io::Result<Option<i32>> {
+    use rothcold_agent::knowledge::git;
+    let args: Vec<_> = env::args_os().skip(1).take(5).collect();
+    let args: Vec<&str> = args.iter().map(|arg| arg.to_str().unwrap_or("")).collect();
+    Ok(match args.as_slice() {
+        ["git-auth", socket, algorithm, key] => {
+            git::auth(std::path::Path::new(socket), algorithm, key)?;
+            Some(0)
+        }
+        ["git-serve", socket, key] => Some(git::serve(std::path::Path::new(socket), key)?),
+        ["knowledge-hook", phase] => Some(git::hook(phase).await?),
+        _ => None,
+    })
 }
 
 async fn run_selfhost() -> std::io::Result<()> {
