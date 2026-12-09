@@ -34,6 +34,7 @@ import type { WorkspaceClient } from "../lib/workspace/client.ts";
 import type { Report } from "../utils/report.ts";
 import { CategoryPage } from "./category-page.tsx";
 import { InboxPage } from "./inbox-page.tsx";
+import { KnowledgePage } from "./knowledge-page.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 import { ThreadPage } from "./thread-page.tsx";
 
@@ -84,6 +85,8 @@ function WorkspacePane({
 			<InboxPage directory={directory} events={inbox.events} alerts={alerts} />
 		);
 	if (route.archive) return <ArchivePane {...directory} />;
+	if (route.knowledge && server.supportsKnowledge)
+		return <KnowledgePage server={server} />;
 	if (route.chat && route.channel)
 		return (
 			<ThreadPage
@@ -185,7 +188,12 @@ export function WorkspacePage(config: WorkspaceProps) {
 		<div
 			id="workspace"
 			ref={workspace}
-			data-global-view={route.settings || route.inbox || route.archive}
+			data-global-view={
+				route.settings ||
+				route.inbox ||
+				route.archive ||
+				(route.knowledge && server.supportsKnowledge)
+			}
 		>
 			<WorkspaceCommandBar
 				route={route}
@@ -200,6 +208,7 @@ export function WorkspacePage(config: WorkspaceProps) {
 				total={total}
 				selected={history.selected}
 				category={route.channel?.id}
+				knowledge={server.supportsKnowledge}
 				setDrawerOpen={setDrawerOpen}
 				onDesktopCategoryOpen={focus.onDesktopCategoryOpen}
 				onThreadOpen={focus.rememberThreadOpener}

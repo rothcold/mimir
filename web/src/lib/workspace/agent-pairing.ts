@@ -1,3 +1,5 @@
+import type { KnowledgePairChoice } from "./knowledge.ts";
+
 export const agentPairingCapability = "agent_pairing_v1";
 
 export const normalizePairingCode = (value: string) => {
@@ -49,7 +51,13 @@ export type AgentPairingCommands = {
 		AgentPairPreview,
 	];
 	agent_pair_decide: [
-		{ user_code: string; generation: string; decision: "allow" | "deny" },
+		{
+			user_code: string;
+			generation: string;
+			decision: "allow" | "deny";
+			/** Required to allow when the server advertises `knowledge_base_v1`. */
+			library?: KnowledgePairChoice;
+		},
 		"ok",
 		object,
 	];

@@ -18,6 +18,12 @@ import {
 	agentPairingOutcomes,
 } from "./agent-pairing.ts";
 import { approvalChoice, isApprovalDraft } from "./approval.ts";
+import {
+	type KnowledgeCommands,
+	knowledgeCapability,
+	knowledgeOutcomes,
+	knowledgeReads,
+} from "./knowledge.ts";
 import { type Selection, selectionKey } from "./backend.ts";
 import { browserProof, createBrowserDevice } from "./client-browser.ts";
 import {
@@ -767,9 +773,77 @@ export class WorkspaceClient {
 		this.recordTurnReceipt(chat, draft, attachments, receipt);
 		return "turn";
 	}
+	get supportsKnowledge() {
+		return Boolean(
+			this.selection.official && this.supports(knowledgeCapability),
+		);
+	}
+	/** Knowledge operations; available only when the verified server advertises them. */
+	knowledge<K extends keyof KnowledgeCommands>(
+		type: K,
+		fields: KnowledgeCommands[K][0],
+		signal?: AbortSignal,
+	) {
+		if (!this.supportsKnowledge)
+			return Promise.reject(
+				new Error("The knowledge base is not available on this workspace."),
+			);
+		return this.#run(
+			async (link) =>
+				(await link.outcome(
+					{ ...fields, type },
+					...knowledgeOutcomes[type],
+				)) as KnowledgeCommands[K][2] & { type: KnowledgeCommands[K][1] },
+			signal,
+			!knowledgeReads.has(type),
+		);
+	}
+	/** Stages text, a ZIP import or an attachment for a later knowledge request. */
+	knowledgeUpload(
+		library: string,
+		purpose: "text" | "import",
+		file: File,
+		signal?: AbortSignal,
+	) {
+		if (!this.supportsKnowledge)
+			return Promise.reject(
+				new Error("The knowledge base is not available on this workspace."),
+			);
+		if (file.size > (purpose === "text" ? 512 * 1024 : 32 * MiB))
+			return Promise.reject(new Error("File exceeds the transfer limit."));
+		return this.#upload(
+			{
+				type: "knowledge_upload",
+				library,
+				purpose,
+				filename: file.name,
+				size: file.size,
+				...(file.type ? { mime: file.type } : {}),
+			},
+			file,
+			signal,
+		);
+	}
 	upload(file: File, purpose: "turn" | "avatar", signal?: AbortSignal) {
 		if (file.size > (purpose === "avatar" ? 5 : 25) * MiB)
 			return Promise.reject(new Error("File exceeds the transfer limit."));
+		return this.#upload(
+			{
+				type: "upload",
+				purpose,
+				filename: file.name,
+				size: file.size,
+				mime: file.type || null,
+			},
+			file,
+			signal,
+		);
+	}
+	#upload(
+		init: { type: string; [field: string]: unknown },
+		file: File,
+		signal?: AbortSignal,
+	) {
 		return this.#run(
 			async (link) => {
 				const cancel = async () => {
@@ -782,13 +856,6 @@ export class WorkspaceClient {
 					if (!signal?.aborted) return;
 					await cancel();
 					throw signal.reason;
-				};
-				const init = {
-					type: "upload",
-					purpose,
-					filename: file.name,
-					size: file.size,
-					mime: file.type || null,
 				};
 				control(await link.request(init), "upload_ready");
 				for (

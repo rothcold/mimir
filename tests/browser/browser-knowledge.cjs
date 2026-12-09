@@ -1,0 +1,182 @@
+const assert = require('node:assert/strict');
+const { createRequire } = require('node:module');
+const { mkdir, readFile } = require('node:fs/promises');
+const path = require('node:path');
+const { test } = require('node:test');
+
+// UI transitions only, with synthetic receipts. The joined Hosted fixtures cover the server.
+const root = path.join(__dirname, '..', '..');
+const fromWeb = createRequire(path.join(root, 'web', 'package.json'));
+const fromVite = createRequire(fromWeb.resolve('vite/package.json'));
+const { build } = fromVite('esbuild');
+const { chromium } = require(process.env.PLAYWRIGHT_DIR || 'playwright');
+const origin = 'https://knowledge.example.test';
+const policy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+
+const fixture = build({
+  absWorkingDir: root,
+  entryPoints: ['web/tests/fixtures/knowledge-ui.tsx'],
+  alias: { '#noise-codec': path.join(root, '.tools/web-codec/noise-codec.mjs') },
+  bundle: true,
+  jsx: 'automatic',
+  external: ['/brand/*'],
+  outdir: 'out',
+  write: false,
+});
+
+async function browserPage(t, options) {
+  const { outputFiles } = await fixture;
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  t.after(() => browser.close());
+  const context = await browser.newContext(options);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.route(`${origin}/**`, async (route) => {
+    const name = new URL(route.request().url()).pathname;
+    const file = outputFiles.find((file) => path.basename(file.path) === path.basename(name));
+    if (file) {
+      await route.fulfill({ contentType: name.endsWith('.js') ? 'text/javascript' : 'text/css', body: Buffer.from(file.contents) });
+    } else if (['/brand/icon-dark.svg', '/brand/icon-light.svg'].includes(name)) {
+      await route.fulfill({ contentType: 'image/svg+xml', body: await readFile(path.join(root, 'web/public', name)) });
+    } else {
+      await route.fulfill({
+        contentType: 'text/html',
+        headers: { 'content-security-policy': policy },
+        body: '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/knowledge-ui.css"><div id="root"></div><script defer src="/knowledge-ui.js"></script></html>',
+      });
+    }
+  });
+  return { page, context };
+}
+
+const calls = (page, type) =>
+  page.evaluate((type) => window.knowledgeFixture.calls.filter((call) => call.type === type), type);
+
+async function shot(page, name) {
+  if (!process.env.SHOTS) return;
+  await mkdir(process.env.SHOTS, { recursive: true });
+  await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`), fullPage: true });
+}
+
+async function openReadme(page) {
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  await page.getByRole('button', { name: 'work/', exact: true }).click();
+  await page.getByRole('button', { name: 'README.md', exact: true }).click();
+  await page.locator('#knowledge-text').waitFor();
+}
+
+test('libraries separate Global, the bound Agent library and unbound ones', async (t) => {
+  for (const colorScheme of ['light', 'dark']) {
+    const { page } = await browserPage(t, { viewport: { width: 390, height: 844 }, colorScheme });
+    await page.goto(origin);
+    await page.getByText('Global library', { exact: true }).waitFor();
+    await page.getByText('Current agent library', { exact: true }).waitFor();
+    await page.getByText('Unbound agent libraries', { exact: true }).waitFor();
+    // The empty bound library offers a new text, an import and its clone address.
+    await page.getByRole('button', { name: 'New text', exact: true }).waitFor();
+    await page.getByText('ssh://git@git.example.test:2222/00000000-0000-4000-8000-0000000000a2.git').waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await shot(page, `knowledge-libraries-390-${colorScheme}`);
+  }
+});
+
+test('an explicit save sends one request; a lost receipt retries the same request ID', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
+  await openReadme(page);
+  await page.getByText('Published · commit 1111111').waitFor();
+  await page.locator('#knowledge-text').fill('# Release work\n\nNew gate.\n');
+  await page.getByText('Unpublished', { exact: true }).waitFor();
+  assert.deepEqual(await calls(page, 'knowledge_save'), []);
+  await page.evaluate(() => {
+    window.knowledgeFixture.dropSave = true;
+  });
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Retry save' }).click();
+  await page.getByText('Published · commit 2222222').waitFor();
+  const saves = await calls(page, 'knowledge_save');
+  assert.equal(saves.length, 2);
+  assert.equal(saves[0].fields.request, saves[1].fields.request);
+  assert.deepEqual(saves[0].fields, saves[1].fields);
+  assert.equal(saves[0].fields.base, '1111111111111111111111111111111111111111');
+  assert.deepEqual(saves[0].fields.changes, [
+    { op: 'write', path: 'work/README.md', content: { type: 'inline', text: '# Release work\n\nNew gate.\n' } },
+  ]);
+  await shot(page, 'knowledge-editor-published');
+});
+
+test('text that does not fit one Noise record is staged first', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
+  await openReadme(page);
+  const text = '发布规范\n'.repeat(6000);
+  await page.locator('#knowledge-text').fill(text);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('Published · commit 2222222').waitFor();
+  const [upload] = await calls(page, 'knowledge_upload');
+  assert.equal(upload.fields.purpose, 'text');
+  assert.equal(upload.fields.size, Buffer.byteLength(text));
+  const [save] = await calls(page, 'knowledge_save');
+  assert.equal(save.fields.changes[0].content.type, 'staged');
+});
+
+test('Settings 10 rejects private keys in the browser and adds a public key', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 390, height: 844 } });
+  await page.goto(`${origin}/?view=keys`);
+  const input = page.getByLabel('Public key', { exact: true });
+  await input.fill('-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\n');
+  await page.getByText('This is a private key. Upload only the .pub public key.').waitFor();
+  assert.equal(await input.inputValue(), '');
+  await page.locator('#git-key-file').setInputFiles({
+    name: 'id_ed25519',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----\n'),
+  });
+  await page.getByText('This is a private key. Upload only the .pub public key.').waitFor();
+  assert.deepEqual(await calls(page, 'knowledge_add_key'), []);
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA desk@example.invalid';
+  await input.fill(key);
+  await page.getByRole('button', { name: 'Add key', exact: true }).click();
+  await page.getByText('2 of 10').waitFor();
+  const [added] = await calls(page, 'knowledge_add_key');
+  assert.equal(added.fields.public_key, key);
+  assert.match(added.fields.request, /^[0-9a-f-]{36}$/);
+  await shot(page, 'knowledge-git-keys-390');
+});
+
+test('pairing requires a library choice and confirms replacing a bound one', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 900 } });
+  await page.goto(`${origin}/?view=pair`);
+  const allow = page.getByRole('button', { name: 'Replace and connect', exact: true });
+  await allow.waitFor();
+  assert.equal(await allow.isDisabled(), true);
+  await page.getByRole('radio', { name: /Link an existing Agent library/ }).click();
+  await page.getByRole('radio', { name: /Hermes · atlas-test/ }).click();
+  await page.getByText('This library is bound to the current agent.', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Replace binding and connect', exact: true }).click();
+  const [decide] = await calls(page, 'agent_pair_decide');
+  assert.deepEqual(decide.fields.library, {
+    type: 'existing',
+    id: '00000000-0000-4000-8000-0000000000a2',
+    replace: true,
+  });
+});
+
+test('an import preview confirms once or cancels without a write', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await page.locator('#knowledge-zip').setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+  await page.getByText('2 text files').waitFor();
+  await page.getByText('Link target not found').waitFor();
+  await page.getByText('Binary file').waitFor();
+  await page.getByRole('button', { name: 'Show more entries' }).click();
+  await page.getByText('Executable mode').waitFor();
+  await page.getByRole('button', { name: 'Confirm import' }).click();
+  await page.getByText('Imported as one commit').waitFor();
+  const confirms = await calls(page, 'knowledge_import_confirm');
+  assert.equal(confirms.length, 1);
+  assert.equal(confirms[0].fields.preview, 'preview-1');
+  assert.deepEqual(await calls(page, 'knowledge_import_cancel'), []);
+});
