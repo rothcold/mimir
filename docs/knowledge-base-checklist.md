@@ -5,11 +5,11 @@
 ## 阶段 0：设计与契约
 
 - [x] D1–D12 已写入 ADR 或契约文档并经用户确认。（提交 64c3429、88adff8；用户于 2026-12-09 逐项确认，Git 端口 2222；D5 只依据 `git grep` 实测，未运行 PostgreSQL 对比，用户确认足够）
-- [ ] 能力默认关闭；关闭时 Status 不宣告知识库能力，Git 入口不监听，adapter 不注册工具。
-- [ ] 自托管 Status 的能力列表不变，`/adapter/*` 契约不变，SQLite 仍为 v8。
+- [ ] 能力默认关闭；关闭时 Status 不宣告知识库能力，Git 入口不监听，adapter 不注册工具。（未验证：开关、Git 入口和工具都还不存在；提交 da3e639 中没有任何代码宣告 `knowledge_base_v1`。阶段 A 加入开关后补测）
+- [x] 自托管 Status 的能力列表不变，`/adapter/*` 契约不变，SQLite 仍为 v8。（提交 da3e639；`script/test-noise` 退出码 0，其中 `normal_binary_serves_typed_noise_and_keeps_only_adapter_http` 断言自托管 Status 的能力列表为空；`git diff 8fafdab -- server/src/store* server/src/noise.rs hermes-adapter tests/hermes` 无改动。每个阶段须复测）
 - [x] Noise 知识库类型和 `host-knowledge-v1.json` 向量已提交，`host_v1.rs` 通过。（提交 da3e639；`cargo test --locked --manifest-path server/Cargo.toml -p rothcold-noise-protocol`：host_v1 10 项通过；`script/test-noise` 退出码 0；`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` 无警告；`cargo test --locked --bin rothcold-agent` 39 项通过。`SCREENSHOTS=1 script/test` 未运行：本机没有固定 Hermes 的 venv，且 `cargo fmt --check` 在 `server/src/main.rs`、`server/src/host_onboarding/providers.rs` 有改动前已存在的差异）
 - [x] `/integration/v1/knowledge` 契约已写入 Hosted Hermes 契约文档。（提交 1346851；[Hosted Hermes 契约](host-hermes-integration.md#knowledge-base)）
-- [ ] `web.pen` 和 `mobile.pen` 已有知识库、待处理、配对选库、换钥状态和公钥分区的设计。
+- [x] `web.pen` 和 `mobile.pen` 已有知识库、待处理、配对选库、换钥状态和公钥分区的设计。（提交 7e6be6d；Web 新增 `S.K1`–`S.K10` 共 14 块画板，iPhone 新增 `I.K1`–`I.K10` 共 15 块；`python3 -B tests/ios/ios_design.py` 输出十个 Settings 分区一致；`script/ui-theme --check` 退出码 0；原有画板节点无丢失，文本、填充、变量和主题不变。已知问题：Pencil 工具把 6 个原有 Settings 索引框的宽度从 `$settings-index-max` 改成数值 210，显示不变，但不再引用该变量；没有 390 px 的 Web 窄屏画板）
 
 ## 阶段 A：私库与用户编辑
 
