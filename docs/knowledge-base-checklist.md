@@ -4,11 +4,11 @@
 
 ## 阶段 0：设计与契约
 
-- [ ] D1–D12 已写入 ADR 或契约文档并经用户确认。（未验证：已起草 [ADR 0003](adr/0003-knowledge-git-entry.md) 与[知识库契约](knowledge-base-contract.md)，待用户确认；D5 的 PostgreSQL 对比未在 Linux `postgres:17` 上运行）
+- [x] D1–D12 已写入 ADR 或契约文档并经用户确认。（提交 64c3429、88adff8；用户于 2026-12-09 逐项确认，Git 端口 2222；D5 只依据 `git grep` 实测，未运行 PostgreSQL 对比，用户确认足够）
 - [ ] 能力默认关闭；关闭时 Status 不宣告知识库能力，Git 入口不监听，adapter 不注册工具。
 - [ ] 自托管 Status 的能力列表不变，`/adapter/*` 契约不变，SQLite 仍为 v8。
-- [ ] Noise 知识库类型和 `host-knowledge-v1.json` 向量已提交，`host_v1.rs` 通过。
-- [ ] `/integration/v1/knowledge` 契约已写入 Hosted Hermes 契约文档。
+- [x] Noise 知识库类型和 `host-knowledge-v1.json` 向量已提交，`host_v1.rs` 通过。（提交 da3e639；`cargo test --locked --manifest-path server/Cargo.toml -p rothcold-noise-protocol`：host_v1 10 项通过；`script/test-noise` 退出码 0；`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` 无警告；`cargo test --locked --bin rothcold-agent` 39 项通过。`SCREENSHOTS=1 script/test` 未运行：本机没有固定 Hermes 的 venv，且 `cargo fmt --check` 在 `server/src/main.rs`、`server/src/host_onboarding/providers.rs` 有改动前已存在的差异）
+- [x] `/integration/v1/knowledge` 契约已写入 Hosted Hermes 契约文档。（提交 1346851；[Hosted Hermes 契约](host-hermes-integration.md#knowledge-base)）
 - [ ] `web.pen` 和 `mobile.pen` 已有知识库、待处理、配对选库、换钥状态和公钥分区的设计。
 
 ## 阶段 A：私库与用户编辑
