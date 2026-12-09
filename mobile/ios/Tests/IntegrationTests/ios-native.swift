@@ -332,6 +332,7 @@ extension IOSNoiseHarness {
         try await hostedHistoryRevisionPages(peer, workspace: workspace, api: observer)
         try await hostedInboxSuspension(workspace)
         try await hostedAgentConnection(peer, workspace: workspace)
+        try await hostedKnowledge(command: { try await peer.command($0) }, workspace: workspace)
         try await hostedPasswordChanges(peer, workspace: workspace, selection: selection, store: store,
                                         old: original, observer: observer)
         print("Hosted iOS Noise checks passed: verified account, devices, Hermes pairing, history/cache/timestamps and password receipts")
@@ -853,7 +854,7 @@ extension IOSNoiseHarness {
     }
 
     /// Drives the pairing loop the way the sheet does, until the condition holds.
-    @MainActor private static func settle(_ pairing: HermesPairing, _ done: (HermesPairing) -> Bool) async throws {
+    @MainActor static func settle(_ pairing: HermesPairing, _ done: (HermesPairing) -> Bool) async throws {
         for _ in 0..<60 {
             await pairing.advance()
             if done(pairing) { return }

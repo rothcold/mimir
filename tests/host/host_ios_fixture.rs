@@ -21,6 +21,9 @@ const CAPABILITIES: [Capability; 4] = [
     Capability::HistoryWindowV1,
     Capability::ChangePasswordV1,
 ];
+#[path = "host_ios_knowledge.rs"]
+mod knowledge;
+
 const INITIAL_PASSWORD: &str = " fixture password ";
 const BASE_TIME: i64 = 1_710_000_000;
 const BASE_ORDER: i64 = 9_007_199_254_740_992;
@@ -256,6 +259,7 @@ struct Fixture {
     stats: Stats,
     password_receipt: PasswordReceipt,
     drop_send_receipt: bool,
+    knowledge: knowledge::Knowledge,
 }
 
 enum Dispatch {
@@ -308,6 +312,7 @@ impl Fixture {
             stats: Stats::default(),
             password_receipt: PasswordReceipt::default(),
             drop_send_receipt: false,
+            knowledge: knowledge::Knowledge::default(),
         }
     }
 
@@ -429,6 +434,37 @@ impl Fixture {
         };
         if capability.is_some_and(|capability| !self.capabilities.contains(&capability)) {
             return Ok(Dispatch::invalid("Unsupported capability"));
+        }
+        let knowledge = self.capabilities.contains(&Capability::KnowledgeBaseV1);
+        let request = match request {
+            Request::AgentPairDecide {
+                user_code,
+                generation,
+                decision,
+                library: Some(choice),
+            } if knowledge => {
+                if decision == v1::AgentPairDecision::Allow
+                    && let Err((code, message)) = self.knowledge.pair(&choice)
+                {
+                    return Ok(Dispatch::Error(code, message));
+                }
+                Request::AgentPairDecide {
+                    user_code,
+                    generation,
+                    decision,
+                    library: None,
+                }
+            }
+            request => request,
+        };
+        if let Some(answer) = self.knowledge.handle(&request) {
+            if !knowledge {
+                return Ok(Dispatch::invalid("Unsupported capability"));
+            }
+            return Ok(match answer {
+                Ok(outcome) => outcome.into(),
+                Err((code, message)) => Dispatch::Error(code, message),
+            });
         }
         let outcome = match request {
             Request::Me => Outcome::Device { device },
@@ -800,6 +836,7 @@ impl Fixture {
             ["capabilities", mode] => {
                 self.capabilities = match *mode {
                     "hosted" => CAPABILITIES.to_vec(),
+                    "knowledge" => [&CAPABILITIES[..], &[Capability::KnowledgeBaseV1]].concat(),
                     "legacy" => Vec::new(),
                     "account-only" => vec![Capability::HostedAccountV1],
                     _ => return Err("unknown capability mode".into()),
