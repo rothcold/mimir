@@ -58,7 +58,7 @@ PR 2, Hermes plugin:
 | `rothcold-hermes-connect.pyz`         | `mimir-hermes-connect.pyz` | `web/server.mjs` download allowlist, `script/build-hermes-connect`, `script/stage-hermes-connect-web`, connector docs                |
 | Repository references                 | `rothcold/mimir`           | `script/hermes_connect_contract.py`, `hermes-adapter/connect.md`, `connector-release.md`, `SECURITY.md`                              |
 
-The plugin version is 1.0.0 and the connector release tag is `hermes-connect-v1.0.0`. All rows above are done. The Hermes profile keeps the pairing state directory `rothcold-connect`.
+The plugin version is 1.0.0 and the connector release tag is `hermes-connect-v1.0.0`. All rows above are done. That release kept `$HERMES_HOME/rothcold-connect/`. The next connector uses `$HERMES_HOME/mimir/` without importing the old origins or pairing state.
 
 Checks: `script/test`, `script/test-gateway`, `script/test-hermes-connect --native-package`, `script/test-hermes-connect --handtest-package`, `script/test-host-hermes`, `script/test-host-e2e`, `script/test-host-e2e --web`.
 

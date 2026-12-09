@@ -82,7 +82,7 @@ def retry_after(value):
 
 class PairStore:
     def __init__(self, home: Path):
-        self.root = home / 'rothcold-connect'
+        self.root = home / 'mimir'
         self.settings = self.root / 'release.json'
         self.state = self.root / 'state.json'
 

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 import sys
 from zipfile import ZipFile
@@ -43,6 +44,17 @@ def main():
         assert subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip() == revision
     source = hydrated.as_uri()
     command = [str(CORE / 'venv/bin/hermes'), 'plugins', 'install', source, '--ref']
+    # An older install in the same profile was paired to a different deployment.
+    legacy = PROFILE / 'rothcold-connect'
+    legacy.mkdir(mode=0o700)
+    previous = {
+        'release.json': json.dumps({'site_origin': 'https://old.example.test',
+                                    'integration_origin': 'https://old-connector.example.test'}).encode(),
+        'state.json': json.dumps({'phase': 'active', 'token': secrets.token_urlsafe(40)}).encode(),
+    }
+    for name, data in previous.items():
+        (legacy / name).write_bytes(data)
+        (legacy / name).chmod(0o600)
     target = PROFILE / 'plugins/mimir'
     refused = subprocess.run([*command, 'not-a-commit'], capture_output=True, check=False, timeout=30)
     assert refused.returncode and not target.exists()
@@ -57,7 +69,8 @@ def main():
     installed = {p.name for p in target.iterdir()} - {'.git', '__pycache__'}
     assert installed == set(files), sorted(installed ^ set(files))
     assert all((target / name).read_bytes() == data for name, data in files.items())
-    assert not (PROFILE / 'rothcold-connect').exists()
+    settings = PROFILE / 'mimir'
+    assert not settings.exists()
     print('Native CLI installed all verified plugin bytes and recorded the exact source and commit.', flush=True)
     from hermes_cli import plugins_cmd
     from pm.workspace import enabled_plugin_dirs
@@ -73,7 +86,7 @@ def main():
     code, output, error = run_installer([sys.executable, '-I', str(bootstrap), str(artifact)], os.environ.copy(), b'')
     assert code == 0 and 'current profile provisioned' in output and "Enable 'mimir'" not in output, (output, error)
     assert (target.parent / '.install-metadata.json').read_bytes() == receipt
-    settings = PROFILE / 'rothcold-connect'
+    assert {p.name: p.read_bytes() for p in legacy.iterdir()} == previous
     assert json.loads((settings / 'release.json').read_bytes()) == {'site_origin': SITE, 'integration_origin': integration}
     assert not (settings / 'state.json').exists()
     print('Verified separate Hosted provisioning without reinstalling, pairing or changing the Git pin.')
