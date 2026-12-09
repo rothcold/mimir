@@ -389,6 +389,80 @@ impl Store {
         })
     }
 
+    /// One pending item in any state, with its draft (conflicts only).
+    pub fn knowledge_pending_item(
+        &mut self,
+        scope: &DeviceScope,
+        id: Uuid,
+    ) -> Result<(Pending, String, serde_json::Value)> {
+        self.knowledge_enabled()?;
+        self.with_device(scope, |tx| {
+            let row = tx
+                .query_opt(
+                    "SELECT id,library,kind,origin,state,base,candidate,reference,created_at,draft::text AS draft FROM host_knowledge_pending WHERE id=$1",
+                    &[&id],
+                )?
+                .ok_or(Error::Missing)?;
+            let draft = serde_json::from_str(row.get::<_, &str>("draft")).map_err(|_| Error::Storage)?;
+            Ok((pending(&row)?, row.get::<_, String>("state"), draft))
+        })
+    }
+
+    /// Saves one file's resolution in an open conflict's server-side draft.
+    pub fn save_knowledge_draft(
+        &mut self,
+        scope: &DeviceScope,
+        id: Uuid,
+        path: &str,
+        resolution: serde_json::Value,
+    ) -> Result<()> {
+        self.knowledge_enabled()?;
+        self.with_device(scope, |tx| {
+            let updated = tx.execute(
+                "UPDATE host_knowledge_pending SET draft=jsonb_set(draft,ARRAY[$2::text],$3::text::jsonb,true),state='draft',updated_at=$4 WHERE id=$1 AND kind='conflict' AND state IN ('open','draft')",
+                &[&id, &path, &resolution.to_string(), &now()],
+            )?;
+            if updated == 0 {
+                return Err(Error::Conflict("This item is no longer open"));
+            }
+            Ok(())
+        })
+    }
+
+    /// Closes an open item exactly once, with the request record and, when the formal branch
+    /// moved, the user as its pusher. A second decision is a conflict.
+    pub fn close_knowledge_pending(
+        &mut self,
+        scope: &DeviceScope,
+        id: Uuid,
+        state: &str,
+        request: Option<(Uuid, [u8; 32])>,
+        update: Option<RefUpdate>,
+    ) -> Result<()> {
+        self.knowledge_enabled()?;
+        self.with_device(scope, |tx| {
+            let result = update.as_ref().and_then(|u| u.new.clone());
+            let Some(row) = tx.query_opt(
+                "UPDATE host_knowledge_pending SET state=$2,result=$3,updated_at=$4 WHERE id=$1 AND state IN ('open','draft') RETURNING library",
+                &[&id, &state, &result, &now()],
+            )?
+            else {
+                return Err(Error::Conflict("This item was already decided"));
+            };
+            let library: Uuid = row.get(0);
+            if let Some((request, input)) = request {
+                tx.execute(
+                    "INSERT INTO host_knowledge_requests (request,library,input,commit_id,created_at) VALUES ($1,$2,$3,$4,$5)",
+                    &[&request, &library, &&input[..], &result, &now()],
+                )?;
+            }
+            if let Some(update) = update {
+                record_push(tx, library, &update, KeyOwner::User, None)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn knowledge_keys(&mut self, scope: &DeviceScope) -> Result<Vec<Key>> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {

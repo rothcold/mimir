@@ -129,7 +129,8 @@ pub struct Hit {
 #[derive(Debug)]
 pub enum Merge {
     Clean(Oid),
-    Conflicted(Vec<(String, ConflictKind)>),
+    /// The tree (with conflict markers in content conflicts) and the conflicting paths.
+    Conflicted(Oid, Vec<(String, ConflictKind)>),
 }
 
 pub struct Repo {
@@ -378,9 +379,30 @@ impl Repo {
         message: &str,
         time: i64,
     ) -> Result<Option<Oid>> {
+        self.commit_on(
+            base.map(Oid::as_str),
+            base.into_iter().collect(),
+            edits,
+            identity,
+            message,
+            time,
+        )
+        .await
+    }
+
+    /// Like `commit`, but starts from any tree-ish and takes explicit parents, for merges.
+    pub async fn commit_on(
+        &self,
+        start: Option<&str>,
+        parents: Vec<&Oid>,
+        edits: &[Edit<'_>],
+        identity: &Identity<'_>,
+        message: &str,
+        time: i64,
+    ) -> Result<Option<Oid>> {
         content::message(message.as_bytes()).map_err(|rule| Error::Rule(rule, String::new()))?;
-        let original = match base {
-            Some(base) => self.files(base.as_str()).await?,
+        let original = match start {
+            Some(start) => self.files(start).await?,
             None => Vec::new(),
         };
         let mut tree: BTreeMap<String, (Oid, u64)> = original
@@ -431,9 +453,20 @@ impl Repo {
             return Ok(None);
         }
         let tree = self.write_tree(&tree).await?;
-        self.commit_tree(&tree, base.into_iter().collect(), identity, message, time)
+        self.commit_tree(&tree, parents, identity, message, time)
             .await
             .map(Some)
+    }
+
+    pub async fn merge_base(&self, a: &Oid, b: &Oid) -> Result<Option<Oid>> {
+        match self
+            .run(["merge-base", a.as_str(), b.as_str()], None, 4096)
+            .await?
+        {
+            (0, out) => Ok(line(&out).and_then(|s| Oid::parse(&s))),
+            (1, _) => Ok(None),
+            _ => Err(Error::Missing),
+        }
     }
 
     async fn store_blob(&self, text: &[u8]) -> Result<Oid> {
@@ -765,6 +798,7 @@ impl Repo {
                     stages.entry(path.to_owned()).or_default()[stage - 1] = true;
                 }
                 Ok(Merge::Conflicted(
+                    tree,
                     stages
                         .into_iter()
                         .map(|(path, [base, current, candidate])| {

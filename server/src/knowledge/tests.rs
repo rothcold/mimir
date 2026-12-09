@@ -499,7 +499,7 @@ async fn merge_is_clean_or_reports_conflict_kinds() -> Test {
         ],
     )
     .await?;
-    let Merge::Conflicted(paths) = repo
+    let Merge::Conflicted(_, paths) = repo
         .merge(&base, &current, &candidate)
         .await
         .map_err(fail)?
