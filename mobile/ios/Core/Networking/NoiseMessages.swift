@@ -312,6 +312,7 @@ enum Capability: String, Codable, Sendable, Hashable {
     case changePasswordV1 = "change_password_v1", passwordRecoveryV1 = "password_recovery_v1"
     case setPasswordV1 = "set_password_v1", deleteAccountV1 = "delete_account_v1"
     case hostedInvitesV1 = "hosted_invites_v1"
+    case knowledgeBaseV1 = "knowledge_base_v1"
     case unknown
 
     init(from decoder: any Decoder) throws {

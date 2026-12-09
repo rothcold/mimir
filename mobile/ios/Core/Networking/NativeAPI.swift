@@ -219,6 +219,38 @@ actor NativeAPI {
         try await perform(.agentPairCancel(code: code))
     }
 
+    /// Mimir knowledge is official Hosted only.
+    var knowledgeAvailable: Bool { selection.official && supports(.knowledgeBaseV1) }
+
+    func knowledge(_ call: KnowledgeCall) async throws -> KnowledgeOutcome {
+        guard knowledgeAvailable else { throw APIError.unsupportedCapability }
+        let json = try knowledgeJSON(call)
+        return try await transaction { try await $0.knowledge(json) }
+    }
+
+    /// Stages bytes with `knowledge_upload`; the returned ID is valid only for this account and library.
+    func knowledgeUpload(_ call: KnowledgeCall, source: UploadSource) async throws -> NativeAttachment {
+        guard knowledgeAvailable, case .upload(_, _, _, let size, _) = call, size == source.size else {
+            throw APIError.unsupportedCapability
+        }
+        let json = try knowledgeJSON(call)
+        return try await transaction { try await $0.upload(start: json, source: source) }
+    }
+
+    /// Reads a text file served through the chunked `Download` when it does not fit one result.
+    func knowledgeText(download id: String) async throws -> String {
+        guard knowledgeAvailable else { throw APIError.unsupportedCapability }
+        let file = try await transaction { try await $0.download(id: id) }
+        defer { file.discard() }
+        guard let text = String(data: try Data(contentsOf: file.url), encoding: .utf8) else { throw APIError.incompatible }
+        return text
+    }
+
+    private func knowledgeJSON(_ call: KnowledgeCall) throws -> Data {
+        do { return try knowledgeRequest(call: call) }
+        catch { throw APIError.rejected(.limit, "This change is too large to send at once.") }
+    }
+
     func call<T: Decodable & Sendable>(_ request: NativeRequest, _ kind: OutcomeKind) async throws -> T {
         try await transaction { try await $0.call(request, kind) }
     }
@@ -283,7 +315,8 @@ actor NativeAPI {
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let input = try AttachmentInput(url: url, purpose: purpose)
         defer { try? input.handle.close() }
-        return try await transaction { try await $0.upload(input, purpose: purpose, mime: mime) }
+        return try await transaction { try await $0.upload(start: .upload(purpose: purpose, filename: input.filename, size: input.size, mime: mime),
+                                                          source: .file(input)) }
     }
 
     func download(id: String) async throws -> DownloadedFile {
@@ -335,12 +368,27 @@ struct WireLink: Sendable {
     func send(_ request: NativeRequest, timeout: TimeInterval = 30) async throws {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
-        let packet = try {
-            var json = try encoder.encode(request)
-            defer { json.resetBytes(in: json.startIndex..<json.endIndex) }
-            return try codec.request(json: json)
-        }()
-        try await socket.write(packet, timeout: timeout)
+        var json = try encoder.encode(request)
+        defer { json.resetBytes(in: json.startIndex..<json.endIndex) }
+        try await send(json: json, timeout: timeout)
+    }
+
+    /// Sends JSON already built from a shared v1 request; the codec still rejects anything else.
+    func send(json: Data, timeout: TimeInterval = 30) async throws {
+        try await socket.write(codec.request(json: json), timeout: timeout)
+    }
+
+    func knowledge(_ json: Data, timeout: TimeInterval = 30) async throws -> KnowledgeOutcome {
+        try await send(json: json, timeout: timeout)
+        while true {
+            switch try await receive(timeout: timeout) {
+            case .resultPending: continue
+            case .outcome(let outcome):
+                do { return try knowledgeOutcome(json: outcome) }
+                catch { throw APIError.incompatible }
+            default: throw APIError.incompatible
+            }
+        }
     }
 
     func receive(timeout: TimeInterval = 30) async throws -> NativeReply {

@@ -114,6 +114,14 @@ extension Workspace {
         seen = []
         marked = []
         for scope in Array(drafts.keys) { drafts[scope]?.approval = nil }
+        if keepDrafts {
+            // Keep the unsent editor, import and decision state for an explicit retry after reconnecting.
+            knowledge.libraries = []
+            knowledge.keys = []
+            knowledge.agent = nil
+        } else {
+            knowledge.reset()
+        }
         if !keepDrafts {
             panel = .directory
             threadBack = .directory
