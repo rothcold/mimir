@@ -47,7 +47,7 @@ CODE = 'ABCD-EFGH'
 LINK = f'{SITE}/connect#pair={CODE}'
 CHAT, TURN = str(uuid4()), str(uuid4())
 LOG = TMP / 'gateway.log'
-STATE = PROFILE / 'rothcold-connect/state.json'
+STATE = PROFILE / 'mimir/state.json'
 API_TOKEN = secrets.token_urlsafe(40)
 
 
