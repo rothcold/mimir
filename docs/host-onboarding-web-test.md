@@ -1,6 +1,6 @@
 # Joined Hosted M3 Chromium test
 
-Run from the integrated Server and Web checkout on Linux with unprivileged user/mount/network namespaces, a local Docker daemon on `/var/run/docker.sock` with a cached `postgres:17` image, Chromium, Playwright, OpenSSL, `certutil`, the pinned Node 24.13.0 and pnpm 10.33.0 caches, and cached Rust/WASM dependencies:
+Run from the integrated Server and Web checkout on Linux with unprivileged user/mount/network namespaces, a local Docker daemon on `/var/run/docker.sock` with a cached `postgres:17` image, Chromium, Playwright, OpenSSL, `certutil`, the pinned Node 26.14.0 and pnpm 10.33.0 caches, and cached Rust/WASM dependencies:
 
 ```sh
 SCREENSHOTS=1 PLAYWRIGHT_DIR=/absolute/path/to/playwright CHROMIUM=/usr/bin/chromium \

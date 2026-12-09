@@ -1,0 +1,78 @@
+# /etc/caddy/Caddyfile for Rothcold. Replace mimir.rothcold.me, mimir-connect.rothcold.me
+# and the email address. The admin API is off: after a change, run
+#   sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl restart caddy
+{
+	email ops@example.com
+	admin off
+	persist_config off
+	# No request logs: they could contain OAuth callback queries.
+	log default {
+		exclude http.log http.handlers.reverse_proxy
+	}
+	servers {
+		protocols h1 h2
+		max_header_size 16KB
+		timeouts {
+			read_header 10s
+			idle 60s
+		}
+	}
+}
+
+# Web app and browser Noise.
+mimir.rothcold.me {
+	header Referrer-Policy no-referrer
+	@noise {
+		method GET
+		path /noise/official
+		header Upgrade websocket
+	}
+	handle @noise {
+		reverse_proxy 127.0.0.1:8765
+	}
+	@static method GET HEAD
+	handle @static {
+		reverse_proxy 127.0.0.1:8765
+	}
+	handle {
+		respond 405
+	}
+}
+
+# Hermes connector.
+mimir-connect.rothcold.me {
+	request_body {
+		max_size 26MiB
+	}
+	handle /integration/v1/* {
+		reverse_proxy 127.0.0.1:18766 {
+			header_up X-Rothcold-Connector-IP {http.request.remote.host}
+			header_up -Forwarded
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+			}
+		}
+	}
+	# Agent pairing (Connect Hermes): uncomment both blocks together with
+	# ROTHCOLD_HOST_AGENT_PAIRING=1. See README.md section 10.
+	#@pairing {
+	#	method POST
+	#	path /pair/v1/start /pair/v1/poll
+	#}
+	#handle @pairing {
+	#	reverse_proxy 127.0.0.1:18766 {
+	#		header_up X-Rothcold-Pairing-Client-IP {http.request.remote.host}
+	#		header_up -Forwarded
+	#		header_up -X-Forwarded-For
+	#		header_up -X-Forwarded-Host
+	#		header_up -X-Forwarded-Proto
+	#	}
+	#}
+	handle {
+		respond 404
+	}
+}

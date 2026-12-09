@@ -4,7 +4,7 @@ The standalone Web process serves trusted static assets and an exact same-origin
 
 ## Build and stage
 
-Use Node 24.13.0, pnpm 10.33.0 through `script/pnpm`, and Rust with the `wasm32-unknown-unknown` target installed. From the repository root:
+Use Node 26.14.0, pnpm 10.33.0 through `script/pnpm`, and Rust with the `wasm32-unknown-unknown` target installed. From the repository root:
 
 ```sh
 script/pnpm install --frozen-lockfile --ignore-scripts

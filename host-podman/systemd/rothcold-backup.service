@@ -1,0 +1,6 @@
+[Unit]
+Description=Rothcold nightly backup
+
+[Service]
+Type=oneshot
+ExecStart=%h/rothcold/bin/rothcold-backup
