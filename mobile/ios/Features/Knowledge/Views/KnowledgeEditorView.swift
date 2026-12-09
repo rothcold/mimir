@@ -1,0 +1,153 @@
+import SwiftUI
+import UIKit
+
+/// Edits one text file. Typing changes only the local draft; an explicit Save publishes one commit.
+struct KnowledgeEditorView: View {
+    let workspace: Workspace
+    let palette: Palette
+    @State private var changes: [KnowledgeHunk] = []
+    @State private var confirmingDelete = false
+    @FocusState private var focus: Field?
+    private enum Field { case path }
+    private var knowledge: KnowledgeBase { workspace.knowledge }
+
+    var body: some View {
+        if let editor = knowledge.editor {
+            let name = knowledge.libraryName(editor.library)
+            let segments = editor.normalizedPath.split(separator: "/").map(String.init)
+            WorkspaceHeading(segments.last ?? "New file", palette: palette,
+                             section: (["Knowledge", name] + segments.dropLast()).joined(separator: " / "))
+            stateCard(editor)
+            WorkspaceCard(palette: palette) {
+                InstrumentLabel(text: "Path in \(name)", palette: palette)
+                TextField("Path", text: Binding(get: { editor.path }, set: { knowledge.editor?.edit(path: $0) }))
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focus, equals: .path)
+                    .modifier(InputStyle(palette: palette, focused: focus == .path))
+                    .accessibilityIdentifier("knowledgePath")
+                PlainTextEditor(text: Binding(get: { editor.text }, set: { knowledge.editor?.edit(text: $0) }), palette: palette,
+                                accessibilityLabel: "File text", accessibilityIdentifier: "knowledgeText")
+                    .frame(minHeight: 280)
+                    .modifier(InputStyle(palette: palette, focused: false))
+            }
+            .disabled(editor.awaitingReceipt)
+            if editor.isDirty {
+                WorkspaceCard(palette: palette) {
+                    HStack {
+                        Text("Changes").font(.headline).foregroundStyle(palette.foreground)
+                        Spacer(minLength: 0)
+                        Text(verbatim: "\(changes.summary) · from \(shortCommit(editor.base))")
+                            .font(.caption.monospaced()).foregroundStyle(palette.mutedForeground)
+                    }
+                    if editor.normalizedPath != editor.originalPath, let original = editor.originalPath {
+                        Text(verbatim: "Move \(original) → \(editor.normalizedPath)").font(.caption.monospaced())
+                    }
+                    KnowledgeDiffView(hunks: changes, palette: palette)
+                }
+                .task(id: editor.text) {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled, let current = knowledge.editor else { return }
+                    changes = knowledgeLineDiff(old: current.savedText, new: current.text)
+                }
+            }
+            if let shown = knowledge.commitDiff {
+                WorkspaceCard(palette: palette) {
+                    Text(verbatim: "\(shortCommit(shown.commit.id)) · \(shown.commit.message)").font(.headline).foregroundStyle(palette.foreground)
+                    if shown.commit.parents.isEmpty {
+                        Text("First commit of this library.").font(.callout).foregroundStyle(palette.mutedForeground)
+                    } else {
+                        KnowledgeDiffView(hunks: shown.hunks, palette: palette)
+                    }
+                }
+            }
+            if !knowledge.history.isEmpty {
+                WorkspaceCard(palette: palette) {
+                    Text("Recent commits").font(.headline).foregroundStyle(palette.foreground).accessibilityAddTraits(.isHeader)
+                    ForEach(knowledge.history) { commit in
+                        Button { Task { await workspace.showCommitDiff(commit) } } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: MeridianSize.space2) {
+                                Text(verbatim: shortCommit(commit.id)).font(.caption.monospaced()).foregroundStyle(palette.accentForeground)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: commit.message).font(.callout).foregroundStyle(palette.foreground).lineLimit(2)
+                                    Text(verbatim: commitDetail(commit)).font(.caption).foregroundStyle(palette.mutedForeground)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .frame(minHeight: MeridianSize.touch).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows this commit's diff")
+                    }
+                }
+            }
+            if editor.isPublishedFile && !editor.awaitingReceipt {
+                Button("Delete file", role: .destructive) { confirmingDelete = true }
+                    .buttonStyle(ActionStyle(palette: palette))
+                    .disabled(workspace.busy || editor.isDirty)
+                    .confirmationDialog("Delete \(editor.originalPath ?? "this file")?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                        Button("Delete and publish", role: .destructive) { Task { await workspace.saveKnowledge(delete: true) } }
+                    } message: {
+                        Text("Deleting creates one commit on main. Earlier versions stay in the library history.")
+                    }
+            }
+        }
+    }
+
+    private func commitDetail(_ commit: KnowledgeCommit) -> String {
+        let by = commit.pusher?.label ?? commit.author
+        let date = Date(timeIntervalSince1970: Double(commit.committedAt)).formatted(.dateTime.month(.abbreviated).day())
+        return "\(by) · \(date)"
+    }
+
+    @ViewBuilder private func stateCard(_ editor: KnowledgeEditSession) -> some View {
+        WorkspaceCard(palette: palette) {
+            HStack(spacing: MeridianSize.space2) {
+                Text(verbatim: editor.normalizedPath).font(.caption.monospaced().weight(.semibold)).foregroundStyle(palette.foreground)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            switch editor.publish {
+            case .unpublished:
+                MeridianBadge(text: editor.receiptLost ? "Not confirmed" : "Unpublished", emphasized: true, palette: palette)
+                    .accessibilityIdentifier("knowledgePublishState")
+                Text(editor.receiptLost
+                     ? "The save was sent but its result was not received. Retry sends the same save; it cannot publish twice."
+                     : "Changes are not saved. Save creates one commit on main.")
+                    .font(.callout).foregroundStyle(palette.body)
+                HStack(spacing: MeridianSize.space2) {
+                    if !editor.awaitingReceipt && editor.isPublishedFile {
+                        Button("Discard") { knowledge.editor?.discard() }
+                            .buttonStyle(ActionStyle(palette: palette))
+                    }
+                    Button(editor.receiptLost ? "Retry save" : "Save") {
+                        focus = nil
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        Task { await workspace.saveKnowledge() }
+                    }
+                        .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+                        .disabled(!editor.receiptLost && (editor.changes.isEmpty || editor.awaitingReceipt))
+                        .accessibilityIdentifier("knowledgeSave")
+                }
+            case .published(let commit):
+                MeridianBadge(text: "Published · commit \(shortCommit(commit))", emphasized: false, palette: palette, success: true)
+                    .accessibilityIdentifier("knowledgePublishState")
+                Text(verbatim: "main @ \(shortCommit(commit)). Editing starts a new unpublished change.")
+                    .font(.callout).foregroundStyle(palette.body)
+                if let latest = knowledge.history.first, latest.id == commit {
+                    Button("View diff") { Task { await workspace.showCommitDiff(latest) } }
+                        .buttonStyle(ActionStyle(palette: palette))
+                }
+            case .needsResolution(let pending):
+                MeridianBadge(text: "Needs conflict resolution", emphasized: false, palette: palette)
+                    .accessibilityIdentifier("knowledgePublishState")
+                MeridianAlert(text: "main moved while you edited and the changes conflict. Your change is kept; nothing was published.",
+                              tone: .warning, palette: palette)
+                Button("Resolve conflicts") { Task { await workspace.openConflict(pending) } }
+                    .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+            }
+        }
+        .disabled(workspace.busy)
+    }
+}

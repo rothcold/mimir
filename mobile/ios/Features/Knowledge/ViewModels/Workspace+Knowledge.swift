@@ -1,0 +1,584 @@
+import Foundation
+
+/// Mimir knowledge operations. Each runs as one workspace request; uncertain saves and decisions
+/// keep their request ID so a retry cannot publish twice.
+extension Workspace {
+    var knowledgeAvailable: Bool { isOfficialSession && supports(.knowledgeBaseV1) }
+
+    private func newRequestID() -> String { UUID().uuidString.lowercased() }
+    /// D12: one import archive is at most 32 MiB.
+    static let importLimit: UInt64 = 32 * 1024 * 1024
+
+    // MARK: Libraries and browsing
+
+    func refreshKnowledge(_ api: NativeAPI) async throws {
+        guard knowledgeAvailable else { return }
+        switch knowledge.route {
+        case .libraries:
+            try await loadLibraries(api)
+            try await loadPending(api, append: false)
+        case .pending:
+            try await loadPending(api, append: false)
+        default: break
+        }
+    }
+
+    private func loadLibraries(_ api: NativeAPI) async throws {
+        guard case .libraries(let libraries) = try await api.knowledge(.libraries) else { throw APIError.incompatible }
+        knowledge.libraries = libraries
+        knowledge.librariesLoaded = true
+    }
+
+    func openKnowledgeHome() async {
+        knowledge.routes = [.libraries]
+        if panel == .knowledge { await use { try await refreshKnowledge($0) } }
+        else { await navigate(.knowledge) }
+    }
+
+    func knowledgeBack() async {
+        let leaving = knowledge.route
+        knowledge.pop()
+        if leaving == .importPreview, let preview = knowledge.importing, preview.request == nil {
+            await use { api in
+                _ = try await api.knowledge(.importCancel(preview: preview.preview))
+                knowledge.importing = nil
+            }
+        }
+        await use { try await refreshKnowledge($0) }
+    }
+
+    func browse(library: String, path: String = "") async {
+        await use { api in
+            guard case .entries(let id, let commit, let listed, let items, let next) =
+                    try await api.knowledge(.list(library: library, path: path, commit: nil, after: nil)),
+                  id == library, listed == path else { throw APIError.incompatible }
+            knowledge.listing = .init(library: library, path: path, commit: commit, items: items, next: next)
+            if knowledge.route != .browse(library: library, path: path) { knowledge.push(.browse(library: library, path: path)) }
+        }
+    }
+
+    func loadMoreEntries() async {
+        guard let listing = knowledge.listing, let after = listing.next else { return }
+        await use { api in
+            guard case .entries(_, let commit, _, let items, let next) =
+                    try await api.knowledge(.list(library: listing.library, path: listing.path, commit: listing.commit, after: after)),
+                  commit == listing.commit else { throw APIError.incompatible }
+            knowledge.listing?.items += items
+            knowledge.listing?.next = next
+        }
+    }
+
+    func search(_ query: String, library: String?) async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        await use { api in
+            guard case .search(let items, let next) = try await api.knowledge(.search(library: library, query: trimmed, after: nil)) else {
+                throw APIError.incompatible
+            }
+            knowledge.hits = items
+            knowledge.hitsNext = next
+            knowledge.searched = trimmed
+            knowledge.searchLibrary = library
+            if knowledge.route != .search { knowledge.push(.search) }
+        }
+    }
+
+    func loadMoreHits() async {
+        guard let query = knowledge.searched, let after = knowledge.hitsNext else { return }
+        await use { api in
+            guard case .search(let items, let next) = try await api.knowledge(.search(library: knowledge.searchLibrary, query: query, after: after)) else {
+                throw APIError.incompatible
+            }
+            knowledge.hits += items
+            knowledge.hitsNext = next
+        }
+    }
+
+    // MARK: Editor
+
+    func openKnowledgeFile(library: String, path: String) async {
+        await use { api in
+            guard case .file(let id, let read, let commit, _, let text, let download, _) =
+                    try await api.knowledge(.read(library: library, path: path, commit: nil)),
+                  id == library, read == path else { throw APIError.incompatible }
+            let body: String
+            if let text { body = text }
+            else if let download { body = try await api.knowledgeText(download: download) }
+            else { throw APIError.incompatible }
+            knowledge.editor = KnowledgeEditSession(library: library, path: path, commit: commit, text: body)
+            knowledge.commitDiff = nil
+            try await loadFileHistory(api)
+            if knowledge.route != .file { knowledge.push(.file) }
+        }
+    }
+
+    func newKnowledgeFile(library: String, directory: String = "") {
+        let base = knowledge.library(library)?.head
+        knowledge.editor = KnowledgeEditSession(library: library, directory: directory, base: base)
+        knowledge.history = []
+        knowledge.commitDiff = nil
+        if knowledge.route != .file { knowledge.push(.file) }
+    }
+
+    private func loadFileHistory(_ api: NativeAPI) async throws {
+        guard let editor = knowledge.editor, editor.isPublishedFile else { knowledge.history = []; return }
+        guard case .log(_, let items, _) = try await api.knowledge(.log(library: editor.library, path: editor.normalizedPath, after: nil)) else {
+            throw APIError.incompatible
+        }
+        knowledge.history = Array(items.prefix(5))
+    }
+
+    func showCommitDiff(_ commit: KnowledgeCommit) async {
+        guard let editor = knowledge.editor else { return }
+        guard let parent = commit.parents.first else {
+            knowledge.commitDiff = (commit, [])
+            return
+        }
+        await use { api in
+            guard case .diff(_, _, _, _, let hunks) = try await api.knowledge(
+                .diff(library: editor.library, base: parent, head: commit.id, path: editor.normalizedPath)) else { throw APIError.incompatible }
+            knowledge.commitDiff = (commit, hunks)
+        }
+    }
+
+    /// One explicit Save is one `knowledge_save`; after a lost receipt it resends the same request.
+    func saveKnowledge(delete: Bool = false) async {
+        guard var editor = knowledge.editor, var call = editor.beginSave(delete: delete) else { return }
+        knowledge.editor = editor
+        let library = editor.library
+        await use { api in
+            do {
+                call = try await stageTexts(call, library: library, api: api)
+                knowledge.editor?.sent(call)
+                let outcome = try await api.knowledge(call)
+                knowledge.editor?.finish(outcome)
+                guard let finished = knowledge.editor else { return }
+                switch finished.publish {
+                case .published where delete:
+                    knowledge.editor = nil
+                    await knowledgeBackAfterDelete()
+                case .published: try await loadFileHistory(api)
+                default: break
+                }
+                try? await loadLibraries(api)
+            } catch APIError.rejected(let code, let detail) {
+                knowledge.editor?.rejected()
+                throw APIError.rejected(code, detail)
+            } catch {
+                knowledge.editor?.lostReceipt()
+                throw error
+            }
+        }
+    }
+
+    private func knowledgeBackAfterDelete() async {
+        knowledge.pop()
+        knowledge.notice = "File deleted. One commit was published."
+    }
+
+    /// Replaces inline texts that do not fit one record with staged `text` uploads.
+    private func stageTexts(_ call: KnowledgeCall, library: String, api: NativeAPI) async throws -> KnowledgeCall {
+        let indexes = Set(knowledgeStaging(call: call).map(Int.init))
+        guard !indexes.isEmpty else { return call }
+        func stage(_ content: KnowledgeContentInput, path: String) async throws -> KnowledgeContentInput {
+            guard case .inline(let text) = content else { return content }
+            let data = Data(text.utf8)
+            let name = path.split(separator: "/").last.map(String.init) ?? "text.md"
+            let item = try await api.knowledgeUpload(.upload(library: library, purpose: .text, filename: name, size: UInt64(data.count),
+                                                             mime: "text/plain; charset=utf-8"), source: .bytes(data))
+            return .staged(upload: item.id)
+        }
+        switch call {
+        case .save(let request, let library, let base, var changes):
+            for index in indexes.sorted() {
+                guard case .write(let path, let content) = changes[index] else { continue }
+                changes[index] = .write(path: path, content: try await stage(content, path: path))
+            }
+            return .save(request: request, library: library, base: base, changes: changes)
+        case .resolveFile(let id, let path, .content(let content)):
+            return .resolveFile(id: id, path: path, resolution: .content(content: try await stage(content, path: path)))
+        default:
+            return call
+        }
+    }
+
+    // MARK: Import
+
+    func importArchive(_ url: URL, library: String) async {
+        await use(transfer: true) { api in
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            let input = try AttachmentInput(url: url, limit: Self.importLimit)
+            defer { try? input.handle.close() }
+            let item = try await api.knowledgeUpload(.upload(library: library, purpose: .import, filename: input.filename, size: input.size,
+                                                             mime: "application/zip"), source: .file(input))
+            guard case .importPreview(let preview, let target, let base, let files, let skipped, let items, let next) =
+                    try await api.knowledge(.importPreview(library: library, upload: item.id)), target == library else {
+                throw APIError.incompatible
+            }
+            knowledge.importing = .init(filename: input.filename, preview: preview, library: library, base: base, files: files,
+                                        skipped: skipped, entries: items, next: next)
+            if knowledge.route != .importPreview { knowledge.push(.importPreview) }
+        }
+    }
+
+    func loadMoreImportEntries() async {
+        guard let state = knowledge.importing, let after = state.next else { return }
+        await use { api in
+            guard case .importEntries(let preview, let items, let next) =
+                    try await api.knowledge(.importEntries(preview: state.preview, after: after)), preview == state.preview else {
+                throw APIError.incompatible
+            }
+            knowledge.importing?.entries += items
+            knowledge.importing?.next = next
+        }
+    }
+
+    /// Confirms the shown preview once; a retry after a lost receipt reuses the request ID.
+    func confirmImport() async {
+        guard let state = knowledge.importing else { return }
+        let request = state.request ?? newRequestID()
+        knowledge.importing?.request = request
+        await use { api in
+            do {
+                let outcome = try await api.knowledge(.importConfirm(request: request, preview: state.preview))
+                switch outcome {
+                case .saved(let library, let commit) where library == state.library:
+                    knowledge.notice = "Imported \(state.files) files in one commit \(shortCommit(commit))."
+                case .needsResolution(let library, _) where library == state.library:
+                    knowledge.notice = "The library changed during import. The import waits in Pending for resolution."
+                case .ok: knowledge.notice = "Import confirmed."
+                default: throw APIError.incompatible
+                }
+                knowledge.importing = nil
+                knowledge.pop()
+                try await refreshKnowledge(api)
+            } catch APIError.rejected(let code, let detail) {
+                knowledge.importing?.request = nil
+                throw APIError.rejected(code, detail)
+            }
+        }
+    }
+
+    func cancelImport() async {
+        guard let state = knowledge.importing, state.request == nil else { return }
+        await use { api in
+            _ = try await api.knowledge(.importCancel(preview: state.preview))
+            knowledge.importing = nil
+            knowledge.pop()
+            knowledge.notice = "Import canceled. Nothing was written."
+        }
+    }
+
+    // MARK: Pending proposals and conflicts
+
+    func openPending() async {
+        await use { api in
+            try await loadPending(api, append: false)
+            if knowledge.route != .pending { knowledge.push(.pending) }
+        }
+    }
+
+    func loadMorePending() async { await use { try await loadPending($0, append: true) } }
+
+    private func loadPending(_ api: NativeAPI, append: Bool) async throws {
+        let after = append ? knowledge.pendingNext : nil
+        if append && after == nil { return }
+        guard case .pending(let items, let next) = try await api.knowledge(.pending(library: nil, after: after)) else {
+            throw APIError.incompatible
+        }
+        knowledge.pending = append ? knowledge.pending + items : items
+        knowledge.pendingNext = next
+    }
+
+    func openProposal(_ id: String) async {
+        await use { api in
+            try await loadProposal(id, api: api)
+            if knowledge.route != .proposal(id) { knowledge.push(.proposal(id)) }
+        }
+    }
+
+    private func loadProposal(_ id: String, api: NativeAPI) async throws {
+        guard case .proposal(let got, let library, let origin, let proposal, let current, let result, let changed, let created) =
+                try await api.knowledge(.proposal(id: id)), got == id else { throw APIError.incompatible }
+        var review = KnowledgeBase.Proposal(id: id, library: library, origin: origin, proposal: proposal, current: current, result: result,
+                                            baselineChanged: changed, createdAt: created)
+        var after: String?
+        repeat {
+            guard case .changes(_, _, _, let items, let next) =
+                    try await api.knowledge(.changes(library: library, base: current, head: review.reviewed, after: after)) else {
+                throw APIError.incompatible
+            }
+            review.changes += items
+            after = next
+        } while after != nil && review.changes.count < 1000
+        knowledge.proposal = review
+    }
+
+    func loadProposalDiff(path: String) async {
+        guard let review = knowledge.proposal, review.diffs[path] == nil else { return }
+        await use { api in
+            guard case .diff(_, _, _, _, let hunks) = try await api.knowledge(
+                .diff(library: review.library, base: review.current, head: review.reviewed, path: path)) else { throw APIError.incompatible }
+            knowledge.proposal?.diffs[path] = hunks
+        }
+    }
+
+    /// Approves or rejects exactly the proposal and formal commits on screen. A moved baseline
+    /// reloads the review; the user must approve the new diff again.
+    func decideProposal(approve: Bool) async {
+        guard let review = knowledge.proposal else { return }
+        let decision = KnowledgeProposalDecision.next(id: review.id, proposal: review.proposal, current: review.current, approve: approve,
+                                                      previous: knowledge.decisionLost ? knowledge.decision : nil)
+        knowledge.decision = decision
+        knowledge.decisionLost = false
+        await use { api in
+            do {
+                let outcome = try await api.knowledge(decision.call)
+                switch (approve, outcome) {
+                case (true, .saved(let library, let commit)) where library == review.library:
+                    knowledge.notice = "Proposal approved and published as \(shortCommit(commit))."
+                case (false, .ok): knowledge.notice = "Proposal rejected. Nothing changed."
+                default: throw APIError.incompatible
+                }
+                knowledge.decision = nil
+                knowledge.proposal = nil
+                knowledge.pop()
+                try await loadPending(api, append: false)
+            } catch APIError.rejected(.conflict, _) {
+                knowledge.decision = nil
+                try await loadProposal(review.id, api: api)
+                knowledge.notice = "The library or proposal changed. Review the new diff before deciding."
+            } catch APIError.rejected(let code, let detail) {
+                knowledge.decision = nil
+                throw APIError.rejected(code, detail)
+            } catch {
+                knowledge.decisionLost = true
+                throw error
+            }
+        }
+    }
+
+    func openConflict(_ id: String) async {
+        await use { api in
+            try await loadConflict(id, api: api)
+            knowledge.conflictFile = nil
+            knowledge.resolutionPreview = nil
+            if knowledge.route != .conflict(id) { knowledge.push(.conflict(id)) }
+        }
+    }
+
+    private func loadConflict(_ id: String, api: NativeAPI) async throws {
+        guard case .conflict(let got, let library, let base, let current, let candidate, let files) =
+                try await api.knowledge(.conflict(id: id)), got == id else { throw APIError.incompatible }
+        if let previous = knowledge.conflict, previous.id == id, previous.current != current { knowledge.publishRequest = nil }
+        knowledge.conflict = .init(id: id, library: library, base: base, current: current, candidate: candidate, files: files)
+    }
+
+    func openConflictFile(_ path: String) async {
+        guard let conflict = knowledge.conflict else { return }
+        await use { api in
+            knowledge.conflictFile = try await conflictFile(conflict, path: path, api: api)
+        }
+    }
+
+    private func conflictFile(_ conflict: KnowledgeBase.Conflict, path: String, api: NativeAPI) async throws -> KnowledgeBase.ConflictFile {
+        guard case .conflictFile(let id, let got, let kind, let regions, let draft) =
+                try await api.knowledge(.conflictFile(id: conflict.id, path: path)), id == conflict.id, got == path else {
+            throw APIError.incompatible
+        }
+        var file = KnowledgeBase.ConflictFile(path: path, kind: kind, regions: regions, draft: draft,
+                                              choices: Array(repeating: nil, count: regions.count))
+        if kind == .content || kind == .addAdd {
+            if kind == .content { file.baseText = try await knowledgeFileText(conflict.library, path: path, commit: conflict.base, api: api) }
+            file.currentText = try await knowledgeFileText(conflict.library, path: path, commit: conflict.current, api: api)
+            file.candidateText = try await knowledgeFileText(conflict.library, path: path, commit: conflict.candidate, api: api)
+        }
+        return file
+    }
+
+    private func knowledgeFileText(_ library: String, path: String, commit: String, api: NativeAPI) async throws -> String {
+        guard case .file(_, _, _, _, let text, let download, _) = try await api.knowledge(.read(library: library, path: path, commit: commit)) else {
+            throw APIError.incompatible
+        }
+        if let text { return text }
+        guard let download else { throw APIError.incompatible }
+        return try await api.knowledgeText(download: download)
+    }
+
+    /// Saves one file's resolution in the server-side draft.
+    func resolveConflictFile(_ resolution: KnowledgeResolutionInput) async {
+        guard let conflict = knowledge.conflict, let file = knowledge.conflictFile else { return }
+        await use { api in
+            let call = try await stageTexts(.resolveFile(id: conflict.id, path: file.path, resolution: resolution), library: conflict.library, api: api)
+            _ = try await api.knowledge(call)
+            try await loadConflict(conflict.id, api: api)
+            knowledge.conflictFile = try await conflictFile(conflict, path: file.path, api: api)
+            knowledge.resolutionPreview = nil
+            knowledge.notice = "Draft saved. Nothing was published."
+        }
+    }
+
+    /// Final diff per file, from the current formal text to the saved draft.
+    func previewResolution() async {
+        guard let conflict = knowledge.conflict, conflict.ready else { return }
+        await use { api in
+            var preview: [(path: String, hunks: [KnowledgeHunk])] = []
+            for path in conflict.files.map(\.path) {
+                let file = try await conflictFile(conflict, path: path, api: api)
+                var current = file.currentText ?? ""
+                if file.currentText == nil, file.kind != .deleteModify {
+                    current = try await knowledgeFileText(conflict.library, path: path, commit: conflict.current, api: api)
+                }
+                let final: String
+                switch file.draft {
+                case .current?: final = current
+                case .delete?: final = ""
+                case .candidate?:
+                    if let text = file.candidateText { final = text }
+                    else if file.kind == .modifyDelete { final = "" }
+                    else { final = try await knowledgeFileText(conflict.library, path: path, commit: conflict.candidate, api: api) }
+                case .content(_, let text, let download)?:
+                    if let text { final = text }
+                    else if let download { final = try await api.knowledgeText(download: download) }
+                    else { throw APIError.incompatible }
+                case nil: throw APIError.rejected(.invalid, "Resolve every file before previewing.")
+                }
+                preview.append((path, knowledgeLineDiff(old: current, new: final)))
+            }
+            knowledge.resolutionPreview = preview
+        }
+    }
+
+    /// Publishes the saved drafts against the formal commit on screen; the same request is reused
+    /// after a lost receipt while that commit is unchanged.
+    func publishResolution() async {
+        guard let conflict = knowledge.conflict, conflict.ready, knowledge.resolutionPreview != nil else { return }
+        let request = knowledge.publishRequest.flatMap { $0.current == conflict.current ? $0.request : nil } ?? newRequestID()
+        knowledge.publishRequest = (conflict.current, request)
+        await use { api in
+            do {
+                let outcome = try await api.knowledge(.publishResolution(request: request, id: conflict.id, current: conflict.current))
+                knowledge.publishRequest = nil
+                switch outcome {
+                case .saved(_, let commit):
+                    knowledge.conflict = nil
+                    knowledge.conflictFile = nil
+                    knowledge.resolutionPreview = nil
+                    knowledge.pop()
+                    knowledge.notice = "Resolution published as \(shortCommit(commit))."
+                    try await loadPending(api, append: false)
+                case .needsResolution, .ok:
+                    try await loadConflict(conflict.id, api: api)
+                    knowledge.resolutionPreview = nil
+                    knowledge.notice = "The library changed again. Your draft is kept; check the files and publish again."
+                default: throw APIError.incompatible
+                }
+            } catch APIError.rejected(.conflict, _) {
+                knowledge.publishRequest = nil
+                try await loadConflict(conflict.id, api: api)
+                knowledge.resolutionPreview = nil
+                knowledge.notice = "The library changed. Your draft is kept; check the files and publish again."
+            } catch APIError.rejected(let code, let detail) {
+                knowledge.publishRequest = nil
+                throw APIError.rejected(code, detail)
+            }
+        }
+    }
+
+    func dismissPending(_ id: String) async {
+        await use { api in
+            _ = try await api.knowledge(.dismiss(id: id))
+            knowledge.conflict = nil
+            knowledge.conflictFile = nil
+            knowledge.pop()
+            knowledge.notice = "Dismissed. The library did not change."
+            try await loadPending(api, append: false)
+        }
+    }
+
+    // MARK: Settings 10: personal Git keys
+
+    func loadGitKeys(_ api: NativeAPI) async throws {
+        guard knowledgeAvailable else { return }
+        guard case .keys(let keys, let hostKeys) = try await api.knowledge(.keys) else { throw APIError.incompatible }
+        knowledge.keys = keys
+        knowledge.hostKeys = hostKeys
+        knowledge.keysLoaded = true
+    }
+
+    /// Sends only a public key. Private key input is rejected before any request.
+    func addGitKey(_ input: String) async -> Bool {
+        let key = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = GitKeyInput.problem(input) {
+            knowledge.keyNotice = problem
+            return false
+        }
+        let request = knowledge.keyRequest.flatMap { $0.key == key ? $0.request : nil } ?? newRequestID()
+        knowledge.keyRequest = (key, request)
+        knowledge.keyNotice = nil
+        var added = false
+        await use { api in
+            do {
+                guard case .keyAdded = try await api.knowledge(.addKey(request: request, publicKey: key)) else { throw APIError.incompatible }
+                knowledge.keyRequest = nil
+                added = true
+                try await loadGitKeys(api)
+            } catch APIError.rejected(let code, let detail) {
+                knowledge.keyRequest = nil
+                knowledge.keyNotice = detail
+                throw APIError.rejected(code, detail)
+            }
+        }
+        return added
+    }
+
+    func removeGitKey(_ id: String) async {
+        await use { api in
+            _ = try await api.knowledge(.removeKey(id: id))
+            try await loadGitKeys(api)
+        }
+    }
+
+    // MARK: Agent knowledge access and key
+
+    func loadAgentKnowledge(_ api: NativeAPI) async throws {
+        guard knowledgeAvailable else { return }
+        do {
+            guard case .agent(let generation, let access, let library, let key, let updated) = try await api.knowledge(.agent) else {
+                throw APIError.incompatible
+            }
+            knowledge.agent = .init(generation: generation, access: access, library: library, key: key, updatedAt: updated)
+        } catch APIError.rejected(let code, _) where code != .unauthorized {
+            knowledge.agent = nil
+        }
+    }
+
+    func setAgentKnowledgeAccess(_ enabled: Bool) async {
+        guard let agent = knowledge.agent else { return }
+        knowledge.agentNotice = nil
+        do {
+            try await agentCall { api in
+                _ = try await api.knowledge(.setAgentAccess(generation: agent.generation, enabled: enabled))
+                try await loadAgentKnowledge(api)
+            }
+        } catch {
+            knowledge.agentNotice = "The access change was not confirmed. Check the connection before trying again."
+        }
+    }
+
+    /// Revokes the agent's Git key now; the agent registers a new public key when it next checks in.
+    func regenerateAgentKey() async {
+        guard let agent = knowledge.agent else { return }
+        knowledge.agentNotice = nil
+        do {
+            try await agentCall { api in
+                _ = try await api.knowledge(.regenerateAgentKey(generation: agent.generation))
+                try await loadAgentKnowledge(api)
+            }
+        } catch {
+            knowledge.agentNotice = "Regeneration was not confirmed. Check the key state before trying again."
+            await use(quiet: true) { try await loadAgentKnowledge($0) }
+        }
+    }
+}

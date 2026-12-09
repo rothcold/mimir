@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class Workspace {
     enum Screen { case connect, signIn, workspace, reconnect }
-    enum Panel: Hashable { case directory, category(String), thread(String), inbox, settings }
+    enum Panel: Hashable { case directory, category(String), thread(String), inbox, settings, knowledge }
     enum DraftScope: Hashable { case category(String), thread(String) }
     enum IdentityRole: String, Identifiable {
         case owner, agent
@@ -56,6 +56,7 @@ final class Workspace {
     var accountDeletionError: String?
     var capabilities: Set<Capability> = []
     let onboarding = HostedOnboarding()
+    let knowledge = KnowledgeBase()
     let officialSelection: ServerSelection?
     let officialConfigError: String?
     var updates: [String: [TurnUpdate]] = [:]

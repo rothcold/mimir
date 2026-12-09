@@ -204,12 +204,21 @@ private struct HermesPairingReview: View {
                 MeridianAlert(text: "The current agent keeps working until the new agent connects. Only then will it be replaced.",
                               tone: .warning, palette: palette)
             }
-            Button(preview.replacing ? "Replace and connect" : "Allow connection") { Task { await pairing.act(.allow) } }
+            if pairing.needsLibraryChoice {
+                PairLibraryChoice(pairing: pairing, agentName: "Hermes · \(preview.instanceName)", palette: palette)
+            }
+            Button(allowTitle(preview)) { Task { await pairing.act(.allow) } }
                 .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+                .disabled(!pairing.canAllow)
             Button("Cancel") { Task { await pairing.act(.deny) } }
                 .buttonStyle(ActionStyle(palette: palette, variant: .ghost))
         }
         .font(.callout)
         .disabled(pairing.busy)
+    }
+
+    private func allowTitle(_ preview: AgentPairPreview) -> String {
+        if case .existing(_, true)? = pairing.libraryChoice { return "Replace binding and connect" }
+        return preview.replacing ? "Replace and connect" : "Allow connection"
     }
 }

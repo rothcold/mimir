@@ -10,6 +10,7 @@ enum SettingsDestination: String, CaseIterable, Identifiable {
     case devices = "07 / Device sessions"
     case deletion = "08 / Delete account"
     case invites = "09 / Invites"
+    case gitKeys = "10 / Git keys"
 
     var id: Self { self }
 }

@@ -198,7 +198,13 @@ extension Workspace {
             if isOfficialSession && supports(.hostedAccountMetadataV1) { onboarding.accountEmail = try await api.accountEmail() }
             if invitesRequired { onboarding.invites = try await api.invites() }
             if agentPairingAvailable && !agentConnectionFailed { try await loadAgentConnection(api) }
+            if knowledgeAvailable {
+                try await loadGitKeys(api)
+                if agentPairingAvailable, agentConnection?.bound == true { try await loadAgentKnowledge(api) } else { knowledge.agent = nil }
+            }
             try await loadProfileAvatars(api)
+        case .knowledge:
+            try await refreshKnowledge(api)
         case .directory, .category: break
         }
     }

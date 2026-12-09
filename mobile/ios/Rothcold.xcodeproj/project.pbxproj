@@ -58,6 +58,21 @@
 		101000000000000000000022 /* ios-onboarding-ui.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000022 /* ios-onboarding-ui.swift */; };
 		101000000000000000000015 /* ios-workspace-ui.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000015 /* ios-workspace-ui.swift */; };
 		101000000000000000000018 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000018 /* Assets.xcassets */; };
+		101000000000000000000301 /* KnowledgeModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000301 /* KnowledgeModels.swift */; };
+		101000000000000000000302 /* KnowledgeBase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000302 /* KnowledgeBase.swift */; };
+		101000000000000000000303 /* Workspace+Knowledge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000303 /* Workspace+Knowledge.swift */; };
+		101000000000000000000304 /* AgentKnowledgePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000304 /* AgentKnowledgePanel.swift */; };
+		101000000000000000000305 /* GitKeysSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000305 /* GitKeysSection.swift */; };
+		101000000000000000000306 /* KnowledgeBrowseViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000306 /* KnowledgeBrowseViews.swift */; };
+		101000000000000000000307 /* KnowledgeConflictView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000307 /* KnowledgeConflictView.swift */; };
+		101000000000000000000308 /* KnowledgeDiffView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000308 /* KnowledgeDiffView.swift */; };
+		101000000000000000000309 /* KnowledgeEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000309 /* KnowledgeEditorView.swift */; };
+		101000000000000000000310 /* KnowledgeImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000310 /* KnowledgeImportView.swift */; };
+		101000000000000000000311 /* KnowledgePendingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000311 /* KnowledgePendingViews.swift */; };
+		101000000000000000000312 /* KnowledgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000312 /* KnowledgeView.swift */; };
+		101000000000000000000313 /* PairLibraryChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000313 /* PairLibraryChoice.swift */; };
+		101000000000000000000320 /* ios-knowledge-ui.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000320 /* ios-knowledge-ui.swift */; };
+		101000000000000000000321 /* PlainTextEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000321 /* PlainTextEditor.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -133,9 +148,68 @@
 		EC28409773D1623A1A442A43 /* Palette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Palette.swift"; sourceTree = "<group>"; };
 		102000000000000000000006 /* Rothcold.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Rothcold.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		102000000000000000000016 /* RothcoldUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = RothcoldUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		102000000000000000000301 /* KnowledgeModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeModels.swift"; sourceTree = "<group>"; };
+		102000000000000000000302 /* KnowledgeBase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeBase.swift"; sourceTree = "<group>"; };
+		102000000000000000000303 /* Workspace+Knowledge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+Knowledge.swift"; sourceTree = "<group>"; };
+		102000000000000000000304 /* AgentKnowledgePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentKnowledgePanel.swift"; sourceTree = "<group>"; };
+		102000000000000000000305 /* GitKeysSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GitKeysSection.swift"; sourceTree = "<group>"; };
+		102000000000000000000306 /* KnowledgeBrowseViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeBrowseViews.swift"; sourceTree = "<group>"; };
+		102000000000000000000307 /* KnowledgeConflictView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeConflictView.swift"; sourceTree = "<group>"; };
+		102000000000000000000308 /* KnowledgeDiffView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeDiffView.swift"; sourceTree = "<group>"; };
+		102000000000000000000309 /* KnowledgeEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeEditorView.swift"; sourceTree = "<group>"; };
+		102000000000000000000310 /* KnowledgeImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeImportView.swift"; sourceTree = "<group>"; };
+		102000000000000000000311 /* KnowledgePendingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgePendingViews.swift"; sourceTree = "<group>"; };
+		102000000000000000000312 /* KnowledgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeView.swift"; sourceTree = "<group>"; };
+		102000000000000000000313 /* PairLibraryChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PairLibraryChoice.swift"; sourceTree = "<group>"; };
+		102000000000000000000320 /* ios-knowledge-ui.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ios-knowledge-ui.swift"; sourceTree = "<group>"; };
+		102000000000000000000321 /* PlainTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlainTextEditor.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
+		103000000000000000000301 /* Knowledge */ = {
+			isa = PBXGroup;
+			children = (
+				103000000000000000000302 /* Models */,
+				103000000000000000000303 /* ViewModels */,
+				103000000000000000000304 /* Views */,
+			);
+			path = Knowledge;
+			sourceTree = "<group>";
+		};
+		103000000000000000000302 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000301 /* KnowledgeModels.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		103000000000000000000303 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000302 /* KnowledgeBase.swift */,
+				102000000000000000000303 /* Workspace+Knowledge.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		103000000000000000000304 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				102000000000000000000304 /* AgentKnowledgePanel.swift */,
+				102000000000000000000305 /* GitKeysSection.swift */,
+				102000000000000000000306 /* KnowledgeBrowseViews.swift */,
+				102000000000000000000307 /* KnowledgeConflictView.swift */,
+				102000000000000000000308 /* KnowledgeDiffView.swift */,
+				102000000000000000000309 /* KnowledgeEditorView.swift */,
+				102000000000000000000310 /* KnowledgeImportView.swift */,
+				102000000000000000000311 /* KnowledgePendingViews.swift */,
+				102000000000000000000312 /* KnowledgeView.swift */,
+				102000000000000000000313 /* PairLibraryChoice.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
 		103000000000000000000201 /* AgentPairing */ = {
 			isa = PBXGroup;
 			children = (
@@ -239,6 +313,7 @@
 				B5425F076594E129406EDE70 /* Conversation */,
 				6F3B1709AAFC68C0B477CFFE /* Directory */,
 				B472D117615B216A99CE6C95 /* Inbox */,
+				103000000000000000000301 /* Knowledge */,
 				8B44986BE42FA68AABF16FDB /* Profile */,
 				540F1A8E6C5EB0573CA4C57D /* Settings */,
 				3A2479CD4F84084550333DE3 /* Workspace */,
@@ -461,6 +536,7 @@
 			isa = PBXGroup;
 			children = (
 				102000000000000000000022 /* ios-onboarding-ui.swift */,
+				102000000000000000000320 /* ios-knowledge-ui.swift */,
 				102000000000000000000015 /* ios-workspace-ui.swift */,
 			);
 			path = UITests;
@@ -491,6 +567,7 @@
 				F4197C2D05DB46B2943A34F9 /* FeedbackViews.swift */,
 				70C0D3ED1F5D4003A3316272 /* MeridianIcon.swift */,
 				F31E77CBF17D0F190040DCA9 /* EditName.swift */,
+				102000000000000000000321 /* PlainTextEditor.swift */,
 				102000000000000000000017 /* OrbitalInstruments.swift */,
 				6B922618D77645E9D5AF54EC /* WorkspaceCard.swift */,
 				1ADA68CF1BE4DF3648F0F2E3 /* WorkspaceHeading.swift */,
@@ -637,6 +714,20 @@
 				0E2700246D973F030AA31CBF /* WorkspaceTimestamp.swift in Sources */,
 				4DBE64F646877244CFEA534E /* Palette.swift in Sources */,
 				101000000000000000000005 /* rothcold_mobile.swift in Sources */,
+				101000000000000000000301 /* KnowledgeModels.swift in Sources */,
+				101000000000000000000302 /* KnowledgeBase.swift in Sources */,
+				101000000000000000000303 /* Workspace+Knowledge.swift in Sources */,
+				101000000000000000000304 /* AgentKnowledgePanel.swift in Sources */,
+				101000000000000000000305 /* GitKeysSection.swift in Sources */,
+				101000000000000000000306 /* KnowledgeBrowseViews.swift in Sources */,
+				101000000000000000000307 /* KnowledgeConflictView.swift in Sources */,
+				101000000000000000000308 /* KnowledgeDiffView.swift in Sources */,
+				101000000000000000000309 /* KnowledgeEditorView.swift in Sources */,
+				101000000000000000000310 /* KnowledgeImportView.swift in Sources */,
+				101000000000000000000311 /* KnowledgePendingViews.swift in Sources */,
+				101000000000000000000312 /* KnowledgeView.swift in Sources */,
+				101000000000000000000313 /* PairLibraryChoice.swift in Sources */,
+				101000000000000000000321 /* PlainTextEditor.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -646,6 +737,7 @@
 			files = (
 				101000000000000000000022 /* ios-onboarding-ui.swift in Sources */,
 				101000000000000000000015 /* ios-workspace-ui.swift in Sources */,
+				101000000000000000000320 /* ios-knowledge-ui.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

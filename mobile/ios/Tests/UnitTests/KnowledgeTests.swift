@@ -1,0 +1,139 @@
+import Foundation
+
+extension IOSNoiseHarness {
+    /// View-model rules for Mimir knowledge: the publish state machine, request reuse after a lost
+    /// receipt, import grouping, proposal binding and private key rejection.
+    @MainActor static func knowledgeUnitTests() async throws {
+        try editSessionStates()
+        try importAndDecisions()
+        try await privateKeysStayLocal()
+        try knowledgeVectors()
+        print("Knowledge view-model rules and wire vectors passed")
+    }
+
+    private static func editSessionStates() throws {
+        var ids = ["r1", "r2", "r3", "r4"].makeIterator()
+        let next = { ids.next() ?? "unexpected" }
+        var file = KnowledgeEditSession(library: "lib", path: "work/README.md", commit: "c0", text: "a\n")
+        try verify(file.publish == .published(commit: "c0") && !file.isDirty && file.changes.isEmpty, "opened file is published")
+        try verify(file.beginSave(newID: next) == nil, "nothing to save without a change")
+
+        file.edit(text: "a\nb\n")
+        try verify(file.publish == .unpublished && file.isDirty, "typing makes the file unpublished")
+        let first = file.beginSave(newID: next)
+        try verify(first == .save(request: "r1", library: "lib", base: "c0",
+                                  changes: [.write(path: "work/README.md", content: .inline(text: "a\nb\n"))]), "one save with base and request")
+        try verify(file.beginSave(newID: next) == nil, "no second save while the first is unanswered")
+        file.edit(text: "ignored")
+        try verify(file.text == "a\nb\n", "no edits while a save is unanswered")
+
+        let staged = KnowledgeCall.save(request: "r1", library: "lib", base: "c0",
+                                        changes: [.write(path: "work/README.md", content: .staged(upload: "u1"))])
+        file.sent(staged)
+        file.lostReceipt()
+        try verify(file.receiptLost && file.beginSave(newID: next) == staged, "lost receipt retries the same request and staged changes")
+        file.finish(.saved(library: "other", commit: "x"))
+        try verify(file.receiptLost && file.awaitingReceipt, "an answer for another library is not this save's receipt")
+        try verify(file.beginSave(newID: next) == staged, "still the same request")
+        file.finish(.saved(library: "lib", commit: "c1"))
+        try verify(file.publish == .published(commit: "c1") && file.base == "c1" && !file.isDirty && !file.awaitingReceipt,
+                   "saved file is published at the new commit")
+
+        file.edit(path: "archive/README.md")
+        try verify(file.changes == [.move(from: "work/README.md", to: "archive/README.md")], "rename without text change is one move")
+        file.edit(text: "c\n")
+        let moved = file.beginSave(newID: next)
+        try verify(moved == .save(request: "r2", library: "lib", base: "c1", changes: [
+            .move(from: "work/README.md", to: "archive/README.md"), .write(path: "archive/README.md", content: .inline(text: "c\n")),
+        ]), "a new change gets a new request ID")
+        file.rejected()
+        try verify(!file.awaitingReceipt && file.publish == .unpublished, "a rejection keeps the unpublished change")
+        _ = file.beginSave(newID: next)
+        file.finish(.needsResolution(library: "lib", pending: "p1"))
+        try verify(file.publish == .needsResolution(pending: "p1") && !file.awaitingReceipt, "a conflicting base needs resolution")
+        file.edit(text: "d\n")
+        try verify(file.publish == .needsResolution(pending: "p1") && file.beginSave(newID: next) == nil,
+                   "needs resolution stays distinct and does not save again")
+
+        var created = KnowledgeEditSession(library: "lib", directory: "notes", base: nil)
+        try verify(created.publish == .unpublished && created.path == "notes/untitled.md", "new file starts unpublished")
+        created.edit(text: "hello\n", path: "notes/hello.md")
+        try verify(created.beginSave(newID: { "n1" }) == .save(request: "n1", library: "lib", base: nil,
+                                                                changes: [.write(path: "notes/hello.md", content: .inline(text: "hello\n"))]),
+                   "a new file in an empty library has no base")
+
+        var doomed = KnowledgeEditSession(library: "lib", path: "old.md", commit: "c5", text: "x")
+        try verify(doomed.beginSave(delete: true, newID: { "d1" }) == .save(request: "d1", library: "lib", base: "c5",
+                                                                             changes: [.delete(path: "old.md")]), "delete is one save")
+        doomed.finish(.saved(library: "lib", commit: "c6"))
+        try verify(!doomed.isPublishedFile && doomed.publish == .published(commit: "c6"), "deleted file leaves the library")
+    }
+
+    private static func importAndDecisions() throws {
+        let entries: [KnowledgeImportEntry] = [
+            .init(path: "work/README.md", action: .add, rule: nil),
+            .init(path: "archive/README.md", action: .add, rule: .unresolvedLink),
+            .init(path: "README.md", action: .skip, rule: .collision),
+            .init(path: "Readme.md", action: .skip, rule: .caseCollision),
+            .init(path: "photo.jpg", action: .skip, rule: .binary),
+            .init(path: "empty", action: .skip, rule: .emptyDirectory),
+        ]
+        let summary = KnowledgeImportSummary(entries)
+        try verify(summary.added.map(\.path) == ["work/README.md"] && summary.unresolvedLinks.map(\.path) == ["archive/README.md"]
+                   && summary.collisions.count == 2 && summary.skipped.map(\.path) == ["photo.jpg", "empty"],
+                   "import preview groups files, collisions, links and skipped entries")
+
+        let first = KnowledgeProposalDecision.next(id: "p", proposal: "b", current: "m1", approve: true, previous: nil, newID: { "d1" })
+        try verify(first.call == .decideProposal(request: "d1", id: "p", proposal: "b", current: "m1", approve: true), "decision binds commits")
+        let retried = KnowledgeProposalDecision.next(id: "p", proposal: "b", current: "m1", approve: true, previous: first, newID: { "d2" })
+        try verify(retried.request == "d1", "a lost decision retries with the same request")
+        let moved = KnowledgeProposalDecision.next(id: "p", proposal: "b", current: "m2", approve: true, previous: first, newID: { "d3" })
+        try verify(moved.request == "d3" && moved.current == "m2", "a moved baseline is a new decision")
+        let rejected = KnowledgeProposalDecision.next(id: "p", proposal: "b", current: "m1", approve: false, previous: first, newID: { "d4" })
+        try verify(rejected.request == "d4", "a different decision is a new request")
+
+        let groups = knowledgeLibraryGroups(libraries: [
+            .init(id: "a", kind: .agent, name: "old", bound: false, head: nil, updatedAt: nil, cloneUrl: ""),
+            .init(id: "g", kind: .global, name: "Global", bound: false, head: nil, updatedAt: nil, cloneUrl: ""),
+            .init(id: "b", kind: .agent, name: "now", bound: true, head: nil, updatedAt: nil, cloneUrl: ""),
+        ])
+        try verify(groups.global.map(\.id) == ["g"] && groups.current.map(\.id) == ["b"] && groups.unbound.map(\.id) == ["a"],
+                   "libraries split into global, current Agent and unbound")
+    }
+
+    @MainActor private static func privateKeysStayLocal() async throws {
+        let openssh = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----\n"
+        for input in [openssh, "-----BEGIN EC PRIVATE KEY-----", "openssh-key-v1 pasted body"] {
+            try verify(GitKeyInput.problem(input) == "This is a private key. Upload only the .pub public key.", "reject private key input")
+        }
+        try verify(GitKeyInput.problem("  \n") != nil && GitKeyInput.problem("ssh-ed25519 AAAAC3Nza laptop") == nil, "public key input")
+        let suite = "org.rothcold.agent.ios-knowledge-\(UUID().uuidString.lowercased())"
+        guard let preferences = UserDefaults(suiteName: suite) else { throw CheckFailed(description: "Disposable preferences") }
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(store: FixtureCredentialStore(), preferences: preferences,
+                                  officialConfig: OfficialServerConfig(info: [:], environment: [:]))
+        let added = await workspace.addGitKey(openssh)
+        try verify(!added && workspace.knowledge.keyRequest == nil && workspace.knowledge.keyNotice != nil,
+                   "a private key is refused before any request is prepared")
+    }
+
+    private static func knowledgeVectors() throws {
+        let url = URL(filePath: "server/noise-protocol/vectors/host-knowledge-v1.json")
+        guard let vectors = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [[String: Any]]],
+              let requests = vectors["requests"], let outcomes = vectors["outcomes"] else { throw CheckFailed(description: "Missing knowledge vectors") }
+        let save = try JSONSerialization.jsonObject(with: knowledgeRequest(call: .save(
+            request: "00000000-0000-4000-8000-0000000000c1", library: "00000000-0000-4000-8000-0000000000a1", base: nil,
+            changes: [.write(path: "README.md", content: .inline(text: "# 发布规范\n"))]))) as? NSDictionary
+        guard let expected = requests.first(where: { $0["type"] as? String == "knowledge_save" }) else {
+            throw CheckFailed(description: "Missing save vector")
+        }
+        try verify(save?.isEqual(to: expected) == true, "Swift save call matches the wire vector")
+        let status = try JSONDecoder().decode(ServiceStatus.self, from: JSONSerialization.data(withJSONObject: outcomes[0]))
+        try verify(status.capabilities.contains(.knowledgeBaseV1), "knowledge capability decodes")
+        for outcome in outcomes.dropFirst() {
+            _ = try knowledgeOutcome(json: JSONSerialization.data(withJSONObject: outcome))
+        }
+        try verify((try? knowledgeOutcome(json: JSONSerialization.data(withJSONObject: outcomes[0]))) == nil,
+                   "a non-knowledge outcome is not accepted as knowledge")
+    }
+}
