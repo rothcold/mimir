@@ -420,6 +420,13 @@ impl Authority for HostAuthority {
                 access.library,
             )
             .await;
+            close_merged(
+                &self.state,
+                &self.knowledge,
+                current.account,
+                access.library,
+            )
+            .await;
         }
         if let Some(binding) = proposals {
             let account = current.account;
@@ -485,6 +492,40 @@ pub async fn refresh_links(
                 .rebuild_knowledge_links(account, library, commit.as_deref(), &found)
         })
         .await;
+}
+
+/// Closes conflict items whose candidate the formal branch now contains. The item ends only
+/// when the server sees the merge on `main`, never because a branch was pushed elsewhere.
+pub async fn close_merged(
+    state: &HostedState,
+    knowledge: &Knowledge,
+    account: rothcold_host_store::AccountId,
+    library: Uuid,
+) {
+    let repo = knowledge.repo(account.as_uuid(), library);
+    let Ok(Some(head)) = repo.head().await else {
+        return;
+    };
+    let Ok(open) = state
+        .run(move |host| host.store().open_knowledge_conflicts(account, library))
+        .await
+    else {
+        return;
+    };
+    let mut merged = Vec::new();
+    for (id, candidate) in open {
+        if let Some(candidate) = super::repo::Oid::parse(&candidate)
+            && repo.is_ancestor(&candidate, &head).await.unwrap_or(false)
+        {
+            merged.push(id);
+        }
+    }
+    if !merged.is_empty() {
+        let head = head.to_string();
+        let _ = state
+            .run(move |host| host.store().close_merged_conflicts(account, &merged, &head))
+            .await;
+    }
 }
 
 /// Removes a stale socket path left by a previous process, never another kind of file.

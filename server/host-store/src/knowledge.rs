@@ -626,6 +626,39 @@ impl Store {
         }
     }
 
+    /// Open conflict items of a library and their candidate commits.
+    pub fn open_knowledge_conflicts(
+        &mut self,
+        account: AccountId,
+        library: Uuid,
+    ) -> Result<Vec<(Uuid, String)>> {
+        self.knowledge_enabled()?;
+        self.transaction(account, |tx| {
+            Ok(tx
+                .query("SELECT id,candidate FROM host_knowledge_pending WHERE library=$1 AND kind='conflict' AND state IN ('open','draft')", &[&library])?
+                .into_iter()
+                .map(|r| (r.get(0), r.get(1)))
+                .collect())
+        })
+    }
+
+    /// Advanced path (D11): the owner merged the candidate locally and pushed `main`.
+    pub fn close_merged_conflicts(
+        &mut self,
+        account: AccountId,
+        ids: &[Uuid],
+        head: &str,
+    ) -> Result<()> {
+        self.knowledge_enabled()?;
+        self.transaction(account, |tx| {
+            tx.execute(
+                "UPDATE host_knowledge_pending SET state='published',result=$2,updated_at=$3 WHERE id=ANY($1) AND state IN ('open','draft')",
+                &[&ids, &head, &now()],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn knowledge_keys(&mut self, scope: &DeviceScope) -> Result<Vec<Key>> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {
