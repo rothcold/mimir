@@ -1,0 +1,32 @@
+#!/bin/sh
+# Nightly backup to restic, run as the rothcold-host user.
+# 1. Dump the database. 2. Back up the dump, the server data directory and the
+# settings. 3. Keep 30 daily snapshots and delete everything older from the
+# repository. 4. Copy the deletion ledger, which is never part of a snapshot.
+#
+# The dump comes before the files: every attachment the dump refers to is in the
+# file snapshot. A file removed between the two steps belongs to a deleted
+# account, which the ledger deletes again after a restore.
+set -eu
+umask 077
+home=${ROTHCOLD_HOME:-$HOME/rothcold}
+set -a
+. "$home/backup.env"
+set +a
+export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$home/secrets/restic-password}"
+
+staging="$home/backup-staging"
+rm -rf "$staging"
+mkdir "$staging"
+trap 'rm -rf "$staging"' EXIT INT TERM
+
+podman exec rothcold-postgres sh -c 'PGPASSWORD="$(cat /run/secrets/rothcold-pg-app)" exec pg_dump --host=/var/run/postgresql --username=rothcold_host --format=custom --no-owner --no-privileges rothcold' >"$staging/rothcold.pgdump"
+
+state=$(podman volume inspect --format '{{.Mountpoint}}' rothcold-host-state)
+# podman unshare: read the files that belong to the container's user.
+podman unshare restic backup --quiet --tag rothcold \
+    --exclude "$state/data/.host-health.sock" \
+    "$staging" "$state/data" "$home/host.env" "$home/web.env" "$home/web.json"
+podman unshare restic forget --quiet --tag rothcold --keep-daily 30 --prune --max-unused 0
+
+"$home/bin/rothcold-ledger-sync"

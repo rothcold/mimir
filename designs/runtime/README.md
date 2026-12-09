@@ -34,7 +34,7 @@ Web 的 [桌面连接详情](web/connected-hermes-light.webp) 和 [窄屏连接�
 
 ## 先前基线执行结果
 
-使用 Node `24.13.0`、项目 pnpm `10.33.0`，Rust 工具链目录通过 `dirname "$(rustup which cargo)"` 加入 `PATH`。所有网络测试都使用隔离的本地测试数据，未启动个人 Hermes 或连接生产服务。
+使用 Node `26.14.0`、项目 pnpm `10.33.0`，Rust 工具链目录通过 `dirname "$(rustup which cargo)"` 加入 `PATH`。所有网络测试都使用隔离的本地测试数据，未启动个人 Hermes 或连接生产服务。
 
 | 检查 | 结果 |
 | :--- | :--- |

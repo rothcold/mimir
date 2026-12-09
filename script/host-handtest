@@ -199,8 +199,8 @@ def init(args):
             "Manifest differs from the explicitly approved commit")
     require(approved["files"] == stage_files(args.bundle), "Bundle failed approved staged artifact hashes")
     require(args.node.is_absolute() and args.node.is_file() and os.access(args.node, os.X_OK),
-            "Supply an absolute tested Node 24.13.0 executable path")
-    require(capture([args.node, "--version"]) == "v24.13.0", "Expected Node v24.13.0")
+            "Supply an absolute tested Node 26.14.0 executable path")
+    require(capture([args.node, "--version"]) == "v26.14.0", "Expected Node v26.14.0")
     ingress, peer = LOOPBACK, LOOPBACK
     if args.lan_bind or args.lan_peer:
         require(args.lan_bind and args.lan_peer and args.lan_bind != args.lan_peer and

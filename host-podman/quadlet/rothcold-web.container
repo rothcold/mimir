@@ -1,0 +1,31 @@
+[Unit]
+Description=Rothcold Web edge
+After=rothcold-host.service
+
+[Container]
+ContainerName=rothcold-web
+# Follows the newest Node 26 release through podman auto-update.
+Image=docker.io/library/node:26-trixie-slim
+AutoUpdate=registry
+# Host networking: the edge listens on 127.0.0.1 and forwards /noise/official
+# to the server's loopback browser listener.
+Network=host
+User=node
+Volume=%h/rothcold/releases/current/web:/app:ro
+Volume=%h/rothcold/releases/previous/web/dist:/previous:ro
+Volume=%h/rothcold/web.json:/etc/rothcold/web.json:ro
+EnvironmentFile=%h/rothcold/web.env
+Environment=ROTHCOLD_WEB_CONFIG=/etc/rothcold/web.json
+Environment=ROTHCOLD_WEB_PREVIOUS_DIST=/previous
+Exec=node /app/server.mjs
+ReadOnly=true
+Tmpfs=/tmp
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target

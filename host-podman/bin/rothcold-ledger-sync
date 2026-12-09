@@ -1,0 +1,11 @@
+#!/bin/sh
+# Copy the deletion ledger off the server, run as the rothcold-host user.
+# A restore needs a ledger that is newer than the restored backup.
+set -eu
+home=${ROTHCOLD_HOME:-$HOME/rothcold}
+set -a
+. "$home/backup.env"
+set +a
+state=$(podman volume inspect --format '{{.Mountpoint}}' rothcold-host-state)
+podman unshare sh -c '[ ! -e "$1" ] || exec rclone copyto --checksum "$1" "$2"' \
+    sh "$state/ledger/deleted-accounts" "$ROTHCOLD_LEDGER_REMOTE/deleted-accounts"

@@ -1,0 +1,17 @@
+# Hosted Rothcold server image. Build context: one unpacked release directory
+# from script/host-release (it contains rothcold-agent and LICENSE).
+FROM docker.io/library/debian:trixie-slim
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ca-certificates libsqlite3-0 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 rothcold \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /var/lib/rothcold --shell /usr/sbin/nologin rothcold \
+    && install -d -o 10001 -g 10001 -m 0700 /var/lib/rothcold /var/lib/rothcold/data /var/lib/rothcold/ledger
+
+COPY --chmod=0755 rothcold-agent /usr/local/bin/rothcold-agent
+COPY --chmod=0644 LICENSE /usr/share/doc/rothcold-agent/LICENSE
+
+USER 10001:10001
+WORKDIR /var/lib/rothcold
+ENTRYPOINT ["/usr/local/bin/rothcold-agent"]
