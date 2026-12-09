@@ -61,6 +61,7 @@
 		101000000000000000000301 /* KnowledgeModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000301 /* KnowledgeModels.swift */; };
 		101000000000000000000302 /* KnowledgeBase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000302 /* KnowledgeBase.swift */; };
 		101000000000000000000303 /* Workspace+Knowledge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000303 /* Workspace+Knowledge.swift */; };
+		101000000000000000000304 /* AgentKnowledgePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000304 /* AgentKnowledgePanel.swift */; };
 		101000000000000000000305 /* GitKeysSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000305 /* GitKeysSection.swift */; };
 		101000000000000000000306 /* KnowledgeBrowseViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000306 /* KnowledgeBrowseViews.swift */; };
 		101000000000000000000307 /* KnowledgeConflictView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000307 /* KnowledgeConflictView.swift */; };
@@ -69,6 +70,7 @@
 		101000000000000000000310 /* KnowledgeImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000310 /* KnowledgeImportView.swift */; };
 		101000000000000000000311 /* KnowledgePendingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000311 /* KnowledgePendingViews.swift */; };
 		101000000000000000000312 /* KnowledgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000312 /* KnowledgeView.swift */; };
+		101000000000000000000313 /* PairLibraryChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000313 /* PairLibraryChoice.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -147,6 +149,7 @@
 		102000000000000000000301 /* KnowledgeModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeModels.swift"; sourceTree = "<group>"; };
 		102000000000000000000302 /* KnowledgeBase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeBase.swift"; sourceTree = "<group>"; };
 		102000000000000000000303 /* Workspace+Knowledge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+Knowledge.swift"; sourceTree = "<group>"; };
+		102000000000000000000304 /* AgentKnowledgePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentKnowledgePanel.swift"; sourceTree = "<group>"; };
 		102000000000000000000305 /* GitKeysSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GitKeysSection.swift"; sourceTree = "<group>"; };
 		102000000000000000000306 /* KnowledgeBrowseViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeBrowseViews.swift"; sourceTree = "<group>"; };
 		102000000000000000000307 /* KnowledgeConflictView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeConflictView.swift"; sourceTree = "<group>"; };
@@ -155,6 +158,7 @@
 		102000000000000000000310 /* KnowledgeImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeImportView.swift"; sourceTree = "<group>"; };
 		102000000000000000000311 /* KnowledgePendingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgePendingViews.swift"; sourceTree = "<group>"; };
 		102000000000000000000312 /* KnowledgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeView.swift"; sourceTree = "<group>"; };
+		102000000000000000000313 /* PairLibraryChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PairLibraryChoice.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -188,6 +192,7 @@
 		103000000000000000000304 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				102000000000000000000304 /* AgentKnowledgePanel.swift */,
 				102000000000000000000305 /* GitKeysSection.swift */,
 				102000000000000000000306 /* KnowledgeBrowseViews.swift */,
 				102000000000000000000307 /* KnowledgeConflictView.swift */,
@@ -196,6 +201,7 @@
 				102000000000000000000310 /* KnowledgeImportView.swift */,
 				102000000000000000000311 /* KnowledgePendingViews.swift */,
 				102000000000000000000312 /* KnowledgeView.swift */,
+				102000000000000000000313 /* PairLibraryChoice.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -705,6 +711,7 @@
 				101000000000000000000301 /* KnowledgeModels.swift in Sources */,
 				101000000000000000000302 /* KnowledgeBase.swift in Sources */,
 				101000000000000000000303 /* Workspace+Knowledge.swift in Sources */,
+				101000000000000000000304 /* AgentKnowledgePanel.swift in Sources */,
 				101000000000000000000305 /* GitKeysSection.swift in Sources */,
 				101000000000000000000306 /* KnowledgeBrowseViews.swift in Sources */,
 				101000000000000000000307 /* KnowledgeConflictView.swift in Sources */,
@@ -713,6 +720,7 @@
 				101000000000000000000310 /* KnowledgeImportView.swift in Sources */,
 				101000000000000000000311 /* KnowledgePendingViews.swift in Sources */,
 				101000000000000000000312 /* KnowledgeView.swift in Sources */,
+				101000000000000000000313 /* PairLibraryChoice.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
