@@ -485,9 +485,10 @@ impl Fixture {
             }
             Request::AgentConnection {} => {
                 let bound = self.agent.is_some();
-                let waiting = self.pairing.as_ref().is_some_and(|pairing| {
-                    pairing.status == Some(v1::AgentPairProgress::Waiting)
-                });
+                let waiting = self
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|pairing| pairing.status == Some(v1::AgentPairProgress::Waiting));
                 let presence = match (bound, self.last_seen) {
                     (true, Some(_)) => v1::AgentPresence::Connected,
                     (true, None) => v1::AgentPresence::Connecting,
@@ -546,7 +547,12 @@ impl Fixture {
                     });
                     Outcome::Ok
                 }
-                _ => return Ok(Dispatch::Error(ErrorCode::Conflict, "Pairing request changed")),
+                _ => {
+                    return Ok(Dispatch::Error(
+                        ErrorCode::Conflict,
+                        "Pairing request changed",
+                    ));
+                }
             },
             Request::AgentPairProgress { user_code } => match &self.pairing {
                 Some(Pairing {
@@ -564,7 +570,12 @@ impl Fixture {
                     pairing.status = Some(v1::AgentPairProgress::Denied);
                     Outcome::Ok
                 }
-                _ => return Ok(Dispatch::Error(ErrorCode::Conflict, "Pairing already settled")),
+                _ => {
+                    return Ok(Dispatch::Error(
+                        ErrorCode::Conflict,
+                        "Pairing already settled",
+                    ));
+                }
             },
             Request::Categories { .. } => Outcome::Categories {
                 page: page(vec![Category {
