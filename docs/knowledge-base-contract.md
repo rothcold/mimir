@@ -1,0 +1,151 @@
+# Mimir 知识库契约（D5–D12）
+
+状态：提议，待用户确认（[开发计划](knowledge-base-plan.md)阶段 0）。未实现，不授权部署。只用于官方 Hosted。D1–D4 见 [ADR 0003](adr/0003-knowledge-git-entry.md)。用户确认后，本文按决定改写，并补 Noise 类型、向量和 `/integration/v1/knowledge` 的完整请求与结果。
+
+固定 Hermes 指 [README](../README.md) 中的修订 `caafe5389ae585ef77387a962aee05b1bcf17029`。本文引用的 Hermes 文件和行号都在该修订上核对过。
+
+## D5：检索
+
+约束：中文、日文正文的检索必须可用；现有代码没有 FTS 或 tsvector；Git 正式分支是唯一事实来源；索引滞后不能显示为「没有这份资料」。
+
+| 选项                                                           | 判断                                                                                                                                                          |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A. 每次检索直接对正式提交运行 `git grep`（建议）               | 按字节做固定字符串匹配，不依赖分词和 locale；结果总是对应正式提交，没有索引滞后；不在 PostgreSQL 中复制正文                                                   |
+| B. PostgreSQL `pg_trgm`：把正式树的文本复制到表中，建 GIN 索引 | 要复制全部正文并维护索引；PostgreSQL 17 文档说明，模式中提取不出三元组时退化为全索引扫描，而两个汉字的查询词很常见；CJK 字符是否算单词字符取决于数据库 locale |
+| C. PostgreSQL `tsvector`（`simple` 配置）                      | 不切分没有空格的 CJK 文本，子串查不到。未在本机实测                                                                                                           |
+| D. 服务端内嵌检索库（例如 Tantivy 加 CJK 二元切分）            | 新依赖和新索引目录，要处理滞后和重建                                                                                                                          |
+| E. `zhparser`、`pg_bigm` 等扩展                                | 官方 `postgres:17` 镜像不带，排除                                                                                                                             |
+
+实测（2026-12-09，macOS，Apple Git 2.54.0）：生成 5,006 个合成文件，共 22.8 MB 的中、日、英文混合文本；其中 6 个文件含探测词，其余是不含探测词的填充文本。提交后对 `HEAD` 运行 `LC_ALL=C git grep -l -F -i -e <词> HEAD`。
+
+| 查询                               | 命中                                  | 耗时                   |
+| ---------------------------------- | ------------------------------------- | ---------------------- |
+| `发布`（2 字）                     | `archive/README.md`、`work/README.md` | 126 ms（首次，冷缓存） |
+| `规范`、`回归测试`、`排查记录`     | 各 1 个正确文件                       | 99–113 ms              |
+| `提议`、`デプロイ`、`本番`、`東京` | 各 1 个正确文件                       | 24–26 ms               |
+| `staging`、`STAGING`               | 同一文件（ASCII 不区分大小写）        | 23 ms                  |
+| `Git 推送`（含空格）               | 1 个正确文件                          | 22 ms                  |
+| `版`（1 字）                       | 3 个正确文件                          | 23 ms                  |
+| `--all-match -e 发布 -e 回归测试`  | 只有 `work/README.md`                 | 未计时                 |
+
+全部命中正确，没有误报和漏报。生产环境的 git（Debian trixie 2.47.3）尚未在 Linux 上复测。
+
+未完成：B 的实测没有运行。本机没有 Docker，也没有 PostgreSQL；下载的 PostgreSQL 17 二进制被本机的执行权限拦截。如需比较 B，要在 Linux 的 `postgres:17`（`en_US.utf8`）上运行同一语料。建议 A 不依赖这个结果。
+
+建议：
+
+- 正文检索：`git grep -F -i -z --all-match -e <词1> -e <词2> … <正式提交>`。用户输入按空白切分，多个词按文件取「与」。只对 ASCII 做大小写折叠；不折叠全角与半角，不做简繁转换。
+- 文件名和路径检索：服务端对 `git ls-tree -r -z --name-only <正式提交>` 的结果做子串匹配（Unicode 小写）。
+- 排序：路径命中在前，其后按命中行数。每页最多 50 条；摘要不超过 200 字符。单次检索超过 3 秒就终止，返回 `limit`。
+- 每条结果带库、路径、提交号和行号。
+- 检索没有滞后。PRD 中的「索引尚未就绪」状态保留给附件关联（D10）：崩溃或恢复后重建期间使用。
+
+## D6：Agent 工具形状
+
+- 新工具 `mimir_knowledge`，独立工具集 `mimir_knowledge`。插件静态注册，`check_fn` 只在 Hosted 且服务端 `hello` 回答已启用时为真。`mimir_workspace` 的规则不变。
+- 新路由：`POST /integration/v1/knowledge`（JSON，`{"op": …}`）和 `POST /integration/v1/knowledge/attachment`（流式返回附件字节）。沿用现有 integration 的 Host、HTTPS、无重定向、无查询串和 `Cache-Control: no-store` 规则。
+- 操作：阶段 B 为 `hello`、`libraries`、`list`、`search`、`read`、`attachment`；阶段 C 增加 `register_key`、`stage_conflict`。
+- 结果状态：`ok`（`items` 可以为空，表示无结果）、`forbidden`（该库或附件无权限）、`disabled`（服务端未开启或用户已收回 Agent 的知识库访问）、`not_ready`（附件关联正在重建）。凭据无效仍是 HTTP 401，不是结果状态。
+- 游标：不透明，服务端签名，绑定账号、授权代次、知识库访问代次、库、提交号和操作。换绑、轮换或撤销后返回 `cursor_expired`。
+
+鉴权与计划不一致，须确认。计划写「按授权代次和连接鉴权」。固定 Hermes 可以在独立的工作进程中运行 cron 任务：`cron/scheduler.py` 的 `_launch_external_cron_worker` 启动 `python -m cron.scheduler --external-worker-file …`，见 `cron/worker_bootstrap.py`。这类进程没有 Gateway 中 adapter 的活连接。进程外发送现在用 `push_only` 连接（`hermes-adapter/mimir/adapter.py` 的 `standalone_send`），而 PRD 不允许纯推送连接访问知识库。如果在工作进程中新建普通连接，又会替换 Gateway 的连接，打断聊天。
+
+建议：知识库路由只用 `Authorization: Bearer <integration token>` 鉴权，检查当前授权代次和知识库访问状态，不要求连接 ID，也不要求 claim。工具在任一进程中都从 Hosted 配对存储读取令牌，与 `standalone_send` 相同，但不建立任何连接。这个令牌本来就是 Agent 的凭据，所以没有扩大信任边界。轮换或断开后令牌失效；收回知识库访问后结果为 `disabled`。
+
+## D7：使用提示的注入位置
+
+结论：固定 Hermes 可以逐条附加独立上下文，不改原话。KB-04 的验收方式不需要调整。
+
+| 证据（`caafe538`）                                              | 内容                                                                                                                            |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `gateway/platforms/event.py:109-110`                            | `MessageEvent.channel_prompt`：「Per-channel ephemeral system prompt; applied at API call time, never persisted to transcript」 |
+| `gateway/run_turn_runner.py:1268-1287`                          | `_combined_ephemeral_prompt` 把平台上下文、本事件的 `channel_prompt` 和 `channel_overrides` 拼成临时系统提示                    |
+| `agent/turn_context.py:1450-1458`、`agent/system_prompt.py:806` | 临时系统提示只在调用 API 时加入；`messages` 不变；不进入缓存的系统提示                                                          |
+| `agent/title_generator.py:332`                                  | `build_title_input` 只用用户原话，不读 `channel_prompt`                                                                         |
+| `gateway/session_envelope.py:28`、`:167-169`                    | 原生准入保存 `channel_prompt`，只校验它是字符串                                                                                 |
+| `gateway/run_agent_cache.py:766-790`                            | 人发的消息记录本条的 `channel_prompt`；内部事件沿用该会话上一条人发消息的值                                                     |
+| `gateway/platform_registry.py:92-95`                            | 另一选项 `platform_hint_tool_notes`：静态文字，按工具集加入每会话只构建一次的系统提示                                           |
+
+建议：
+
+- 服务端在 claim 返回的消息行中增加 `"knowledge": true`，只在能力开启且 Agent 有知识库访问时出现。
+- adapter 在 `claim_event` 中据此设置 `channel_prompt` 为一段固定的 Mimir 使用提示。提示不含目录、摘要、正文、链接或凭据。
+- 不用 `platform_hint_tool_notes`：它在会话开始时固定，收回访问后仍会留在该会话的系统提示中。
+
+已知行为：
+
+- 原生准入记录（Hermes 本地）会保存这段固定文字。
+- `agent/agent_init.py:1046-1048` 会打印临时提示的前 60 个字符。
+- 内部事件沿用会话上次的提示，所以收回访问后，下一条人发消息之前的内部事件仍可能带着提示。提示不授予权限；工具调用仍由服务端拒绝。
+- 运行时证明放在 `script/test-host-e2e`（Linux）：真实 Gateway 中提示每次只出现一次，且不进入会话记录。
+
+## D8：Agent 密钥的本机保存和使用
+
+- 算法：Ed25519。adapter 用 `cryptography` 生成密钥。`cryptography==50.0.2` 是固定 Hermes 的核心直接依赖（Hermes `pyproject.toml` 第 117 行），adapter 不需要新依赖，wheel 声明的依赖不变。
+- 文件：`$HERMES_HOME/rothcold-connect/knowledge/` 目录权限 0700，沿用配对存储的属主和权限检查。其中有 `id_ed25519`（0600，OpenSSH 格式私钥）、`id_ed25519.pub`、`known_hosts`（服务端主机公钥，来自已认证的 `hello`）和 `request.json`（`request_id` 与公钥指纹）。私钥只写这个文件。
+- Agent 使用：工具的 `hello` 结果给出 clone 命令，例如：
+
+  `git clone -c core.sshCommand='ssh -F /dev/null -i <私钥路径> -o IdentitiesOnly=yes -o UserKnownHostsFile=<known_hosts 路径> -o StrictHostKeyChecking=yes' ssh://git@<主机>:<端口>/<库 UUID>.git`
+
+  模型只看到路径，看不到私钥。Agent 主机需要系统的 `ssh` 和 `git`。
+
+- 限制：Agent 的终端工具与 adapter 是同一系统用户，能读这个文件。Mimir 不能阻止，只保证 Mimir 自己不读取、不传输、不记录私钥。
+- 全站公钥表：放在 `rothcold_host` 下单独版本化的控制 schema。唯一键是公钥本体的 SHA-256，忽略注释。
+  - 用户删除自己的公钥：删除该行，之后可以重新添加。
+  - Agent 公钥被撤销：保留指纹墓碑，同一把钥永远不能再登记。
+  - 恢复备份：Agent 公钥全部改为墓碑；用户公钥全部删除。
+  - 每个登记请求带唯一 `request_id`；回执丢失后重试返回原结果。
+- 接受的类型：Agent 只接受 `ssh-ed25519`。用户接受 `ssh-ed25519`、`sk-ssh-ed25519@openssh.com`、`ecdsa-sha2-nistp256` 和不少于 3072 位的 `ssh-rsa`。客户端和服务端都拒绝含 `PRIVATE KEY` 或 `openssh-key-v1` 的输入。
+
+## D9：控制消息
+
+- claim 可返回新的控制行 `{"knowledge_key": true, "request_id": "<uuid>", "reason": "initial"|"regenerate"}`。
+- 只发给已经调用过 `hello` 并声明 `knowledge_v1` 的连接。原因：现有 adapter 把不认识的 claim 行当作消息，调用 `admit(row)` 并读取 `row['chat']`（`adapter.py:461`），会反复出错。旧 adapter 不调用 `hello`，所以不会收到，请求保持等待。
+- 服务端为每个授权保存至多一条未完成的请求。60 秒内没有回报就在下一次 claim 时重发。`regenerate` 生成新的 `request_id`，并在同一事务中撤销旧公钥。
+- adapter 按 `request_id` 幂等：同一请求重复收到时，重报已保存的同一公钥，不重新生成。
+- 服务端只接受当前授权代次中与未完成请求匹配的 `register_key`。迟到的回报、已换绑 Agent 的回报和过期请求都返回 `stale`，不改变当前授权。
+- 控制行不占用消息队列；聊天投递不等待密钥登记。
+
+## D10：附件引用语法和关联
+
+- 引用语法：文本中的 `mimir://attachment/<uuid>`，通常写成 Markdown 链接或图片的目标。服务端只识别这一种精确格式。
+- 上传：Noise `Upload` 增加用途 `knowledge`，并带目标库。`host_attachments` 的 `purpose` 增加 `knowledge`，新增 `library` 列（迁移 009）。在关联生效前，附件处于暂存状态。
+- 关联：每次正式分支更新后，从正式树派生（库、路径、附件）关联。只有满足以下两条的引用才是有效关联：附件属于同一账号，用途为 `knowledge`，上传时选定的库就是这座库；引用出现在该库正式树的某个文件中。聊天附件、别的库的附件和猜出的 ID 都不构成关联，编辑器把它们显示为无效引用。
+- 读取：Agent 调用 `attachment {library, path, attachment}`。服务端检查当前正式提交中存在这条关联，且该身份能读这座库。旧提交、提议分支和工作分支都不授予读取权限。
+- 配额：沿用工作区总量 1 GiB（计入知识库附件）和单文件 25 MiB。
+- 与计划不一致，须确认：计划写「复用 24 小时孤立回收规则」，但 `docs/host-runtime-runbook.md` 第 68 行说明 Hosted 的这项回收仍是 M4 工作，尚未实现。建议在阶段 B 为知识库附件单独实现回收：从未关联的暂存上传超过 24 小时后删除；关联后又被移除引用超过 30 天后删除。30 天内用户若用 Git 恢复引用，读取权限随之恢复。
+
+## D11：合并和冲突计算位置
+
+- 三方合并只在服务端计算，使用 `git merge-tree --write-tree --merge-base`（Debian trixie 的 git 2.47.3 支持）。Web 和 iPhone 只展示结果并提交选择。
+- 编辑器保存带基线提交。基线不是当前正式提交时，服务端先尝试三方合并：无冲突就提交（全局提议仍要用户重新确认新差异）；有冲突就生成待处理项，不覆盖。
+- 冲突暂存（Agent 默认路径）不另设上传格式：
+  1. Agent 把候选提交推到 `work/<身份 ID>/<名称>`；在全局库则推到 `proposals/<身份 ID>/<名称>`。推送按 D4 校验，按 D12 限额。
+  2. Agent 调用 `stage_conflict {library, ref, base, request_id}`。
+  3. 服务端把该提交复制到 `refs/mimir/pending/<待处理 ID>`，然后才返回待处理 ID。之后 Agent 离线或删除分支都不会丢稿。
+- 双端解决：
+  - 服务端按文件给出基线、当前正式版和本次修改的文本（每个不超过单文件上限）。
+  - 客户端提交每个文件的最终文本：不超过 48 KiB 的放在请求 JSON 中；更大的先用 Noise `Upload` 的新用途 `knowledge_text` 暂存，再按 ID 引用。原因是一条 Noise 请求的密文不超过 65,535 字节。
+  - 服务端生成以「正式提交、候选提交」为父的合并提交，按 D4 校验，用比较并交换更新正式分支。
+  - 草稿保存在服务端的待处理项中。期间正式分支再变时，保留草稿，重新计算，用户再确认。
+- 高级路径：Agent 推工作分支，用户在本地解决后以自己的身份推 `main`。服务端确认正式分支包含该候选提交后，才结束待处理项。
+
+## D12：配额
+
+建议的初值如下。阶段 R 压测后可以调整，但调整须记录在本节。
+
+| 项目                               | 上限                                                                                     | 超限时                                                                 |
+| ---------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 单个文本文件                       | 512 KiB（一次 Noise 结果的上限）                                                         | Git：`remote: Mimir: file too large <路径>`；客户端和 adapter：`limit` |
+| 单库正式树                         | 10,000 个文件，正文合计 64 MiB                                                           | 同上，整批拒绝                                                         |
+| 单库磁盘（含历史、提议和工作分支） | 256 MiB                                                                                  | 推送和保存被拒绝；仍可读取和删除                                       |
+| 每账号知识库磁盘合计               | 1 GiB（不含附件）                                                                        | 同上                                                                   |
+| 单次推送                           | pack 32 MiB（`receive.maxInputSize`），最多 1,000 个新提交                               | 整批拒绝                                                               |
+| 单次导入                           | ZIP 32 MiB，解压后 64 MiB，最多 5,000 个条目，压缩比不超过 100:1                         | 预览阶段拒绝，不写入                                                   |
+| 检索                               | 每账号每分钟 60 次（设备和 Agent 分开计数）；每账号同时 2 个；全服务同时 8 个；单次 3 秒 | `rate_limited` 或 `limit`，可退避重试                                  |
+| Git 会话                           | 每账号同时 4 个；全服务同时 32 个；每身份每小时 120 次 fetch 或 push                     | SSH 拒绝并提示稍后重试                                                 |
+| adapter 读取附件                   | 单文件 25 MiB；每账号每天 2 GiB                                                          | `limit`                                                                |
+| 待处理项                           | 每座库最多 50 个未决提议和 20 个冲突项                                                   | 新提议或暂存被拒绝，并说明原因                                         |
+| 公钥                               | 每账号最多 10 把用户公钥；每个 Agent 绑定同时只有 1 把有效公钥                           | `limit`                                                                |
+
+超限结果只说明规则和路径，不回显正文。

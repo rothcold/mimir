@@ -4,7 +4,7 @@
 
 ## 阶段 0：设计与契约
 
-- [ ] D1–D12 已写入 ADR 或契约文档并经用户确认。
+- [ ] D1–D12 已写入 ADR 或契约文档并经用户确认。（未验证：已起草 [ADR 0003](adr/0003-knowledge-git-entry.md) 与[知识库契约](knowledge-base-contract.md)，待用户确认；D5 的 PostgreSQL 对比未在 Linux `postgres:17` 上运行）
 - [ ] 能力默认关闭；关闭时 Status 不宣告知识库能力，Git 入口不监听，adapter 不注册工具。
 - [ ] 自托管 Status 的能力列表不变，`/adapter/*` 契约不变，SQLite 仍为 v8。
 - [ ] Noise 知识库类型和 `host-knowledge-v1.json` 向量已提交，`host_v1.rs` 通过。
