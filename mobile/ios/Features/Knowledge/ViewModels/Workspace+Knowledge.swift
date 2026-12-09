@@ -334,11 +334,16 @@ extension Workspace {
         knowledge.decisionLost = false
         await use { api in
             do {
-                _ = try await api.knowledge(decision.call)
+                let outcome = try await api.knowledge(decision.call)
+                switch (approve, outcome) {
+                case (true, .saved(let library, let commit)) where library == review.library:
+                    knowledge.notice = "Proposal approved and published as \(shortCommit(commit))."
+                case (false, .ok): knowledge.notice = "Proposal rejected. Nothing changed."
+                default: throw APIError.incompatible
+                }
                 knowledge.decision = nil
                 knowledge.proposal = nil
                 knowledge.pop()
-                knowledge.notice = approve ? "Proposal approved and published." : "Proposal rejected. Nothing changed."
                 try await loadPending(api, append: false)
             } catch APIError.rejected(.conflict, _) {
                 knowledge.decision = nil

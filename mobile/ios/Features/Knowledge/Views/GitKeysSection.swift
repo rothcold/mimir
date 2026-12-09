@@ -9,7 +9,6 @@ struct GitKeysSection: View {
     @State private var input = ""
     @State private var choosing = false
     @State private var removing: KnowledgeKey?
-    @FocusState private var focused: Bool
     private var knowledge: KnowledgeBase { workspace.knowledge }
     /// A public key line is short; anything larger is not a `.pub` file.
     private static let fileLimit = 16 * 1024
@@ -20,16 +19,9 @@ struct GitKeysSection: View {
             Text("Add your own Git client's public key. Agent keys are not listed here.")
                 .font(.callout).foregroundStyle(palette.mutedForeground)
             Text("Public key").font(.callout.weight(.semibold)).foregroundStyle(palette.foreground)
-            TextEditor(text: $input)
-                .font(.caption.monospaced())
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .scrollContentBackground(.hidden)
-                .focused($focused)
+            PlainTextEditor(text: $input, palette: palette, accessibilityLabel: "Public key", accessibilityIdentifier: "gitPublicKey")
                 .frame(minHeight: 88)
-                .modifier(InputStyle(palette: palette, focused: focused))
-                .accessibilityLabel("Public key")
-                .accessibilityIdentifier("gitPublicKey")
+                .modifier(InputStyle(palette: palette, focused: false))
             if let message = problem ?? knowledge.keyNotice {
                 MeridianAlert(text: message, tone: .error, palette: palette).accessibilityIdentifier("gitKeyError")
             }
@@ -37,7 +29,6 @@ struct GitKeysSection: View {
                 Button("Choose .pub file") { choosing = true }
                     .buttonStyle(ActionStyle(palette: palette))
                 Button("Add key") {
-                    focused = false
                     Task { if await workspace.addGitKey(input) { input = "" } }
                 }
                 .buttonStyle(ActionStyle(palette: palette, variant: .primary))

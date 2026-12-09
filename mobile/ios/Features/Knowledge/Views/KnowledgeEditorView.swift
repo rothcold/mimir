@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Edits one text file. Typing changes only the local draft; an explicit Save publishes one commit.
 struct KnowledgeEditorView: View {
@@ -7,7 +8,7 @@ struct KnowledgeEditorView: View {
     @State private var changes: [KnowledgeHunk] = []
     @State private var confirmingDelete = false
     @FocusState private var focus: Field?
-    private enum Field { case path, text }
+    private enum Field { case path }
     private var knowledge: KnowledgeBase { workspace.knowledge }
 
     var body: some View {
@@ -26,16 +27,10 @@ struct KnowledgeEditorView: View {
                     .focused($focus, equals: .path)
                     .modifier(InputStyle(palette: palette, focused: focus == .path))
                     .accessibilityIdentifier("knowledgePath")
-                TextEditor(text: Binding(get: { editor.text }, set: { knowledge.editor?.edit(text: $0) }))
-                    .font(.callout.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .scrollContentBackground(.hidden)
-                    .focused($focus, equals: .text)
+                PlainTextEditor(text: Binding(get: { editor.text }, set: { knowledge.editor?.edit(text: $0) }), palette: palette,
+                                accessibilityLabel: "File text", accessibilityIdentifier: "knowledgeText")
                     .frame(minHeight: 280)
-                    .modifier(InputStyle(palette: palette, focused: focus == .text))
-                    .accessibilityLabel("File text")
-                    .accessibilityIdentifier("knowledgeText")
+                    .modifier(InputStyle(palette: palette, focused: false))
             }
             .disabled(editor.awaitingReceipt)
             if editor.isDirty {
@@ -126,7 +121,11 @@ struct KnowledgeEditorView: View {
                         Button("Discard") { knowledge.editor?.discard() }
                             .buttonStyle(ActionStyle(palette: palette))
                     }
-                    Button(editor.receiptLost ? "Retry save" : "Save") { focus = nil; Task { await workspace.saveKnowledge() } }
+                    Button(editor.receiptLost ? "Retry save" : "Save") {
+                        focus = nil
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        Task { await workspace.saveKnowledge() }
+                    }
                         .buttonStyle(ActionStyle(palette: palette, variant: .primary))
                         .disabled(!editor.receiptLost && (editor.changes.isEmpty || editor.awaitingReceipt))
                         .accessibilityIdentifier("knowledgeSave")

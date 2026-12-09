@@ -101,10 +101,10 @@ struct KnowledgeConflictView: View {
         Text(file.kind == .addAdd ? "Both sides added this file." : "The file conflicts as a whole.").font(.callout)
         choiceRow([("Published", .current), ("This change", .candidate)])
         if let editingWhole {
-            TextEditor(text: Binding(get: { editingWhole }, set: { self.editingWhole = $0 }))
-                .font(.caption.monospaced()).scrollContentBackground(.hidden).frame(minHeight: 160)
+            PlainTextEditor(text: Binding(get: { editingWhole }, set: { self.editingWhole = $0 }), palette: palette,
+                            accessibilityLabel: "Resolved text")
+                .frame(minHeight: 160)
                 .modifier(InputStyle(palette: palette, focused: false))
-                .accessibilityLabel("Resolved text")
             Button("Save draft") { Task { await workspace.resolveConflictFile(.content(content: .inline(text: editingWhole))) } }
                 .buttonStyle(ActionStyle(palette: palette, variant: .primary))
         } else {
@@ -128,10 +128,10 @@ struct KnowledgeConflictView: View {
                     choice(index, "Edit", .edited(text: slice(file.currentText, region.current) ?? ""), file)
                 }
                 if case .edited(let text)? = file.choices[index] {
-                    TextEditor(text: Binding(get: { text }, set: { knowledge.conflictFile?.choices[index] = .edited(text: $0) }))
-                        .font(.caption.monospaced()).scrollContentBackground(.hidden).frame(minHeight: 96)
+                    PlainTextEditor(text: Binding(get: { text }, set: { knowledge.conflictFile?.choices[index] = .edited(text: $0) }),
+                                    palette: palette, accessibilityLabel: "Edited text for region \(index + 1)")
+                        .frame(minHeight: 96)
                         .modifier(InputStyle(palette: palette, focused: false))
-                        .accessibilityLabel("Edited text for region \(index + 1)")
                 }
             }
             .padding(.vertical, MeridianSize.space2)

@@ -71,6 +71,7 @@
 		101000000000000000000311 /* KnowledgePendingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000311 /* KnowledgePendingViews.swift */; };
 		101000000000000000000312 /* KnowledgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000312 /* KnowledgeView.swift */; };
 		101000000000000000000313 /* PairLibraryChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000313 /* PairLibraryChoice.swift */; };
+		101000000000000000000321 /* PlainTextEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000321 /* PlainTextEditor.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -159,6 +160,7 @@
 		102000000000000000000311 /* KnowledgePendingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgePendingViews.swift"; sourceTree = "<group>"; };
 		102000000000000000000312 /* KnowledgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeView.swift"; sourceTree = "<group>"; };
 		102000000000000000000313 /* PairLibraryChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PairLibraryChoice.swift"; sourceTree = "<group>"; };
+		102000000000000000000321 /* PlainTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlainTextEditor.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -562,6 +564,7 @@
 				F4197C2D05DB46B2943A34F9 /* FeedbackViews.swift */,
 				70C0D3ED1F5D4003A3316272 /* MeridianIcon.swift */,
 				F31E77CBF17D0F190040DCA9 /* EditName.swift */,
+				102000000000000000000321 /* PlainTextEditor.swift */,
 				102000000000000000000017 /* OrbitalInstruments.swift */,
 				6B922618D77645E9D5AF54EC /* WorkspaceCard.swift */,
 				1ADA68CF1BE4DF3648F0F2E3 /* WorkspaceHeading.swift */,
@@ -721,6 +724,7 @@
 				101000000000000000000311 /* KnowledgePendingViews.swift in Sources */,
 				101000000000000000000312 /* KnowledgeView.swift in Sources */,
 				101000000000000000000313 /* PairLibraryChoice.swift in Sources */,
+				101000000000000000000321 /* PlainTextEditor.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
