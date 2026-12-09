@@ -436,7 +436,12 @@ fn execute(
             user_code,
             generation,
             decision,
+            library,
         } => {
+            // Library choice arrives with the knowledge base; until then it is not accepted.
+            if library.is_some() {
+                return Err(HostedError::Invalid("Knowledge base is not enabled"));
+            }
             store.pair_decide(scope, &user_code, &generation, decision)?;
             Outcome::Ok
         }

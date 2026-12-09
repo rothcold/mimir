@@ -300,6 +300,9 @@ pub enum Request {
         user_code: String,
         generation: String,
         decision: AgentPairDecision,
+        /// Required to allow a pairing when `knowledge_base_v1` is advertised; absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<KnowledgePairChoice>,
     },
     AgentPairProgress {
         user_code: String,
@@ -422,6 +425,196 @@ pub enum Request {
     },
     DownloadNext,
     DownloadCancel,
+    KnowledgeLibraries {},
+    KnowledgeList {
+        library: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<KnowledgeCursor>,
+    },
+    KnowledgeRead {
+        library: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+    },
+    KnowledgeSearch {
+        /// Absent searches every library the device can read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<String>,
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<KnowledgeCursor>,
+    },
+    KnowledgeLog {
+        library: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<KnowledgeCursor>,
+    },
+    KnowledgeChanges {
+        library: String,
+        base: String,
+        head: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<KnowledgeCursor>,
+    },
+    KnowledgeDiff {
+        library: String,
+        base: String,
+        head: String,
+        path: String,
+    },
+    /// Stages a file for `knowledge_save`, `knowledge_import_preview` or an attachment reference,
+    /// then continues with the ordinary upload chunk records.
+    KnowledgeUpload {
+        library: String,
+        purpose: KnowledgeUploadPurpose,
+        filename: String,
+        size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mime: Option<String>,
+    },
+    KnowledgeSave {
+        /// Client UUID; a retry with identical input returns the original result.
+        request: String,
+        library: String,
+        /// Formal commit the edit started from; absent only for an empty library.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        changes: Vec<KnowledgeEdit>,
+    },
+    KnowledgeImportPreview {
+        library: String,
+        upload: String,
+    },
+    KnowledgeImportEntries {
+        preview: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<KnowledgeCursor>,
+    },
+    KnowledgeImportConfirm {
+        request: String,
+        preview: String,
+    },
+    KnowledgeImportCancel {
+        preview: String,
+    },
+    KnowledgePending {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<KnowledgeCursor>,
+    },
+    KnowledgeProposal {
+        id: String,
+    },
+    /// Binds the decision to the proposal and formal commits the user reviewed.
+    KnowledgeDecideProposal {
+        request: String,
+        id: String,
+        proposal: String,
+        current: String,
+        decision: KnowledgeDecision,
+    },
+    KnowledgeConflict {
+        id: String,
+    },
+    KnowledgeConflictFile {
+        id: String,
+        path: String,
+    },
+    /// Saves one file's resolution in the server-side draft.
+    KnowledgeResolveFile {
+        id: String,
+        path: String,
+        resolution: KnowledgeResolution,
+    },
+    KnowledgePublishResolution {
+        request: String,
+        id: String,
+        current: String,
+    },
+    KnowledgeDismiss {
+        id: String,
+    },
+    KnowledgeKeys {},
+    KnowledgeAddKey {
+        request: String,
+        public_key: String,
+    },
+    KnowledgeRemoveKey {
+        id: String,
+    },
+    KnowledgePairLibraries {
+        user_code: String,
+    },
+    KnowledgeAgent {},
+    KnowledgeSetAgentAccess {
+        generation: String,
+        enabled: bool,
+    },
+    KnowledgeRegenerateAgentKey {
+        generation: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgePairChoice {
+    New,
+    Existing { id: String, replace: bool },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeUploadPurpose {
+    Text,
+    Import,
+    Attachment,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgeEdit {
+    Write {
+        path: String,
+        content: KnowledgeContent,
+    },
+    Delete {
+        path: String,
+    },
+    Move {
+        from: String,
+        to: String,
+    },
+}
+
+/// Inline text when the whole request fits one record; otherwise a staged `text` upload.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgeContent {
+    Inline { text: String },
+    Staged { upload: String },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeDecision {
+    Approve,
+    Reject,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgeResolution {
+    Current,
+    Candidate,
+    Delete,
+    Content { content: KnowledgeContent },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -521,6 +714,7 @@ pub enum Capability {
     HostedEmailOnlyV1,
     PasswordRecoveryV1,
     HostedInvitesV1,
+    KnowledgeBaseV1,
     #[serde(other)]
     Unknown,
 }
@@ -720,7 +914,380 @@ pub enum Outcome {
     Inbox {
         page: Page<Notification>,
     },
+    KnowledgeLibraries {
+        libraries: Vec<KnowledgeLibrary>,
+    },
+    KnowledgeEntries {
+        library: String,
+        /// Absent for an empty library.
+        commit: Option<String>,
+        path: String,
+        page: KnowledgePage<KnowledgeEntry>,
+    },
+    /// `text` when the result fits one bounded result; otherwise a `download` ID for `Download`.
+    KnowledgeFile {
+        library: String,
+        path: String,
+        commit: String,
+        size: u64,
+        text: Option<String>,
+        download: Option<String>,
+        /// Absent while attachment links are rebuilt after a restart or restore.
+        references: Option<Vec<KnowledgeReference>>,
+    },
+    KnowledgeSearch {
+        page: KnowledgePage<KnowledgeHit>,
+    },
+    KnowledgeLog {
+        library: String,
+        page: KnowledgePage<KnowledgeCommit>,
+    },
+    KnowledgeChanges {
+        library: String,
+        base: String,
+        head: String,
+        page: KnowledgePage<KnowledgeChange>,
+    },
+    KnowledgeDiff {
+        library: String,
+        base: String,
+        head: String,
+        path: String,
+        hunks: Vec<KnowledgeHunk>,
+    },
+    KnowledgeSaved {
+        library: String,
+        commit: String,
+    },
+    /// The base moved and a three-way merge conflicted; nothing was published.
+    KnowledgeNeedsResolution {
+        library: String,
+        pending: String,
+    },
+    KnowledgeImportPreview {
+        preview: String,
+        library: String,
+        base: Option<String>,
+        files: u32,
+        skipped: u32,
+        page: KnowledgePage<KnowledgeImportEntry>,
+    },
+    KnowledgeImportEntries {
+        preview: String,
+        page: KnowledgePage<KnowledgeImportEntry>,
+    },
+    KnowledgePending {
+        page: KnowledgePage<KnowledgePendingItem>,
+    },
+    KnowledgeProposal {
+        id: String,
+        library: String,
+        origin: KnowledgeOrigin,
+        proposal: String,
+        current: String,
+        /// Merge of `proposal` onto `current` to review; absent when it conflicts.
+        result: Option<String>,
+        baseline_changed: bool,
+        created_at: i64,
+    },
+    KnowledgeConflict {
+        id: String,
+        library: String,
+        base: String,
+        current: String,
+        candidate: String,
+        files: Vec<KnowledgeConflictPath>,
+    },
+    KnowledgeConflictFile {
+        id: String,
+        path: String,
+        kind: KnowledgeConflictKind,
+        regions: Vec<KnowledgeConflictRegion>,
+        draft: Option<KnowledgeDraft>,
+    },
+    KnowledgeKeys {
+        keys: Vec<KnowledgeKey>,
+        host_keys: Vec<KnowledgeHostKey>,
+    },
+    KnowledgeKeyAdded {
+        key: KnowledgeKey,
+    },
+    KnowledgePairLibraries {
+        user_code: String,
+        libraries: Vec<KnowledgeLibrary>,
+    },
+    KnowledgeAgent {
+        generation: String,
+        access: bool,
+        library: Option<String>,
+        key: KnowledgeKeyState,
+        updated_at: Option<i64>,
+    },
     Ok,
+}
+
+/// A server-issued token bound to the account, library, commit and query.
+#[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(transparent)]
+pub struct KnowledgeCursor(String);
+
+impl From<String> for KnowledgeCursor {
+    fn from(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl AsRef<str> for KnowledgeCursor {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgePage<T> {
+    pub items: Vec<T>,
+    pub next: Option<KnowledgeCursor>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeLibraryKind {
+    Global,
+    Agent,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeLibrary {
+    pub id: String,
+    pub kind: KnowledgeLibraryKind,
+    pub name: String,
+    /// For an Agent library: bound to the current Agent connection.
+    pub bound: bool,
+    /// Formal commit; absent for an empty library.
+    pub head: Option<String>,
+    pub updated_at: Option<i64>,
+    /// Private address without credentials.
+    pub clone_url: String,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeEntryKind {
+    File,
+    Directory,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeEntry {
+    pub path: String,
+    pub kind: KnowledgeEntryKind,
+    pub size: Option<u64>,
+}
+
+/// `attachment` is absent when the reference does not link a readable attachment.
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeReference {
+    pub id: String,
+    pub attachment: Option<Attachment>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeHit {
+    pub library: String,
+    pub path: String,
+    pub commit: String,
+    /// Absent for a path-only match.
+    pub line: Option<u32>,
+    pub snippet: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeIdentity {
+    User,
+    Agent,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeOrigin {
+    pub kind: KnowledgeIdentity,
+    pub name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeCommit {
+    pub id: String,
+    pub parents: Vec<String>,
+    /// Display only; never an authorization fact.
+    pub author: String,
+    /// The identity that published the commit, when the server recorded it.
+    pub pusher: Option<KnowledgeOrigin>,
+    pub message: String,
+    pub committed_at: i64,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeChange {
+    pub path: String,
+    pub change: KnowledgeChangeKind,
+    pub previous: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeLine {
+    pub kind: KnowledgeLineKind,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeHunk {
+    pub base: KnowledgeLines,
+    pub head: KnowledgeLines,
+    pub lines: Vec<KnowledgeLine>,
+}
+
+/// One-based first line and line count.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct KnowledgeLines {
+    pub start: u32,
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeImportAction {
+    Add,
+    Skip,
+}
+
+/// The D4 content rule, import check or limit that applies to an entry.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeRule {
+    Binary,
+    Encoding,
+    Mode,
+    Symlink,
+    Submodule,
+    Path,
+    CaseCollision,
+    Collision,
+    TooLarge,
+    EmptyDirectory,
+    UnresolvedLink,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeImportEntry {
+    pub path: String,
+    pub action: KnowledgeImportAction,
+    pub rule: Option<KnowledgeRule>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgePendingKind {
+    Proposal,
+    Conflict,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgePendingState {
+    Open,
+    Draft,
+    BaselineChanged,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgePendingItem {
+    pub id: String,
+    pub library: String,
+    pub kind: KnowledgePendingKind,
+    pub state: KnowledgePendingState,
+    pub origin: KnowledgeOrigin,
+    pub paths: u32,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeConflictKind {
+    Content,
+    DeleteModify,
+    ModifyDelete,
+    AddAdd,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeConflictPath {
+    pub path: String,
+    pub kind: KnowledgeConflictKind,
+    pub resolved: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeConflictRegion {
+    pub base: KnowledgeLines,
+    pub current: KnowledgeLines,
+    pub candidate: KnowledgeLines,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum KnowledgeDraft {
+    Current,
+    Candidate,
+    Delete,
+    Content {
+        size: u64,
+        text: Option<String>,
+        download: Option<String>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeKey {
+    pub id: String,
+    pub algorithm: String,
+    /// `SHA256:` followed by unpadded base64, as printed by `ssh-keygen -l`.
+    pub fingerprint: String,
+    pub comment: String,
+    pub added_at: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KnowledgeHostKey {
+    pub algorithm: String,
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeKeyState {
+    /// No Agent key requested yet.
+    None,
+    /// The old key is revoked; waiting for the Agent to report a new one.
+    Waiting,
+    Registered,
+    Failed,
 }
 
 #[derive(Serialize, Deserialize)]

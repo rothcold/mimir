@@ -533,6 +533,7 @@ impl Fixture {
                 user_code,
                 generation,
                 decision,
+                library: None,
             } => match &mut self.pairing {
                 Some(pairing)
                     if pairing.code == user_code
