@@ -2,6 +2,7 @@
 
 - [Repository structure and ownership map](repository-structure.md)
 - [Mimir 知识库 PRD：用户全局库与 Agent 库](knowledge-base-prd.md)（规划，未实现）
+- [Mimir 知识库开发计划](knowledge-base-plan.md)与[发布清单](knowledge-base-checklist.md)（规划，未实现）
 - [Wire, security boundaries, and server startup](noise-client-contract.md)
 - [Newest-first hosted history, session caches and Mac handoff](thread-history-plan.md)
 - [Official Host M0–M2 acceptance ledger](host-m0-m2-progress.md), [manual checks](host-m0-m2-manual-checks.md) and [isolated workspace operations](host-handtest.md)
