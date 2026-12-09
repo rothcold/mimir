@@ -35,6 +35,8 @@ from gateway.session_context import (
 )
 from hermes_constants import get_hermes_home
 
+from . import knowledge
+from .knowledge import USAGE_HINT as _KNOWLEDGE_HINT
 from .integration import FILE_LIMIT, HostedTransport, hosted_config
 from .pairing import PairStore, has_manual_config
 from .slash_catalog import gateway_slash_catalog
@@ -430,6 +432,7 @@ class RothcoldAgent(BasePlatformAdapter):
                             await post('connect', {})
                         else:
                             self._connection = await self._hosted.connect()
+                            await self._knowledge_hello(self._connection)
                             post = partial(self._connected_post, self._connection)
                             self._avatar = None
                             publishers.append(tasks.create_task(run_title_jobs(post)))
@@ -453,6 +456,9 @@ class RothcoldAgent(BasePlatformAdapter):
                         sync_id = row.get('sync_id')
                         if isinstance(sync_id, str):
                             await self._publish_profile(sync_id)
+                        continue
+                    if row and row.get('knowledge_key') is True:
+                        tasks.create_task(self._register_knowledge_key(row))
                         continue
                     if row and 'approval' in row:
                         await self._answer_card(row)
@@ -504,7 +510,8 @@ class RothcoldAgent(BasePlatformAdapter):
         post = partial(self._claim_post, claim=claim)
         try:
             try:
-                event = self.claim_event(chat, rid, row['text'], row['title'])
+                event = self.claim_event(chat, rid, row['text'], row['title'],
+                                         knowledge=row.get('knowledge') is True)
                 if capability := row.get('workspace_capability'):
                     workspace = self._workspace_turns[rid] = WorkspaceTurn(self, event, capability, post)
                 accepted = await self.dispatch(event, row.get('attachments', ()))
@@ -547,11 +554,49 @@ class RothcoldAgent(BasePlatformAdapter):
         if workspace is not None and self._workspace_turns.get(rid) is workspace:
             self._workspace_turns.pop(rid)
 
-    def claim_event(self, chat, rid, text, title):
+    def claim_event(self, chat, rid, text, title, *, knowledge=False):
         source = self.build_source(chat, chat_name=title, user_id='owner',
                                    user_name='Owner', message_id=rid)
-        return MessageEvent(text=text, source=source, message_id=rid, user_id='owner',
-                            allow_gateway_control=True)
+        event = MessageEvent(text=text, source=source, message_id=rid, user_id='owner',
+                             allow_gateway_control=True)
+        if knowledge:
+            # Ephemeral per-event system context (D7): not stored as the message, not a title input.
+            event.channel_prompt = _KNOWLEDGE_HINT
+        return event
+
+    async def _knowledge_hello(self, connection):
+        """Declares knowledge_v1 for this consumer; never blocks chat if it fails."""
+        if self._hosted is None:
+            return
+        try:
+            config = self._pairing.active_config() if self._pairing is not None else hosted_config()
+            if config is None:
+                return
+            hello = await knowledge.request(config, {'op': 'hello', 'features': [knowledge.FEATURE]}, connection)
+            store = knowledge.key_store()
+            if hello.get('status') == 'ok' and hello.get('enabled') is True:
+                store.save_hello(hello)
+            else:
+                store.clear()
+        except (ClientError, TimeoutError, OSError, TypeError, ValueError):
+            log.warning('Mimir knowledge base status is unavailable')
+
+    async def _register_knowledge_key(self, row):
+        """Generates (once per request ID) and reports the Agent's Git public key."""
+        request_id = row.get('request_id')
+        try:
+            if not isinstance(request_id, str):
+                return
+            config = self._pairing.active_config() if self._pairing is not None else hosted_config()
+            if config is None:
+                return
+            public_key = knowledge.key_store().public_key_for(request_id)
+            result = await knowledge.request(config, {'op': 'register_key', 'request_id': request_id,
+                                                      'public_key': public_key})
+            if result.get('status') != 'ok':
+                log.warning('Mimir did not accept the knowledge key report')
+        except (ClientError, TimeoutError, OSError, TypeError, ValueError):
+            log.warning('Mimir knowledge key report did not complete; it will be requested again')
 
     async def dispatch(self, event, attachments=()):
         if event.get_command() in ('approve', 'deny'):

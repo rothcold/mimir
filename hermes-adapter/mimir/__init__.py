@@ -1,6 +1,7 @@
 def register(ctx):
     from .adapter import RothcoldAgent, env_enablement, ready, standalone_send
     from .connect_command import connect_command
+    from . import knowledge
     from .workspace_management import SCHEMA, TOOL, invoke
 
     ctx.register_command(
@@ -10,6 +11,11 @@ def register(ctx):
 
     ctx.register_tool(name=TOOL, toolset=TOOL, schema=SCHEMA, handler=invoke,
                       description="Manage the live Mimir workspace")
+
+    # Hosted only, and only after the server enabled the knowledge base for this grant.
+    ctx.register_tool(name=knowledge.TOOL, toolset=knowledge.TOOL, schema=knowledge.SCHEMA,
+                      handler=knowledge.invoke, check_fn=knowledge.available,
+                      description="Read the owner's Mimir knowledge base")
 
     ctx.register_platform(
         name="mimir", label="Mimir", adapter_factory=RothcoldAgent,
