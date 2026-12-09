@@ -1,0 +1,22 @@
+[Unit]
+Description=Mimir knowledge Git entry (OpenSSH, optional)
+# Off by default: enable only with ROTHCOLD_HOST_KNOWLEDGE=1 in host.env. See README.md.
+Requires=rothcold-host.service
+After=rothcold-host.service
+
+[Container]
+ContainerName=rothcold-git
+Image=localhost/rothcold-git:current
+PublishPort=2222:2222
+Volume=rothcold-git-socket.volume:/run/mimir-git
+Volume=rothcold-git-hostkey.volume:/etc/mimir-git:ro
+ReadOnly=true
+Tmpfs=/tmp
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

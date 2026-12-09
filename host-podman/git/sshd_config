@@ -1,0 +1,32 @@
+# Mimir knowledge Git entry. sshd runs as the unprivileged user `git` and accepts only that
+# user, only public keys, and only the forced `git-serve` command from git-auth.
+Port 2222
+HostKey /etc/mimir-git/ssh_host_ed25519_key
+PidFile none
+UsePAM no
+StrictModes no
+AllowUsers git
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AuthorizedKeysFile none
+AuthorizedKeysCommand /usr/local/bin/rothcold-agent git-auth /run/mimir-git/git.sock %t %k
+AuthorizedKeysCommandUser git
+DisableForwarding yes
+PermitTTY no
+PermitUserRC no
+PermitTunnel no
+PermitUserEnvironment no
+PrintMotd no
+# No AcceptEnv: GIT_PROTOCOL is not forwarded, so the server speaks protocol v0 and checks
+# every requested object against the refs that identity may see.
+LoginGraceTime 20
+MaxAuthTries 3
+MaxSessions 4
+MaxStartups 10:30:64
+ClientAliveInterval 30
+ClientAliveCountMax 4
+# Logs connections, key fingerprints and results; never repository content.
+LogLevel INFO

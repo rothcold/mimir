@@ -13,6 +13,9 @@ Image=localhost/rothcold-host:current
 Network=host
 Volume=rothcold-host-state.volume:/var/lib/rothcold
 Volume=rothcold-pgsocket.volume:/var/run/postgresql
+# Knowledge base (off by default): uncomment with ROTHCOLD_HOST_KNOWLEDGE=1 in host.env.
+#Volume=rothcold-git-socket.volume:/run/mimir-git
+#Volume=%h/rothcold/git_host_keys.pub:/etc/mimir/git_host_keys.pub:ro
 EnvironmentFile=%h/rothcold/host.env
 Secret=rothcold-host-database-url,type=env,target=ROTHCOLD_HOST_DATABASE_URL
 # Uncomment together with ROTHCOLD_HOST_REGISTRATION in host.env.

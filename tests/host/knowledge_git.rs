@@ -30,6 +30,8 @@ struct Library {
 #[derive(Default)]
 struct Fixture {
     libraries: HashMap<Uuid, Library>,
+    /// Real OpenSSH public keys (base64 blob) and the fixture key name they stand for.
+    openssh: Mutex<HashMap<String, &'static str>>,
     revoked: AtomicBool,
     revoke_on_push: AtomicBool,
     received: Mutex<Vec<(String, Vec<Update>)>>,
@@ -51,6 +53,9 @@ struct Shared(Arc<Fixture>);
 
 impl Authority for Shared {
     async fn key(&self, _algorithm: &str, key: &str) -> Option<String> {
+        if let Some(name) = self.0.openssh.lock().ok()?.get(key) {
+            return Some((*name).to_owned());
+        }
         identity(key).map(|_| key.to_owned())
     }
 
@@ -91,6 +96,7 @@ impl Authority for Shared {
 struct Harness {
     _dir: tempfile::TempDir,
     root: PathBuf,
+    socket: PathBuf,
     ssh: PathBuf,
     fixture: Arc<Fixture>,
     global: Uuid,
@@ -152,6 +158,7 @@ impl Harness {
         Ok(Self {
             _dir: dir,
             root,
+            socket,
             ssh,
             fixture,
             global,
@@ -637,5 +644,177 @@ async fn access_is_rechecked_before_a_push_is_accepted() -> Test {
         stderr(&out)
     );
     assert_eq!(h.head(h.global), None);
+    Ok(())
+}
+
+/// Real OpenSSH: an unprivileged sshd with the shipped `host-podman/git/sshd_config`
+/// (paths, port and user substituted) authenticates a real key through `git-auth` and runs
+/// the forced `git-serve`. Runs when `MIMIR_TEST_SSHD` names an sshd binary.
+#[tokio::test]
+async fn real_openssh_runs_git_auth_and_the_forced_command() -> Test {
+    let Some(sshd) = std::env::var_os("MIMIR_TEST_SSHD") else {
+        eprintln!("skipped: set MIMIR_TEST_SSHD to an sshd binary");
+        return Ok(());
+    };
+    let h = Harness::start().await?;
+    let keygen = |path: &Path| -> Result<(), Box<dyn std::error::Error>> {
+        let out = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+            .arg(path)
+            .output()?;
+        if !out.status.success() {
+            return Err("ssh-keygen failed".into());
+        }
+        Ok(())
+    };
+    keygen(&h.root.join("host_key"))?;
+    keygen(&h.root.join("user_key"))?;
+    let public = std::fs::read_to_string(h.root.join("user_key.pub"))?;
+    let blob = public.split(' ').nth(1).ok_or("no key")?.to_owned();
+    h.fixture
+        .openssh
+        .lock()
+        .map_err(|_| "poisoned")?
+        .insert(blob, "user-key");
+    let user = std::env::var("USER")?;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let shipped = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../host-podman/git/sshd_config"
+    ))?;
+    let config = shipped
+        .replace(
+            "Port 2222",
+            &format!("Port {port}\nListenAddress 127.0.0.1"),
+        )
+        .replace(
+            "/etc/mimir-git/ssh_host_ed25519_key",
+            &h.root.join("host_key").display().to_string(),
+        )
+        .replace("AllowUsers git", &format!("AllowUsers {user}"))
+        .replace(
+            "AuthorizedKeysCommandUser git",
+            &format!("AuthorizedKeysCommandUser {user}"),
+        )
+        // OpenSSH requires a root-owned AuthorizedKeysCommand; the image installs the binary as
+        // root. A test build is not, so the root-owned env(1) starts it here.
+        .replace(
+            "AuthorizedKeysCommand /usr/local/bin/rothcold-agent",
+            concat!(
+                "AuthorizedKeysCommand /usr/bin/env ",
+                env!("CARGO_BIN_EXE_rothcold-agent")
+            ),
+        )
+        .replace("/run/mimir-git/git.sock", &h.socket.display().to_string());
+    std::fs::write(h.root.join("sshd_config"), config)?;
+    let mut server = tokio::process::Command::new(&sshd)
+        .arg("-D")
+        .arg("-e")
+        .arg("-f")
+        .arg(h.root.join("sshd_config"))
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let known = h.root.join("known_hosts");
+    let host_public = std::fs::read_to_string(h.root.join("host_key.pub"))?;
+    std::fs::write(&known, format!("[127.0.0.1]:{port} {host_public}"))?;
+    let ssh_command = format!(
+        "ssh -F /dev/null -i {} -o IdentitiesOnly=yes -o UserKnownHostsFile={} -o StrictHostKeyChecking=yes -o BatchMode=yes",
+        h.root.join("user_key").display(),
+        known.display()
+    );
+    let url = format!("ssh://{user}@127.0.0.1:{port}/{}.git", h.global);
+    let run = |args: Vec<String>, cwd: PathBuf| {
+        let ssh_command = ssh_command.clone();
+        let home = h.root.clone();
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new("git")
+                .current_dir(cwd)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", home)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Synthetic")
+                .env("GIT_AUTHOR_EMAIL", "synthetic@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Synthetic")
+                .env("GIT_COMMITTER_EMAIL", "synthetic@example.invalid")
+                .args([
+                    "-c",
+                    "init.defaultBranch=main",
+                    "-c",
+                    &format!("core.sshCommand={ssh_command}"),
+                ])
+                .args(args)
+                .output()
+        })
+    };
+    let out = run(
+        vec!["clone".into(), "--quiet".into(), url.clone(), "copy".into()],
+        h.root.clone(),
+    )
+    .await??;
+    if !out.status.success() {
+        let _ = server.start_kill();
+        let mut log = String::new();
+        if let Some(mut stderr) = server.stderr.take() {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                tokio::io::AsyncReadExt::read_to_string(&mut stderr, &mut log),
+            )
+            .await;
+        }
+        return Err(format!(
+            "clone over real ssh failed: {}\nsshd: {log}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .into());
+    }
+    let copy = h.root.join("copy");
+    write(&copy, "a.md", b"over openssh\n")?;
+    for args in [
+        vec!["add", "a.md"],
+        vec!["commit", "-qm", "ssh"],
+        vec!["push", "--quiet", "origin", "main"],
+    ] {
+        let out = run(args.into_iter().map(String::from).collect(), copy.clone()).await??;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(h.head(h.global).is_some());
+    // An unregistered key is refused by OpenSSH itself.
+    keygen(&h.root.join("other_key"))?;
+    let refused = format!(
+        "ssh -F /dev/null -i {} -o IdentitiesOnly=yes -o UserKnownHostsFile={} -o StrictHostKeyChecking=yes -o BatchMode=yes",
+        h.root.join("other_key").display(),
+        known.display()
+    );
+    let out = tokio::task::spawn_blocking({
+        let url = url.clone();
+        move || {
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    &format!("core.sshCommand={refused}"),
+                    "ls-remote",
+                    &url,
+                ])
+                .output()
+        }
+    })
+    .await??;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Permission denied"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = server.start_kill();
     Ok(())
 }
