@@ -6,26 +6,26 @@ import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import type { Channel, Chat } from "../../../lib/workspace/models.ts";
 import { isPlainLinkClick } from "../../../utils/link-click.ts";
 
+const globalViews = ["inbox", "settings", "archive", "knowledge"];
+
 export function WorkspaceRail({
 	selected,
 	total,
 	category,
+	knowledge,
 	close,
 }: {
 	selected: string;
 	total: number;
 	category?: string;
+	knowledge?: boolean;
 	close?: () => void;
 }) {
 	return (
 		<nav className="workspace-rail" aria-label="Workspace views">
 			<a
 				href={`#channel/${category ?? "general"}`}
-				data-active={
-					selected !== "inbox" &&
-					selected !== "settings" &&
-					selected !== "archive"
-				}
+				data-active={!globalViews.includes(selected)}
 				onClick={close}
 			>
 				<WorkspaceIcon name="workspace" />
@@ -46,13 +46,24 @@ export function WorkspaceRail({
 					</Badge>
 				)}
 			</a>
-			{["settings", "inbox", "archive"].includes(selected) && !close && (
+			{globalViews.includes(selected) && !close && (
 				<a
 					href="#archive"
 					aria-current={selected === "archive" ? "page" : undefined}
 				>
 					<WorkspaceIcon name="archive" />
 					Archived
+				</a>
+			)}
+			{knowledge && (
+				// biome-ignore lint/a11y/useValidAnchor: #knowledge is a bookmarkable workspace route.
+				<a
+					href="#knowledge"
+					aria-current={selected === "knowledge" ? "page" : undefined}
+					onClick={close}
+				>
+					<WorkspaceIcon name="knowledge" />
+					<span>Knowledge</span>
 				</a>
 			)}
 		</nav>
@@ -66,6 +77,7 @@ type NavigationProps = {
 	total: number;
 	selected: string;
 	category?: string;
+	knowledge?: boolean;
 	setDrawerOpen: (open: boolean) => void;
 	onDesktopCategoryOpen: (id: string) => void;
 	onThreadOpen: (thread: Chat, opener: HTMLAnchorElement) => void;
@@ -232,6 +244,7 @@ function WorkspaceSidebar(props: SidebarProps) {
 				selected={selected}
 				category={category}
 				total={total}
+				knowledge={props.knowledge}
 				close={close}
 			/>
 			<div className="sidebar-scroll">
@@ -308,11 +321,12 @@ export function WorkspaceNav({
 		/>
 	);
 	if (!mobile)
-		return ["inbox", "settings", "archive"].includes(selected) ? (
+		return globalViews.includes(selected) ? (
 			<WorkspaceRail
 				selected={selected}
 				total={total}
 				category={sidebarProps.category}
+				knowledge={sidebarProps.knowledge}
 			/>
 		) : (
 			sidebar

@@ -1,0 +1,654 @@
+import { useEffect, useReducer, useRef, useState } from "react";
+import { Button } from "../../../components/ui/button.tsx";
+import { Card } from "../../../components/ui/card.tsx";
+import { Input } from "../../../components/ui/input.tsx";
+import { Label } from "../../../components/ui/label.tsx";
+import { NoiseError } from "../../../lib/noise/noise-link.ts";
+import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
+import type {
+	KnowledgeCommit,
+	KnowledgeHunk,
+	KnowledgeLibrary,
+	KnowledgeReference,
+} from "../../../lib/workspace/knowledge.ts";
+import { failure } from "../../../utils/report.ts";
+import { prepareSave, readText, save } from "../api/knowledge-api.ts";
+import {
+	draftKey,
+	forgetDraft,
+	recallDraft,
+	rememberDraft,
+} from "../model/draft-store.ts";
+import { formatTime, originLabel, shortCommit } from "../model/libraries.ts";
+import { lineDiff } from "../model/line-diff.ts";
+import { baseName, joinPath, parentPath, pathProblem } from "../model/paths.ts";
+import {
+	type EditorEvent,
+	type EditorState,
+	editorReducer,
+	newFileEditor,
+	openEditor,
+	type PendingSave,
+	publishLabel,
+} from "../model/publish-state.ts";
+import type { DraftEdit } from "../model/save-plan.ts";
+import {
+	Commit,
+	DiffLines,
+	KnowledgePane,
+	LibraryBadge,
+	type OpenView,
+	Problem,
+	StateBadge,
+} from "./knowledge-pane.tsx";
+
+/** Until the file is read there is no editor; the first reload opens it. */
+function openingReducer(
+	state: EditorState | undefined,
+	event: EditorEvent,
+): EditorState | undefined {
+	if (state) return editorReducer(state, event);
+	return event.type === "reload" ? openEditor(event.commit, event.text) : state;
+}
+
+type Loaded = {
+	commit: string;
+	references: KnowledgeReference[] | null;
+};
+
+/** Saves one logical change and maps the receipt onto the editor state. */
+async function publish(
+	server: WorkspaceClient,
+	pending: PendingSave,
+	dispatch: (event: EditorEvent) => void,
+) {
+	dispatch({ type: "save", pending });
+	try {
+		const result = await save(server, pending);
+		if (result.type === "knowledge_saved") {
+			dispatch({ type: "saved", commit: result.commit });
+			return result.commit;
+		}
+		if (result.type === "knowledge_needs_resolution")
+			dispatch({ type: "needs_resolution", pending: result.pending });
+	} catch (error) {
+		if (!(error instanceof NoiseError) || error.code === "storage")
+			dispatch({ type: "lost" });
+		else if (error.code === "conflict")
+			dispatch({ type: "conflict", message: error.message });
+		else dispatch({ type: "rejected", message: error.message });
+	}
+	return undefined;
+}
+
+function StatusLine({
+	state,
+	retry,
+	reload,
+	resolve,
+}: {
+	state: EditorState;
+	retry: () => void;
+	reload: () => void;
+	resolve: (pending: string) => void;
+}) {
+	const { status } = state;
+	switch (status.kind) {
+		case "published":
+			return (
+				<p className="knowledge-status" data-state="published">
+					{status.commit ? (
+						<>
+							main @ <Commit id={status.commit} />. Your agent and Git clients
+							read this version.
+						</>
+					) : (
+						"Nothing is published yet."
+					)}
+				</p>
+			);
+		case "saving":
+			return (
+				<p className="knowledge-status" role="status">
+					Saving one commit…
+				</p>
+			);
+		case "unconfirmed":
+			return (
+				<div className="knowledge-status" data-state="warning" role="alert">
+					<p>
+						The last save was not confirmed. It may already be published. Retry
+						sends the same request, so it cannot publish twice.
+					</p>
+					<Button type="button" onClick={retry}>
+						Retry save
+					</Button>
+				</div>
+			);
+		case "stale":
+			return (
+				<div className="knowledge-status" data-state="warning" role="alert">
+					<p>
+						{status.message} Nothing was published. Reload to compare your draft
+						with the current version; your text is kept.
+					</p>
+					<Button variant="outline" type="button" onClick={reload}>
+						Reload current version
+					</Button>
+				</div>
+			);
+		case "rejected":
+			return (
+				<p className="knowledge-status" data-state="warning" role="alert">
+					{status.message} Nothing was published.
+				</p>
+			);
+		case "needs_resolution":
+			return (
+				<div className="knowledge-status" data-state="danger" role="alert">
+					<p>
+						main changed while you edited, and both changed the same lines. Your
+						change is kept for resolution; nothing was published.
+					</p>
+					<Button type="button" onClick={() => resolve(status.pending)}>
+						Resolve conflicts
+					</Button>
+				</div>
+			);
+		default:
+			return (
+				<p className="knowledge-status" data-state="unpublished">
+					You have changes that are not saved. Save creates one commit on main;
+					nothing is published until then.
+				</p>
+			);
+	}
+}
+
+function PublishBadge({ state }: { state: EditorState }) {
+	const label = publishLabel(state.status);
+	if (label === "published" && state.status.kind === "published")
+		return (
+			<StateBadge tone="success">
+				Published
+				{state.status.commit
+					? ` · commit ${shortCommit(state.status.commit)}`
+					: ""}
+			</StateBadge>
+		);
+	if (label === "needs_resolution")
+		return <StateBadge tone="danger">Needs conflict resolution</StateBadge>;
+	return <StateBadge tone="warning">Unpublished</StateBadge>;
+}
+
+function History({
+	server,
+	library,
+	path,
+	head,
+}: {
+	server: WorkspaceClient;
+	library: string;
+	path: string;
+	head: string | null;
+}) {
+	const [commits, setCommits] = useState<KnowledgeCommit[]>();
+	const [shown, setShown] = useState<{ id: string; hunks: KnowledgeHunk[] }>();
+	const [error, setError] = useState("");
+	useEffect(() => {
+		// Reload after each publish of this file.
+		void head;
+		const request = new AbortController();
+		void server
+			.knowledge("knowledge_log", { library, path }, request.signal)
+			.then(
+				({ page }) => setCommits(page.items.slice(0, 10)),
+				(e) => {
+					if (!request.signal.aborted) setError(failure(e));
+				},
+			);
+		return () => request.abort();
+	}, [server, library, path, head]);
+	async function show(commit: KnowledgeCommit) {
+		const parent = commit.parents[0];
+		if (!parent) return;
+		try {
+			const { hunks } = await server.knowledge("knowledge_diff", {
+				library,
+				base: parent,
+				head: commit.id,
+				path,
+			});
+			setShown({ id: commit.id, hunks });
+		} catch (e) {
+			setError(failure(e));
+		}
+	}
+	return (
+		<section aria-labelledby="knowledge-history">
+			<h2 id="knowledge-history" className="knowledge-subhead">
+				Recent commits
+			</h2>
+			<Problem message={error} />
+			{commits?.length === 0 && <p className="hint">No commits yet.</p>}
+			<ul className="knowledge-commits">
+				{commits?.map((commit) => (
+					<li key={commit.id} className="knowledge-commit-row">
+						<Commit id={commit.id} />
+						<div>
+							<p className="knowledge-commit-message">
+								{commit.message.split("\n")[0]}
+							</p>
+							<small className="knowledge-note">
+								{commit.pusher ? originLabel(commit.pusher) : commit.author} ·{" "}
+								{formatTime(commit.committed_at)}
+							</small>
+						</div>
+						{commit.parents.length > 0 && (
+							<Button
+								variant="ghost"
+								type="button"
+								aria-label={`View diff of ${shortCommit(commit.id)}`}
+								onClick={() => void show(commit)}
+							>
+								Diff
+							</Button>
+						)}
+					</li>
+				))}
+			</ul>
+			{shown && (
+				<div>
+					<p className="eyebrow">Changes in {shortCommit(shown.id)}</p>
+					<DiffLines lines={shown.hunks.flatMap((hunk) => hunk.lines)} />
+				</div>
+			)}
+		</section>
+	);
+}
+
+function References({
+	references,
+}: {
+	references: KnowledgeReference[] | null;
+}) {
+	if (references === null)
+		return (
+			<p className="hint">
+				Attachment links are being rebuilt. Reload later to check them.
+			</p>
+		);
+	if (!references.length) return null;
+	return (
+		<section aria-labelledby="knowledge-references">
+			<h2 id="knowledge-references" className="knowledge-subhead">
+				Attachment references
+			</h2>
+			<ul className="knowledge-references">
+				{references.map((reference) => (
+					<li key={reference.id}>
+						<code>{reference.id.slice(0, 8)}</code>{" "}
+						{reference.attachment ? (
+							reference.attachment.filename
+						) : (
+							<StateBadge tone="warning">Invalid reference</StateBadge>
+						)}
+					</li>
+				))}
+			</ul>
+		</section>
+	);
+}
+
+export function FileEditor({
+	server,
+	library,
+	libraries,
+	path,
+	directory = "",
+	open,
+}: {
+	server: WorkspaceClient;
+	library: string;
+	libraries: KnowledgeLibrary[];
+	path?: string;
+	directory?: string;
+	open: OpenView;
+}) {
+	const current = libraries.find((item) => item.id === library);
+	const scope = `${server.key}:${server.deviceId}`;
+	const key = draftKey(scope, library, path);
+	const [state, dispatch] = useReducer(
+		openingReducer,
+		undefined,
+		(): EditorState | undefined =>
+			recallDraft(key) ??
+			(path === undefined ? newFileEditor(current?.head ?? null) : undefined),
+	);
+	const [loaded, setLoaded] = useState<Loaded>();
+	const [error, setError] = useState("");
+	const [newPath, setNewPath] = useState(directory ? `${directory}/` : "");
+	const [action, setAction] = useState<"move" | "delete">();
+	const [target, setTarget] = useState(path ?? "");
+	const [busy, setBusy] = useState(false);
+	const actionPending = useRef<PendingSave>(undefined);
+	// A restored draft keeps its own base; only a fresh editor opens at the loaded version.
+	const restored = useRef(state !== undefined);
+	useEffect(() => {
+		if (state) rememberDraft(key, state);
+	}, [key, state]);
+	useEffect(() => {
+		if (path === undefined) return;
+		const request = new AbortController();
+		void readText(server, library, path, undefined, request.signal).then(
+			({ file, text }) => {
+				setLoaded({ commit: file.commit, references: file.references });
+				if (!restored.current)
+					dispatch({ type: "reload", commit: file.commit, text });
+			},
+			(e) => {
+				if (!request.signal.aborted)
+					setError(
+						e instanceof NoiseError && e.code === "missing"
+							? "This file does not exist at the current version."
+							: failure(e),
+					);
+			},
+		);
+		return () => request.abort();
+	}, [server, library, path]);
+	if (!state) {
+		return (
+			<KnowledgePane trail={[current?.name ?? "Library"]} title={path ?? ""}>
+				<Problem message={error} />
+				{!error && <p role="status">Opening file…</p>}
+			</KnowledgePane>
+		);
+	}
+	const editing = state;
+	const filePath = path ?? newPath;
+	const diff = lineDiff(editing.original, editing.text);
+	const saving = editing.status.kind === "saving" || busy;
+	const dirty = editing.text !== editing.original || path === undefined;
+
+	async function saveText(retry: boolean) {
+		const problem = pathProblem(filePath);
+		if (problem) return setError(problem);
+		setError("");
+		const edits: DraftEdit[] = [
+			{ op: "write", path: filePath, text: editing.text },
+		];
+		try {
+			const pending =
+				retry && editing.pending
+					? editing.pending
+					: await prepareSave(
+							server,
+							library,
+							editing.base,
+							edits,
+							editing.pending,
+						);
+			const commit = await publish(server, pending, dispatch);
+			if (commit) {
+				forgetDraft(key);
+				if (path === undefined) {
+					forgetDraft(draftKey(scope, library, filePath));
+					open({ name: "file", library, path: filePath });
+				}
+			}
+		} catch (e) {
+			setError(failure(e));
+		}
+	}
+	async function reload() {
+		if (path === undefined) {
+			// A new file only needs the current head as its base.
+			try {
+				const { commit } = await server.knowledge("knowledge_list", {
+					library,
+					path: "",
+				});
+				dispatch({ type: "reload", commit, text: "" });
+			} catch (e) {
+				setError(failure(e));
+			}
+			return;
+		}
+		try {
+			const { file, text } = await readText(
+				server,
+				library,
+				path,
+				undefined,
+				new AbortController().signal,
+			);
+			setLoaded({ commit: file.commit, references: file.references });
+			dispatch({ type: "reload", commit: file.commit, text });
+		} catch (e) {
+			setError(failure(e));
+		}
+	}
+	async function runAction() {
+		if (!path || !action) return;
+		const edits: DraftEdit[] =
+			action === "delete"
+				? [{ op: "delete", path }]
+				: [{ op: "move", from: path, to: target }];
+		if (action === "move") {
+			const problem = pathProblem(target);
+			if (problem) return setError(problem);
+		}
+		setBusy(true);
+		setError("");
+		try {
+			const pending = await prepareSave(
+				server,
+				library,
+				editing.base,
+				edits,
+				actionPending.current,
+			);
+			actionPending.current = pending;
+			const result = await save(server, pending);
+			actionPending.current = undefined;
+			if (result.type === "knowledge_needs_resolution")
+				return open({ name: "conflict", id: result.pending });
+			forgetDraft(key);
+			if (action === "move") open({ name: "file", library, path: target });
+			else open({ name: "browse", library });
+		} catch (e) {
+			// A lost receipt keeps the same request so that a retry cannot apply twice.
+			if (e instanceof NoiseError && e.code !== "storage")
+				actionPending.current = undefined;
+			setError(failure(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	return (
+		<KnowledgePane
+			trail={[
+				current?.name ?? "Library",
+				...parentPath(filePath).split("/").filter(Boolean),
+			]}
+			title={path ? baseName(path) : "New text"}
+			actions={
+				<>
+					{path && (
+						<>
+							<Button
+								variant="outline"
+								type="button"
+								disabled={saving || dirty}
+								onClick={() =>
+									setAction(action === "move" ? undefined : "move")
+								}
+							>
+								Move
+							</Button>
+							<Button
+								variant="destructive"
+								type="button"
+								disabled={saving || dirty}
+								onClick={() =>
+									setAction(action === "delete" ? undefined : "delete")
+								}
+							>
+								Delete
+							</Button>
+						</>
+					)}
+					{editing.status.kind === "unpublished" && path && (
+						<Button
+							variant="ghost"
+							type="button"
+							onClick={() => dispatch({ type: "discard" })}
+						>
+							Discard changes
+						</Button>
+					)}
+					<Button
+						type="button"
+						disabled={saving || !dirty || editing.status.kind === "unconfirmed"}
+						onClick={() => void saveText(false)}
+					>
+						Save
+					</Button>
+				</>
+			}
+		>
+			<div className="knowledge-file-head">
+				<code className="knowledge-path">{filePath || "untitled"}</code>
+				<LibraryBadge library={current} />
+				<PublishBadge state={editing} />
+			</div>
+			<StatusLine
+				state={editing}
+				retry={() => void saveText(true)}
+				reload={() => void reload()}
+				resolve={(id) => open({ name: "conflict", id })}
+			/>
+			<Problem message={error} />
+			{action && path && (
+				<Card asChild>
+					<section className="knowledge-confirm" aria-label="Confirm change">
+						{action === "move" ? (
+							<>
+								<Label htmlFor="knowledge-move" className="gate-field">
+									Move to
+									<Input
+										id="knowledge-move"
+										value={target}
+										onChange={(event) => setTarget(event.target.value)}
+									/>
+								</Label>
+								<p className="hint">
+									Moving creates one commit. Links that point to the old path
+									are not changed.
+								</p>
+							</>
+						) : (
+							<p>
+								Delete <code>{path}</code>? This creates one commit; earlier
+								versions stay in the history.
+							</p>
+						)}
+						<div className="settings-actions">
+							<Button
+								variant={action === "delete" ? "destructive" : "default"}
+								type="button"
+								disabled={busy || (action === "move" && target === path)}
+								onClick={() => void runAction()}
+							>
+								{action === "delete" ? "Delete file" : "Move file"}
+							</Button>
+							<Button
+								variant="ghost"
+								type="button"
+								onClick={() => setAction(undefined)}
+							>
+								Cancel
+							</Button>
+						</div>
+					</section>
+				</Card>
+			)}
+			<p className="eyebrow">
+				{editing.base ? (
+					<>
+						Editing from main @ <Commit id={editing.base} /> · Save creates one
+						commit
+					</>
+				) : (
+					"New library · Save creates the first commit"
+				)}
+			</p>
+			<div className="knowledge-editor">
+				<div className="knowledge-editor-main">
+					{path === undefined && (
+						<Label htmlFor="knowledge-path" className="gate-field">
+							File path
+							<Input
+								id="knowledge-path"
+								value={newPath}
+								placeholder={joinPath(directory, "notes.md")}
+								onChange={(event) => setNewPath(event.target.value)}
+							/>
+						</Label>
+					)}
+					<Label htmlFor="knowledge-text" className="sr-only">
+						Text of {filePath || "the new file"}
+					</Label>
+					<textarea
+						id="knowledge-text"
+						className="knowledge-text"
+						spellCheck={false}
+						value={editing.text}
+						readOnly={saving}
+						onChange={(event) =>
+							dispatch({ type: "edit", text: event.target.value })
+						}
+					/>
+				</div>
+				<aside className="knowledge-editor-side">
+					<Card asChild>
+						<section aria-labelledby="knowledge-changes">
+							<h2 id="knowledge-changes" className="knowledge-subhead">
+								Changes{" "}
+								{diff && (diff.added || diff.removed) ? (
+									<small className="knowledge-note">
+										+{diff.added} −{diff.removed}
+									</small>
+								) : null}
+							</h2>
+							{diff ? (
+								<DiffLines lines={diff.lines} />
+							) : (
+								<p className="hint">The change is too large to preview.</p>
+							)}
+						</section>
+					</Card>
+					{path && (
+						<Card asChild>
+							<div>
+								<History
+									server={server}
+									library={library}
+									path={path}
+									head={
+										editing.status.kind === "published"
+											? editing.status.commit
+											: (loaded?.commit ?? null)
+									}
+								/>
+								{loaded && <References references={loaded.references} />}
+							</div>
+						</Card>
+					)}
+				</aside>
+			</div>
+		</KnowledgePane>
+	);
+}

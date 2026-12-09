@@ -11,7 +11,9 @@ export function workspaceRoute(
 	const inbox = selected === "inbox";
 	const settings = selected === "settings";
 	const archive = selected === "archive";
-	const threadId = !inbox && !settings && !archive ? chat?.id : undefined;
-	return { chat, channel, inbox, settings, archive, threadId };
+	const knowledge = selected === "knowledge";
+	const threadId =
+		!inbox && !settings && !archive && !knowledge ? chat?.id : undefined;
+	return { chat, channel, inbox, settings, archive, knowledge, threadId };
 }
 export type WorkspaceRoute = ReturnType<typeof workspaceRoute>;
