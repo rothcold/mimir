@@ -1,6 +1,6 @@
 # ADR 0003：知识库的 Git 入口、仓库存储、ref 规则与内容校验
 
-- 状态：已接受（用户于 2026-12-09 确认 [开发计划](../knowledge-base-plan.md)阶段 0 的 D1–D4）。未实现，不授权部署。
+- 状态：已接受（用户于 2026-12-09 确认 [开发计划](../knowledge-base-plan.md)阶段 0 的 D1–D4）。已实现于 `server/src/knowledge/` 和 `host-podman/git/`（验证状态见[发布清单](../knowledge-base-checklist.md)），不授权部署。
 - 日期：2026-12-09
 - 范围：只用于官方 Hosted 的知识库。不改变自托管、SQLite v8、`/adapter/*`、`selfhost` 模式或 Noise 业务通道。
 - 关联：[知识库 PRD](../knowledge-base-prd.md)、[知识库契约（D5–D12）](../knowledge-base-contract.md)、[ADR 0002](0002-noise-client-transport.md)、[Hosted Hermes 契约](../host-hermes-integration.md)。

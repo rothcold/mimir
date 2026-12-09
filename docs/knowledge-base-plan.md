@@ -40,7 +40,7 @@
 | C 可审计写入     | B       | Agent 用独立 Git 身份直写自己的库；全局库只能提议；双端解冲突；轮换、换钥和首次升级第 3 步完成 | KB-05 写部分、06–09、13–16、18  |
 | R 发布门         | A、B、C | 配额压测、一致备份恢复、删号覆盖、日志审查和真机人工验收均有记录                               | KB-12 及全部复测                |
 
-进度（2026-12-09）：阶段 0 基本完成。D1–D12 已确认；Noise 类型和向量、`/integration/v1/knowledge` 契约和设计稿已提交；「能力默认关闭」一项待阶段 A 有开关后验证。阶段 A、B、C、R 未开始。
+进度（2026-12-10）：阶段 0 除「能力默认关闭」的运行时验证外完成。阶段 A、B、C 的服务端、Git 入口和 adapter 已实现（提交 26b30e8 至 6d209ed），本机验证了 Git 入口、推送钩子、导入预览和 ref 规则（真实 git 和 OpenSSH）；PostgreSQL、运行时和真实 Gateway 测试已写好，须在 Linux 上运行。Web 和 iPhone 客户端在分支 `kb/web`、`kb/ios` 开发中，尚未合入。各项证据和阻塞见[发布清单](knowledge-base-checklist.md)。阶段 R 未开始。
 
 A 和 B 可以分别验收。C 未通过前，不宣布本功能完成。每个工作包单独提交；验收后在清单中补提交号、复现命令、脱敏证据和未通过项。
 
@@ -71,7 +71,7 @@ A 和 B 可以分别验收。C 未通过前，不宣布本功能完成。每个�
 
 测试入口（待新增）
 
-- `script/test-host-knowledge`：临时 PostgreSQL 加真实 `git` 客户端，在隔离网络命名空间中跑 Git 入口、推送校验、导入和索引。
+- `script/test-host-knowledge`（已添加）：先在任意平台跑内容规则、导入和 Git 入口（真实 `git` 和非特权 `sshd`），再在 Linux 上用临时 PostgreSQL 17 和网络命名空间跑存储和运行时测试。
 - 扩展 `script/test-web-host` 和 `script/test-ios`，覆盖浏览、编辑、导入和 Settings 公钥。
 
 ## 阶段 B：绑定与发现

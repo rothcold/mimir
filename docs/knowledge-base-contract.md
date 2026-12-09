@@ -1,6 +1,6 @@
 # Mimir 知识库契约（D5–D12）
 
-状态：已决定（用户于 2026-12-09 确认 [开发计划](knowledge-base-plan.md)阶段 0 的 D5–D12）。未实现，不授权部署。只用于官方 Hosted。D1–D4 见 [ADR 0003](adr/0003-knowledge-git-entry.md)。Noise 类型见 `server/noise-protocol/src/v1.rs` 与 `server/noise-protocol/vectors/host-knowledge-v1.json`；adapter 路由见 [Hosted Hermes 契约](host-hermes-integration.md#knowledge-base)。
+状态：已决定（用户于 2026-12-09 确认 [开发计划](knowledge-base-plan.md)阶段 0 的 D5–D12）。已实现（验证状态见[发布清单](knowledge-base-checklist.md)），不授权部署。只用于官方 Hosted。D1–D4 见 [ADR 0003](adr/0003-knowledge-git-entry.md)。Noise 类型见 `server/noise-protocol/src/v1.rs` 与 `server/noise-protocol/vectors/host-knowledge-v1.json`；adapter 路由见 [Hosted Hermes 契约](host-hermes-integration.md#knowledge-base)。
 
 固定 Hermes 指 [README](../README.md) 中的修订 `caafe5389ae585ef77387a962aee05b1bcf17029`。本文引用的 Hermes 文件和行号都在该修订上核对过。
 
