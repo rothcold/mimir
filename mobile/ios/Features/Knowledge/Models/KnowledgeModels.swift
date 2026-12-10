@@ -143,6 +143,17 @@ struct KnowledgeEditSession: Equatable {
         publish = isDirty ? .unpublished : base.map { .published(commit: $0) } ?? .unpublished
     }
 
+    /// Inserts `snippet` in place of `range` (UTF-16, clamped to the text) and returns the cursor
+    /// after it. Nothing changes while a save is unanswered.
+    mutating func insert(_ snippet: String, at range: NSRange) -> NSRange? {
+        guard request == nil else { return nil }
+        let current = text as NSString
+        let location = min(max(range.location, 0), current.length)
+        let replaced = NSRange(location: location, length: min(max(range.length, 0), current.length - location))
+        edit(text: current.replacingCharacters(in: replaced, with: snippet))
+        return NSRange(location: location + (snippet as NSString).length, length: 0)
+    }
+
     mutating func discard() {
         guard request == nil else { return }
         text = savedText

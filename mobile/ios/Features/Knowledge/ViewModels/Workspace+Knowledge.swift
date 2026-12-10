@@ -8,6 +8,8 @@ extension Workspace {
     private func newRequestID() -> String { UUID().uuidString.lowercased() }
     /// D12: one import archive is at most 32 MiB.
     static let importLimit: UInt64 = 32 * 1024 * 1024
+    /// D10: one knowledge attachment is at most 25 MiB.
+    static let knowledgeAttachmentLimit: UInt64 = 25 * 1024 * 1024
 
     // MARK: Libraries and browsing
 
@@ -169,6 +171,24 @@ extension Workspace {
                 throw error
             }
         }
+    }
+
+    /// Uploads a file for the open library and inserts its `mimir://attachment/<id>` reference at
+    /// `range`. Returns the cursor after the reference. The file is linked when the text is saved.
+    func attachToKnowledgeFile(_ url: URL, at range: NSRange) async -> NSRange? {
+        guard let editor = knowledge.editor, !editor.awaitingReceipt else { return nil }
+        var cursor: NSRange?
+        await use(transfer: true) { api in
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            let input = try AttachmentInput(url: url, limit: Self.knowledgeAttachmentLimit)
+            defer { try? input.handle.close() }
+            let item = try await api.knowledgeUpload(.upload(library: editor.library, purpose: .attachment, filename: input.filename,
+                                                             size: input.size, mime: nil), source: .file(input))
+            guard knowledge.editor?.library == editor.library else { return }
+            cursor = knowledge.editor?.insert(knowledgeAttachmentMarkdown(filename: item.filename, id: item.id, kind: item.kind), at: range)
+        }
+        return cursor
     }
 
     private func knowledgeBackAfterDelete() async {

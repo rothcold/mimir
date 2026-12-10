@@ -9,6 +9,8 @@ struct PlainTextEditor: UIViewRepresentable {
     var font: UIFont = .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
     var accessibilityLabel: String
     var accessibilityIdentifier: String?
+    /// The cursor or selection in UTF-16 units, kept in sync both ways when given.
+    var selection: Binding<NSRange>?
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -28,7 +30,13 @@ struct PlainTextEditor: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.text = $text
+        context.coordinator.selection = selection
+        context.coordinator.updating = true
+        defer { context.coordinator.updating = false }
         if view.text != text { view.text = text }
+        if let range = selection?.wrappedValue, range != view.selectedRange, NSMaxRange(range) <= (view.text as NSString).length {
+            view.selectedRange = range
+        }
         view.font = UIFontMetrics(forTextStyle: .callout).scaledFont(for: font)
         view.textColor = UIColor(palette.foreground)
         view.tintColor = UIColor(palette.accentForeground)
@@ -46,7 +54,14 @@ struct PlainTextEditor: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var text: Binding<String>
+        var selection: Binding<NSRange>?
+        /// Set while SwiftUI pushes state into the view, so that push is not echoed back.
+        var updating = false
         init(text: Binding<String>) { self.text = text }
         func textViewDidChange(_ view: UITextView) { text.wrappedValue = view.text }
+        func textViewDidChangeSelection(_ view: UITextView) {
+            guard !updating, let selection, selection.wrappedValue != view.selectedRange else { return }
+            selection.wrappedValue = view.selectedRange
+        }
     }
 }

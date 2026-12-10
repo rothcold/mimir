@@ -9,6 +9,7 @@ extension IOSNoiseHarness {
         try await privateKeysStayLocal()
         try knowledgeVectors()
         try conflictRules()
+        try attachmentReferences()
         print("Knowledge view-model rules and wire vectors passed")
     }
 
@@ -135,9 +136,6 @@ extension IOSNoiseHarness {
         try verify(json?.isEqual(to: ["type": "knowledge_resolve_file", "id": "p", "path": "work/gate.md",
                                       "resolution": ["type": "regions", "choices": ["current"]]]) == true,
                    "a region choice carries no file text")
-        try verify(knowledgeAttachmentMarkdown(filename: "a[1].png", id: "i", kind: "image") == "![a\\[1\\].png](mimir://attachment/i)"
-                   && knowledgeAttachmentMarkdown(filename: "notes.pdf", id: "i", kind: "file") == "[notes.pdf](mimir://attachment/i)",
-                   "attachment references for images and other files")
 
         let preview = KnowledgeBase.ResolutionPreview(id: "p", library: "l", current: "c1", candidate: "c2", preview: "m1",
                                                        conflicted: ["work/gate.md"])
@@ -145,6 +143,25 @@ extension IOSNoiseHarness {
                    && !preview.automatic(.init(path: "work/gate.md", change: .modified, previous: nil))
                    && !preview.automatic(.init(path: "work/gate-2.md", change: .renamed, previous: "work/gate.md")),
                    "files outside the conflict are labeled as merged automatically")
+    }
+
+    /// An uploaded attachment is inserted at the cursor as an image or a link, with its name escaped.
+    private static func attachmentReferences() throws {
+        let image = knowledgeAttachmentMarkdown(filename: "a[1].png", id: "i1", kind: "image")
+        let file = knowledgeAttachmentMarkdown(filename: "notes\\v2.pdf", id: "i2", kind: "file")
+        try verify(image == "![a\\[1\\].png](mimir://attachment/i1)" && file == "[notes\\\\v2.pdf](mimir://attachment/i2)",
+                   "image and file references escape brackets and backslashes")
+        var editor = KnowledgeEditSession(library: "lib", path: "a.md", commit: "c0", text: "# 标题\nend\n")
+        let cursor = editor.insert(image, at: NSRange(location: 5, length: 0))
+        try verify(editor.text == "# 标题\n\(image)end\n" && cursor == NSRange(location: 5 + (image as NSString).length, length: 0)
+                   && editor.publish == .unpublished, "the reference replaces the selection at a UTF-16 cursor")
+        let replaced = editor.insert(file, at: NSRange(location: 0, length: 4))
+        try verify(editor.text.hasPrefix(file + "\n") && replaced?.location == (file as NSString).length, "a selection is replaced")
+        _ = editor.insert("x", at: NSRange(location: 10_000, length: 3))
+        try verify(editor.text.hasSuffix("end\nx"), "an out-of-range cursor inserts at the end")
+        _ = editor.beginSave(newID: { "s1" })
+        try verify(editor.insert("y", at: NSRange(location: 0, length: 0)) == nil && !editor.text.hasPrefix("y"),
+                   "no insertion while a save is unanswered")
     }
 
     private static func knowledgeVectors() throws {

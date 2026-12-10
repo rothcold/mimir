@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Edits one text file. Typing changes only the local draft; an explicit Save publishes one commit.
 struct KnowledgeEditorView: View {
@@ -7,6 +8,8 @@ struct KnowledgeEditorView: View {
     let palette: Palette
     @State private var changes: [KnowledgeHunk] = []
     @State private var confirmingDelete = false
+    @State private var attaching = false
+    @State private var selection = NSRange(location: 0, length: 0)
     @FocusState private var focus: Field?
     private enum Field { case path }
     private var knowledge: KnowledgeBase { workspace.knowledge }
@@ -28,11 +31,25 @@ struct KnowledgeEditorView: View {
                     .modifier(InputStyle(palette: palette, focused: focus == .path))
                     .accessibilityIdentifier("knowledgePath")
                 PlainTextEditor(text: Binding(get: { editor.text }, set: { knowledge.editor?.edit(text: $0) }), palette: palette,
-                                accessibilityLabel: "File text", accessibilityIdentifier: "knowledgeText")
+                                accessibilityLabel: "File text", accessibilityIdentifier: "knowledgeText", selection: $selection)
                     .frame(minHeight: 280)
                     .modifier(InputStyle(palette: palette, focused: false))
+                Button { focus = nil; attaching = true } label: {
+                    Label("Attach file", systemImage: "paperclip")
+                }
+                .buttonStyle(ActionStyle(palette: palette, compact: true, fillsWidth: false))
+                .disabled(workspace.busy)
+                .accessibilityHint("Uploads a file and inserts its link at the cursor")
+                .accessibilityIdentifier("knowledgeAttach")
             }
             .disabled(editor.awaitingReceipt)
+            .fileImporter(isPresented: $attaching, allowedContentTypes: [.item]) { result in
+                switch result {
+                case .success(let url):
+                    Task { if let cursor = await workspace.attachToKnowledgeFile(url, at: selection) { selection = cursor } }
+                case .failure(let error): workspace.report(error)
+                }
+            }
             if editor.isDirty {
                 WorkspaceCard(palette: palette) {
                     HStack {
