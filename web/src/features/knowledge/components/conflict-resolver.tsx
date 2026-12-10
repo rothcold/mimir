@@ -97,11 +97,14 @@ function FileResolution({
 	conflict,
 	path,
 	saved,
+	stale,
 }: {
 	server: WorkspaceClient;
 	conflict: KnowledgeConflict;
 	path: string;
 	saved: () => void;
+	/** main moved after this file was shown; the server saved nothing. */
+	stale: () => void;
 }) {
 	const [file, setFile] = useState<KnowledgeConflictFile>();
 	const [sides, setSides] = useState<Sides>();
@@ -141,23 +144,30 @@ function FileResolution({
 		})();
 		return () => request.abort();
 	}, [server, conflict, path, version]);
-	async function resolve(resolution: () => Promise<KnowledgeResolution>) {
+	if (error) return <Problem message={error} />;
+	if (!file || !sides) return <p role="status">Loading {path}…</p>;
+	// Choices apply only to the regions of the formal commit shown.
+	const resolve = async (resolution: () => Promise<KnowledgeResolution>) => {
 		setBusy(true);
 		setError("");
 		try {
 			await server.knowledge("knowledge_resolve_file", {
 				id: conflict.id,
 				path,
+				current: file.current,
 				resolution: await resolution(),
 			});
 			setVersion((old) => old + 1);
 			saved();
 		} catch (e) {
-			setError(failure(e));
+			if (e instanceof NoiseError && e.code === "conflict") {
+				setVersion((old) => old + 1);
+				stale();
+			} else setError(failure(e));
 		} finally {
 			setBusy(false);
 		}
-	}
+	};
 	const saveText = (text: string) =>
 		resolve(async () => ({
 			type: "content",
@@ -166,11 +176,10 @@ function FileResolution({
 				conflict.library,
 				conflict.id,
 				path,
+				file.current,
 				text,
 			),
 		}));
-	if (error) return <Problem message={error} />;
-	if (!file || !sides) return <p role="status">Loading {path}…</p>;
 	const chosen = choices.every((choice) => choice !== undefined)
 		? (choices as KnowledgeRegionChoice[])
 		: undefined;
@@ -561,8 +570,8 @@ export function ConflictResolver({
 				<>
 					{moved && (
 						<p className="knowledge-status" data-state="warning" role="alert">
-							main moved to {shortCommit(conflict.current)}. Your draft is kept;
-							check the files again.
+							main moved to {shortCommit(conflict.current)}. Whole-file choices
+							are kept; resolve files with region choices or edited text again.
 						</p>
 					)}
 					<dl className="hermes-connection-facts knowledge-proposal-facts">
@@ -627,6 +636,14 @@ export function ConflictResolver({
 										path={selected}
 										saved={() => {
 											forgetReview();
+											setError("");
+											void load();
+										}}
+										stale={() => {
+											forgetReview();
+											setError(
+												"The library changed before this file was saved. Nothing was saved; review the file again.",
+											);
 											void load();
 										}}
 									/>

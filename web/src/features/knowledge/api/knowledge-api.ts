@@ -116,6 +116,7 @@ export async function resolutionContent(
 	library: string,
 	id: string,
 	path: string,
+	current: string,
 	text: string,
 ): Promise<KnowledgeContent> {
 	if (textBytes(text) > maxTextBytes)
@@ -125,6 +126,7 @@ export async function resolutionContent(
 		type: "knowledge_resolve_file",
 		id,
 		path,
+		current,
 		resolution: { type: "content", content },
 	};
 	if (fitsOneRecord(request)) return content;

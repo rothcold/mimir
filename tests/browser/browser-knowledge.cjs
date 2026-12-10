@@ -197,7 +197,7 @@ test('region choices are merged by the server; publish needs a reviewed preview 
   await page.getByText('Resolved: chosen regions').waitFor();
   const resolves = await calls(page, 'knowledge_resolve_file');
   assert.deepEqual(resolves.map((call) => call.fields), [
-    { id: 'conflict-1', path: 'notes/debug.md', resolution: { type: 'regions', choices: ['current'] } },
+    { id: 'conflict-1', path: 'notes/debug.md', current: c2, resolution: { type: 'regions', choices: ['current'] } },
   ]);
   // The result is the server's text: line 5 from main and the Agent's line 10 kept.
   const result = page.getByLabel('Result · edit by hand');
@@ -259,6 +259,35 @@ test('region choices are merged by the server; publish needs a reviewed preview 
   assert.equal(publishes.length, 2);
   assert.equal(publishes[1].fields.preview, '6666666666666666666666666666666666666666');
   assert.notEqual(publishes[1].fields.request, publishes[0].fields.request);
+});
+
+test('a choice made before main moved is refused; the file reloads against the new main', async (t) => {
+  const c7 = '7777777777777777777777777777777777777777';
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 900 } });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Pending (3)', exact: true }).click();
+  await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+  await page.getByText('Current published · 2222222').waitFor();
+  await page.getByRole('button', { name: 'Use current published', exact: true }).click();
+  // Another device publishes to main while the file is open.
+  await page.evaluate((commit) => {
+    window.knowledgeFixture.current = commit;
+  }, c7);
+  await page.getByRole('button', { name: 'Save chosen regions', exact: true }).click();
+  await page.getByText('The library changed before this file was saved. Nothing was saved; review the file again.').waitFor();
+  await page.getByText('Current published · 7777777').waitFor();
+  await page.getByText('Cache key: v2 in staging', { exact: true }).waitFor();
+  await page.getByText('Conflicting files · 0 of 2 resolved').waitFor();
+  // The reloaded file starts without a choice.
+  assert.equal(await page.getByRole('button', { name: 'Save chosen regions', exact: true }).isDisabled(), true);
+  await shot(page, 'knowledge-conflict-file-stale');
+
+  await page.getByRole('button', { name: 'Use current published', exact: true }).click();
+  await page.getByRole('button', { name: 'Save chosen regions', exact: true }).click();
+  await page.getByText('Resolved: chosen regions').waitFor();
+  const resolves = await calls(page, 'knowledge_resolve_file');
+  assert.deepEqual(resolves.map((call) => call.fields.current), [c2, c7]);
+  assert.equal(await page.getByText('Nothing was saved; review the file again.', { exact: false }).count(), 0);
 });
 
 test('an attachment uploads to the library and inserts a Markdown link at the cursor', async (t) => {

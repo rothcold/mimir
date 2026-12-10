@@ -307,7 +307,12 @@ export type KnowledgeCommands = {
 		KnowledgeConflictFile,
 	];
 	knowledge_resolve_file: [
-		{ id: string; path: string; resolution: KnowledgeResolution },
+		{
+			id: string;
+			path: string;
+			current: string;
+			resolution: KnowledgeResolution;
+		},
 		"ok",
 		object,
 	];

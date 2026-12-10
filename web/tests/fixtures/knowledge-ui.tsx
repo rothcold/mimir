@@ -18,6 +18,8 @@ const c1 = "1111111111111111111111111111111111111111";
 const c2 = "2222222222222222222222222222222222222222";
 const c3 = "3333333333333333333333333333333333333333";
 const c4 = "4444444444444444444444444444444444444444";
+// main after another device published while a conflict file was open.
+const c7 = "7777777777777777777777777777777777777777";
 const clone = (id: string) => `ssh://git@git.example.test:2222/${id}.git`;
 const library = (
 	id: string,
@@ -48,6 +50,7 @@ const conflictTexts: Record<string, string> = {
 	[c1]: debugLines("Cache key: v1", "Owner: release"),
 	[c2]: debugLines("Cache key: v1 in staging", "Owner: release"),
 	[c3]: debugLines("Cache key: versioned", "Owner: platform team"),
+	[c7]: debugLines("Cache key: v2 in staging", "Owner: release"),
 };
 /** What the server builds from region choices: line 10 is the Agent's clean change. */
 const regionsText = (choice: string) =>
@@ -62,6 +65,7 @@ const previewCommits = [
 const fixture = {
 	calls: [] as { type: string; fields: object }[],
 	drafts: new Map<string, Record<string, unknown>>(),
+	current: c2,
 	previews: 0,
 	failPublish: false,
 	keys: [
@@ -79,6 +83,13 @@ const fixture = {
 };
 Object.assign(window, { knowledgeFixture: fixture });
 const page = <T,>(items: T[]) => ({ items, next: null });
+/** Like the server, region choices and edited text expire when main moves. */
+function draft(path: string) {
+	const saved = fixture.drafts.get(path);
+	if (!saved) return null;
+	const { current, ...rest } = saved;
+	return current === undefined || current === fixture.current ? rest : null;
+}
 
 async function knowledge(type: string, fields: Record<string, unknown>) {
 	fixture.calls.push({ type, fields });
@@ -322,18 +333,18 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 				id: fields.id,
 				library: old,
 				base: c1,
-				current: c2,
+				current: fixture.current,
 				candidate: c3,
 				files: [
 					{
 						path: "notes/debug.md",
 						kind: "content",
-						resolved: fixture.drafts.has("notes/debug.md"),
+						resolved: draft("notes/debug.md") !== null,
 					},
 					{
 						path: "notes/cache.md",
 						kind: "delete_modify",
-						resolved: fixture.drafts.has("notes/cache.md"),
+						resolved: draft("notes/cache.md") !== null,
 					},
 				],
 			};
@@ -343,7 +354,7 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 				id: fields.id,
 				path: fields.path,
 				kind: fields.path === "notes/cache.md" ? "delete_modify" : "content",
-				current: c2,
+				current: fixture.current,
 				// Exact three-way regions: only line 5 conflicts; line 10 merges cleanly.
 				regions:
 					fields.path === "notes/cache.md"
@@ -355,9 +366,14 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 									candidate: { start: 5, count: 1 },
 								},
 							],
-				draft: fixture.drafts.get(fields.path as string) ?? null,
+				draft: draft(fields.path as string),
 			};
 		case "knowledge_resolve_file": {
+			if (fields.current !== fixture.current)
+				throw new NoiseError(
+					"conflict",
+					"The library changed; review this file again",
+				);
 			const resolution = fields.resolution as {
 				type: string;
 				choices?: string[];
@@ -370,9 +386,13 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 					size: text.length,
 					text,
 					download: null,
+					current: fields.current,
 				});
 			} else
-				fixture.drafts.set(fields.path as string, { type: resolution.type });
+				fixture.drafts.set(fields.path as string, {
+					type: resolution.type,
+					...(resolution.type === "content" && { current: fields.current }),
+				});
 			return { type: "ok" };
 		}
 		case "knowledge_conflict_preview":
@@ -380,7 +400,7 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 				type,
 				id: fields.id,
 				library: old,
-				current: c2,
+				current: fixture.current,
 				candidate: c3,
 				preview: previewCommits[Math.min(fixture.previews++, 1)],
 			};
