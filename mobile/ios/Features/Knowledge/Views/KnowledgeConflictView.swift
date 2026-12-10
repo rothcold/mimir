@@ -39,7 +39,8 @@ struct KnowledgeConflictView: View {
             .disabled(workspace.busy)
             if let file = knowledge.conflictFile { fileCard(file) }
             if let preview = knowledge.resolutionPreview { previewCard(preview) }
-            Text(conflict.ready ? "Every file is resolved. Preview the merge, then publish it." : "Drafts are saved on the server. Resolve every file to publish.")
+            Text(conflict.files.isEmpty ? "No file conflicts any more. Preview the merge, then publish it."
+                 : conflict.ready ? "Every file is resolved. Preview the merge, then publish it." : "Drafts are saved on the server. Resolve every file to publish.")
                 .font(.callout).foregroundStyle(palette.mutedForeground)
             HStack(spacing: MeridianSize.space2) {
                 Button("Preview merge") { expanded = []; Task { await workspace.previewResolution() } }

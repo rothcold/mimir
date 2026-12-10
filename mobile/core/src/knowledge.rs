@@ -96,9 +96,12 @@ pub enum KnowledgeCall {
         id: String,
         path: String,
     },
+    /// `current` is the formal commit of the `ConflictFile` the user resolved; the server
+    /// refuses the save when main has moved since.
     ResolveFile {
         id: String,
         path: String,
+        current: String,
         resolution: KnowledgeResolutionInput,
     },
     /// The merge commit that publishing the current draft would make; nothing moves.
@@ -372,10 +375,12 @@ impl From<KnowledgeCall> for Request {
             C::ResolveFile {
                 id,
                 path,
+                current,
                 resolution,
             } => Request::KnowledgeResolveFile {
                 id,
                 path,
+                current,
                 resolution: match resolution {
                     KnowledgeResolutionInput::Current => v1::KnowledgeResolution::Current,
                     KnowledgeResolutionInput::Candidate => v1::KnowledgeResolution::Candidate,
@@ -1435,34 +1440,8 @@ mod tests {
     use serde_json::{Value, json};
     use std::error::Error;
 
-    /// The shared vectors, with the fields added by the server-side region resolution filled in
-    /// where the vector file predates them (`preview` on publish, `current` on a conflict file).
-    fn vectors() -> Result<Value, Box<dyn Error>> {
-        let mut vectors: Value = serde_json::from_str(include_str!(
-            "../../../server/noise-protocol/vectors/host-knowledge-v1.json"
-        ))?;
-        for (list, kind, field, value) in [
-            (
-                "requests",
-                "knowledge_publish_resolution",
-                "preview",
-                "6".repeat(40),
-            ),
-            (
-                "outcomes",
-                "knowledge_conflict_file",
-                "current",
-                "2".repeat(40),
-            ),
-        ] {
-            for item in vectors[list].as_array_mut().ok_or("missing list")? {
-                if item["type"] == kind && item.get(field).is_none() {
-                    item[field] = Value::String(value.clone());
-                }
-            }
-        }
-        Ok(vectors)
-    }
+    const VECTORS: &str =
+        include_str!("../../../server/noise-protocol/vectors/host-knowledge-v1.json");
 
     fn s(value: &str) -> String {
         value.to_owned()
@@ -1485,17 +1464,10 @@ mod tests {
         );
         let id = |suffix: &str| format!("00000000-0000-4000-8000-0000000000{suffix}");
         let generation = s("synthetic-management-generation");
-        let published_preview = vectors()?["requests"]
-            .as_array()
-            .ok_or("missing requests")?
-            .iter()
-            .find(|r| r["type"] == "knowledge_publish_resolution")
-            .and_then(|r| r["preview"].as_str())
-            .ok_or("missing publish vector")?
-            .to_owned();
         let resolve = |path: &str, resolution| KnowledgeCall::ResolveFile {
             id: conflict.clone(),
             path: s(path),
+            current: two.clone(),
             resolution,
         };
         let calls = vec![
@@ -1660,11 +1632,23 @@ mod tests {
                     },
                 },
             ),
+            resolve(
+                "work/README.md",
+                KnowledgeResolutionInput::Regions {
+                    choices: vec![
+                        KnowledgeRegionChoice::Current,
+                        KnowledgeRegionChoice::Candidate,
+                    ],
+                },
+            ),
+            KnowledgeCall::ConflictPreview {
+                id: conflict.clone(),
+            },
             KnowledgeCall::PublishResolution {
                 request: id("c6"),
                 id: conflict.clone(),
                 current: two.clone(),
-                preview: published_preview,
+                preview: "6".repeat(40),
             },
             KnowledgeCall::Dismiss {
                 id: conflict.clone(),
@@ -1702,7 +1686,7 @@ mod tests {
             },
             KnowledgeCall::RegenerateAgentKey { generation },
         ];
-        let expected = vectors()?["requests"]
+        let expected = serde_json::from_str::<Value>(VECTORS)?["requests"]
             .as_array()
             .ok_or("missing requests")?
             .clone();
@@ -1729,7 +1713,7 @@ mod tests {
 
     #[test]
     fn outcomes_decode_every_knowledge_outcome_vector() -> Result<(), Box<dyn Error>> {
-        let outcomes = vectors()?["outcomes"]
+        let outcomes = serde_json::from_str::<Value>(VECTORS)?["outcomes"]
             .as_array()
             .ok_or("missing outcomes")?
             .clone();
@@ -1776,6 +1760,29 @@ mod tests {
                 ..
             }
         ));
+        let decoded = outcomes
+            .iter()
+            .filter(|o| o["type"] != "status")
+            .map(|o| Ok(knowledge_outcome(serde_json::to_vec(o)?)?))
+            .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+        let two = "2".repeat(40);
+        assert!(decoded.iter().any(|o| matches!(o,
+            KnowledgeOutcome::ConflictFile {
+                current,
+                regions,
+                draft: Some(KnowledgeDraft::Regions { choices, size: 15, text: Some(_), download: None }),
+                ..
+            } if *current == two && regions.len() == 2
+                && *choices == [KnowledgeRegionChoice::Current, KnowledgeRegionChoice::Candidate])));
+        assert!(decoded.iter().any(|o| matches!(o,
+            KnowledgeOutcome::ConflictFile {
+                current,
+                draft: Some(KnowledgeDraft::Content { size: 524_288, text: None, download: Some(id) }),
+                ..
+            } if *current == two && id == "00000000-0000-4000-8000-0000000000d6")));
+        assert!(decoded.iter().any(|o| matches!(o,
+            KnowledgeOutcome::ConflictPreview { current, preview, .. }
+                if *current == two && *preview == "6".repeat(40))));
         Ok(())
     }
 
@@ -1808,6 +1815,7 @@ mod tests {
         let resolve = |size| KnowledgeCall::ResolveFile {
             id: s("p"),
             path: s("a.md"),
+            current: "2".repeat(40),
             resolution: KnowledgeResolutionInput::Content {
                 content: KnowledgeContentInput::Inline {
                     text: "x".repeat(size),
@@ -1931,6 +1939,7 @@ mod tests {
         let call = KnowledgeCall::ResolveFile {
             id: s("p"),
             path: s("work/gate.md"),
+            current: "2".repeat(40),
             resolution: KnowledgeResolutionInput::Regions {
                 choices: vec![KnowledgeRegionChoice::Current],
             },
@@ -1938,7 +1947,7 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<Value>(&knowledge_request(call.clone())?)?,
             json!({"type":"knowledge_resolve_file","id":"p","path":"work/gate.md",
-                "resolution":{"type":"regions","choices":["current"]}})
+                "current":"2".repeat(40),"resolution":{"type":"regions","choices":["current"]}})
         );
         // Region choices carry no text, so they never need a staged upload.
         assert!(knowledge_staging(call).is_empty());

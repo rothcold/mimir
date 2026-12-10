@@ -426,11 +426,18 @@ impl Knowledge {
                         .map(clone_draft),
                 })
             }
+            // A choice made on another formal commit could apply to other regions.
+            Request::KnowledgeResolveFile { current, .. } if *current != self.head(GLOBAL) => {
+                Err((
+                    ErrorCode::Conflict,
+                    "The library changed; review this file again",
+                ))
+            }
             Request::KnowledgeResolveFile {
                 id,
                 path,
-                current: _,
                 resolution,
+                ..
             } => match self.pending.get_mut(id) {
                 Some(pending) => {
                     let draft = match resolution {

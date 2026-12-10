@@ -70,6 +70,21 @@ extension IOSNoiseHarness {
             throw CheckFailed(description: "Conflict file did not load its region and texts")
         }
         try verify(knowledge.conflict?.ready == false, "publish waits for every file")
+        // Main moves while the regions are on screen: the choice is refused and the file reloads.
+        try await asPeer(workspace) { other in
+            guard case .saved = try await other.knowledge(.save(request: UUID().uuidString.lowercased(), library: global, base: file.current,
+                                                                changes: [.write(path: "work/moved.md", content: .inline(text: "x\n"))])) else {
+                throw CheckFailed(description: "Peer save on main")
+            }
+        }
+        knowledge.conflictFile?.choices[0] = .current
+        await workspace.resolveConflictRegions()
+        guard let reloaded = knowledge.conflictFile, reloaded.current != file.current, reloaded.current == knowledge.conflict?.current,
+              reloaded.draft == nil, reloaded.regionChoices == nil else {
+            throw CheckFailed(description: "A stale region choice was not refused and reloaded: \(workspace.message ?? "")")
+        }
+        try verify(workspace.message == nil && knowledge.notice?.contains("Review this file again") == true,
+                   "the user is told to review the file again")
         // Both sides changed line 5; only the Agent changed line 10. The client sends only the choice.
         knowledge.conflictFile?.choices[0] = .current
         await workspace.resolveConflictRegions()
@@ -102,7 +117,8 @@ extension IOSNoiseHarness {
 
         // Another device changes the draft after this preview: the shown preview is refused and replaced.
         try await asPeer(workspace) { other in
-            _ = try await other.knowledge(.resolveFile(id: conflictID, path: "work/gate.md", resolution: .regions(choices: [.candidate])))
+            _ = try await other.knowledge(.resolveFile(id: conflictID, path: "work/gate.md", current: first.current,
+                                                       resolution: .regions(choices: [.candidate])))
         }
         await workspace.publishResolution()
         guard let second = knowledge.resolutionPreview, second.preview != first.preview, knowledge.conflict != nil,

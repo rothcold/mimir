@@ -215,8 +215,8 @@ extension Workspace {
                 changes[index] = .write(path: path, content: try await stage(content, path: path))
             }
             return .save(request: request, library: library, base: base, changes: changes)
-        case .resolveFile(let id, let path, .content(let content)):
-            return .resolveFile(id: id, path: path, resolution: .content(content: try await stage(content, path: path)))
+        case .resolveFile(let id, let path, let current, .content(let content)):
+            return .resolveFile(id: id, path: path, current: current, resolution: .content(content: try await stage(content, path: path)))
         default:
             return call
         }
@@ -425,6 +425,12 @@ extension Workspace {
         return file
     }
 
+    /// Reloads the open file of the reloaded conflict, or closes it when it no longer conflicts.
+    private func reloadConflictFile(_ api: NativeAPI) async throws {
+        guard let conflict = knowledge.conflict, let open = knowledge.conflictFile?.path else { return }
+        knowledge.conflictFile = conflict.files.contains { $0.path == open } ? try await conflictFile(conflict, path: open, api: api) : nil
+    }
+
     private func draftText(_ text: String?, _ download: String?, api: NativeAPI) async throws -> String {
         if let text { return text }
         guard let download else { throw APIError.incompatible }
@@ -440,16 +446,21 @@ extension Workspace {
         return try await api.knowledgeText(download: download)
     }
 
-    /// Saves one file's resolution in the server-side draft, then shows the draft the server stored.
+    /// Saves one file's resolution in the server-side draft, bound to the formal commit of the file
+    /// on screen, then shows the draft the server stored. When main moved, the file is reloaded and
+    /// the user must review it again.
     func resolveConflictFile(_ resolution: KnowledgeResolutionInput) async {
         guard let conflict = knowledge.conflict, let file = knowledge.conflictFile else { return }
         await use { api in
-            let call = try await stageTexts(.resolveFile(id: conflict.id, path: file.path, resolution: resolution), library: conflict.library, api: api)
-            _ = try await api.knowledge(call)
+            let call = try await stageTexts(.resolveFile(id: conflict.id, path: file.path, current: file.current, resolution: resolution),
+                                            library: conflict.library, api: api)
+            var notice = "Draft saved. Nothing was published."
+            do { _ = try await api.knowledge(call) }
+            catch APIError.rejected(.conflict, _) { notice = "The library changed. Nothing was saved. Review this file again." }
             try await loadConflict(conflict.id, api: api)
-            knowledge.conflictFile = try await conflictFile(knowledge.conflict ?? conflict, path: file.path, api: api)
+            try await reloadConflictFile(api)
             knowledge.resolutionPreview = nil
-            knowledge.notice = "Draft saved. Nothing was published."
+            knowledge.notice = notice
         }
     }
 
@@ -535,9 +546,7 @@ extension Workspace {
     private func reviewAgain(_ id: String, api: NativeAPI) async throws {
         knowledge.resolutionPreview = nil
         try await loadConflict(id, api: api)
-        if let conflict = knowledge.conflict, let open = knowledge.conflictFile?.path {
-            knowledge.conflictFile = try await conflictFile(conflict, path: open, api: api)
-        }
+        try await reloadConflictFile(api)
         if knowledge.conflict?.ready == true {
             try await loadResolutionPreview(id, api: api)
             knowledge.notice = "The library or the draft changed since your preview. Nothing was published. Review the new merge, then publish again."

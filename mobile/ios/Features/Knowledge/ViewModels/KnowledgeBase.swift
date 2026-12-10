@@ -58,7 +58,8 @@ final class KnowledgeBase {
         let current: String
         let candidate: String
         var files: [KnowledgeConflictPath]
-        var ready: Bool { !files.isEmpty && files.allSatisfy(\.resolved) }
+        /// No file is unresolved; with no conflicting files left, the merge can be previewed as is.
+        var ready: Bool { files.allSatisfy(\.resolved) }
     }
 
     struct ConflictFile: Equatable {

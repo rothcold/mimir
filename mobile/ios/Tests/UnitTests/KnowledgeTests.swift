@@ -132,10 +132,18 @@ extension IOSNoiseHarness {
         file.choices = [.current, .candidate]
         try verify(file.regionChoices == [.current, .candidate], "one choice per region, in order")
         let json = try JSONSerialization.jsonObject(with: knowledgeRequest(call: .resolveFile(
-            id: "p", path: file.path, resolution: .regions(choices: [.current])))) as? NSDictionary
-        try verify(json?.isEqual(to: ["type": "knowledge_resolve_file", "id": "p", "path": "work/gate.md",
+            id: "p", path: file.path, current: file.current, resolution: .regions(choices: [.current])))) as? NSDictionary
+        try verify(json?.isEqual(to: ["type": "knowledge_resolve_file", "id": "p", "path": "work/gate.md", "current": "c1",
                                       "resolution": ["type": "regions", "choices": ["current"]]]) == true,
-                   "a region choice carries no file text")
+                   "a region choice carries the commit it was made on and no file text")
+
+        var conflict = KnowledgeBase.Conflict(id: "p", library: "l", base: "c0", current: "c1", candidate: "c2",
+                                              files: [.init(path: "work/gate.md", kind: .content, resolved: false)])
+        try verify(!conflict.ready, "an unresolved file blocks the preview")
+        conflict.files[0] = .init(path: "work/gate.md", kind: .content, resolved: true)
+        try verify(conflict.ready, "every file resolved")
+        conflict.files = []
+        try verify(conflict.ready, "after main moves, a merge with no conflicting file can be previewed")
 
         let preview = KnowledgeBase.ResolutionPreview(id: "p", library: "l", current: "c1", candidate: "c2", preview: "m1",
                                                        conflicted: ["work/gate.md"])
@@ -177,11 +185,11 @@ extension IOSNoiseHarness {
         try verify(save?.isEqual(to: expected) == true, "Swift save call matches the wire vector")
         let status = try JSONDecoder().decode(ServiceStatus.self, from: JSONSerialization.data(withJSONObject: outcomes[0]))
         try verify(status.capabilities.contains(.knowledgeBaseV1), "knowledge capability decodes")
-        for var outcome in outcomes.dropFirst() {
-            // The shared vectors may predate the conflict file's `current` commit.
-            if outcome["type"] as? String == "knowledge_conflict_file", outcome["current"] == nil {
-                outcome["current"] = String(repeating: "2", count: 40)
-            }
+        let regions = try JSONSerialization.jsonObject(with: knowledgeRequest(call: .resolveFile(
+            id: "00000000-0000-4000-8000-0000000000f2", path: "work/README.md", current: String(repeating: "2", count: 40),
+            resolution: .regions(choices: [.current, .candidate])))) as? NSDictionary
+        try verify(requests.contains { regions?.isEqual(to: $0) == true }, "Swift region resolve call matches the wire vector")
+        for outcome in outcomes.dropFirst() {
             _ = try knowledgeOutcome(json: JSONSerialization.data(withJSONObject: outcome))
         }
         try verify((try? knowledgeOutcome(json: JSONSerialization.data(withJSONObject: outcomes[0]))) == nil,
