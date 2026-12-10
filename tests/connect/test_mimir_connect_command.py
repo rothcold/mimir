@@ -73,6 +73,14 @@ class RothcoldConnectCommandTest(unittest.TestCase):
         self.assertEqual(result, 'This profile already has a connection or an activation in progress. Check the connection in Mimir.')
         self.assertNotIn('https://', result)
 
+    def test_missing_profile_setup_requires_verified_provisioning(self):
+        with patch.object(connect_module, '_authorized_local_source', return_value=True), patch.object(
+            PairStore, 'begin', side_effect=FileNotFoundError
+        ) as begin:
+            result = connect_command('', source=object(), platform='local', session_id='session', session_key='key')
+        self.assertIn('verified Hosted installer', result)
+        begin.assert_awaited_once()
+
     def test_rate_limit_returns_wait_time_without_retry(self):
         source = object()
         with patch.object(connect_module, '_authorized_local_source', return_value=True), patch.object(

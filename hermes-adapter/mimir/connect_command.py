@@ -65,7 +65,10 @@ def connect_command(raw_args, *, source=None, platform=None, session_id=None, se
         if has_manual_config():
             return 'Mimir pairing is unavailable while manual adapter configuration is present.'
         store = PairStore(get_hermes_home())
-        _url, code = asyncio.run(store.begin(_instance_name()))
+        try:
+            _url, code = asyncio.run(store.begin(_instance_name()))
+        except FileNotFoundError:
+            return 'Mimir pairing setup is missing. Ask the local operator to provision this profile with the verified Hosted installer.'
         if code is None:
             return 'This profile already has a connection or an activation in progress. Check the connection in Mimir.'
         return f'Please enter this verification code in your Mimir workspace.\n{code}'

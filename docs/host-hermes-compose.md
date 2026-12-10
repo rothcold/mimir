@@ -11,7 +11,7 @@
 export HERMES_SOURCE=/path/to/hermes-tools
 script/uv lock --check --no-build
 script/uv build --wheel --no-sources --out-dir ../dist
-script/build-hermes-plugin dist/hermes_mimir-1.0.0-py3-none-any.whl dist/mimir.bundle
+script/build-hermes-plugin dist/hermes_mimir-1.0.1-py3-none-any.whl dist/mimir.bundle
 ```
 
 ```sh

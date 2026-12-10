@@ -7,7 +7,7 @@ Use this for an operator-controlled local installation on the [qualified Hermes 
 From the root of the prepared handtest checkout, install the reviewed handtest build in the intended local Hermes profile and accept Hermes' enable prompt:
 
 ```sh
-hermes plugins install "file://$PWD/dist/mimir-bdd591f186e5b4c1f79c79a919fdc9e702d89138-handtest.git" --ref bdd591f186e5b4c1f79c79a919fdc9e702d89138
+hermes plugins install "file://$PWD/dist/mimir-1d4eb1198a9cc4dc952238abf12bf6082e44633b-handtest.git" --ref 1d4eb1198a9cc4dc952238abf12bf6082e44633b
 ```
 
 Once the Gateway loads the plugin, send `/mimir-connect` in local Hermes chat. On a Host with connector code replacement, sending it again before activation retires the previous request and returns a new code. Use it in the intended account; an already activated connection must be disconnected in its own workspace. Upgrade the Host before the plugin: older Hosts reject the authenticated replacement request. No separate bootstrap, `release.json` edit, or visit to `/connect.md` is needed. The latter is an agent reference, not a human installation step. Installation alone neither starts pairing nor grants access. An existing generic installation is not automatically replaced: do not force an overwrite of a working profile.
@@ -24,7 +24,7 @@ From this project's root, run `script/build`. It checks the adapter-only wheel a
 Set `revision` to the full plugin commit approved for this build. The value below is for the current adapter bytes. For a download, obtain the expected SHA-256 of the bundle and the approved commit through an independent trusted channel; a digest computed from an untrusted download is not approval.
 
 ```sh
-revision=7b705aa62cf5c1f48f76ede82737ac1a9c6d1811
+revision=b9a1b49d0368dd189fc677662d2504cc8e6c1822
 hermes plugins install "file://$(pwd)/dist/mimir-$revision.git" --ref "$revision"
 ```
 
@@ -41,6 +41,8 @@ Keep the source directory at a stable path. Use a correctly URL-encoded absolute
 
 - Self-hosted: configure the existing [owner-only adapter settings](../README.md#run-separately), then start the Gateway in that profile.
 - Hosted: a fresh native install deliberately does not write the two trusted HTTPS origins. Before using `/mimir-connect`, complete the separately [verified operator provisioning](../hermes-adapter/connect.md#operator-installation-for-the-current-profile). The bootstrap recognizes the enabled native Git package if all installed files match its verified wheel. It does not need to reinstall it. A mismatched or disabled installation is refused. First-party approval is still required to connect. Do not take either origin from chat or an unverified website.
+
+The builds from this revision keep the two origins in `$HERMES_HOME/mimir/release.json` and pairing credentials in the same directory. They neither read nor update `$HERMES_HOME/rothcold-connect/`, even if it contains an active grant. Before switching, disconnect the old grant in its original workspace. Provision the new build with its matching verified release, then pair again. Do not copy the old files. The published `hermes-connect-v1.0.0` still uses the old directory; its installer and wheel do not provision these builds.
 
 For maintainers: `script/build --handtest` also produces `dist/mimir-handtest.bundle` and the local `…-handtest.git` source above. The handtest entry point wraps the unchanged wheel modules; the environment mapping is reviewed with the Git pin. Run `script/test-hermes-connect --handtest-package` to install that exact pin and exercise the slash command against a synthetic TLS connector on an isolated loopback interface. A normal `script/build` does not generate the handtest variant.
 
