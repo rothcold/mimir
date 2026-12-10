@@ -516,7 +516,10 @@ impl Knowledge {
                 });
                 if *current != head || shown.is_none() {
                     // The formal commit or the draft changed since that preview.
-                    return Some(Err((ErrorCode::Conflict, "Review the merge again")));
+                    return Some(Err((
+                        ErrorCode::Conflict,
+                        "The library or draft changed; your draft is kept, preview it again",
+                    )));
                 }
                 self.pending.remove(id);
                 let outcome = self.publish(GLOBAL, "Resolve conflict");
