@@ -1,6 +1,7 @@
 [Unit]
 Description=Mimir knowledge Git entry (OpenSSH, optional)
-# Off by default: enable only with ROTHCOLD_HOST_KNOWLEDGE=1 in host.env. See README.md.
+# Off by default: section 4 does not install this file. Copy it only when you turn the
+# knowledge base on (README.md, section 11).
 Requires=rothcold-host.service
 After=rothcold-host.service
 

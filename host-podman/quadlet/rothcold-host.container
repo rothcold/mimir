@@ -13,7 +13,8 @@ Image=localhost/rothcold-host:current
 Network=host
 Volume=rothcold-host-state.volume:/var/lib/rothcold
 Volume=rothcold-pgsocket.volume:/var/run/postgresql
-# Knowledge base (off by default): uncomment with ROTHCOLD_HOST_KNOWLEDGE=1 in host.env.
+# Knowledge base (off by default): uncomment with ROTHCOLD_HOST_KNOWLEDGE=1 in host.env
+# after README.md section 11 installed the Git entry and its volumes.
 #Volume=rothcold-git-socket.volume:/run/mimir-git
 #Volume=%h/rothcold/git_host_keys.pub:/etc/mimir/git_host_keys.pub:ro
 EnvironmentFile=%h/rothcold/host.env

@@ -275,6 +275,33 @@ To connect an agent, the user follows `https://mimir.rothcold.me/connect.md`. Th
 
 To turn pairing off, remove the `ROTHCOLD_HOST_AGENT_PAIRING` line and the `pairing` entry, put the `#` back in the Caddyfile and restart the three services. Settings then hides section 04, including Disconnect for agents that are already connected.
 
+## 11. Knowledge base (optional)
+
+The knowledge base is off by default. Section 4 does not install its Git entry: the unit files are in `host-podman/knowledge/`, not in `quadlet/`, so systemd never starts the Git container until you do these steps. The knowledge base requires Agent pairing (section 10). See the [knowledge base contract](../docs/knowledge-base-contract.md) and [ADR 0003](../docs/adr/0003-knowledge-git-entry.md).
+
+1. Allow the Git port: `sudo ufw allow 2222/tcp`.
+2. As `rothcold-host`, install the units, build the Git image from the current release and create the SSH host key:
+
+   ```sh
+   cp ~/host-podman/knowledge/* ~/.config/containers/systemd/
+   systemctl --user daemon-reload
+   ctx=$(mktemp -d)
+   cp ~/rothcold/releases/current/rothcold-agent ~/rothcold/releases/current/LICENSE ~/host-podman/git/sshd_config "$ctx"/
+   podman build --tag localhost/rothcold-git:current --file ~/host-podman/git/Containerfile "$ctx"
+   rm -rf "$ctx"
+   podman volume create --ignore rothcold-git-hostkey
+   podman run --rm --user 0 --entrypoint sh --volume rothcold-git-hostkey:/etc/mimir-git localhost/rothcold-git:current \
+       -c 'ssh-keygen -q -t ed25519 -N "" -f /etc/mimir-git/ssh_host_ed25519_key && chown 10001:10001 /etc/mimir-git/ssh_host_ed25519_key'
+   podman run --rm --entrypoint cat --volume rothcold-git-hostkey:/etc/mimir-git:ro localhost/rothcold-git:current \
+       /etc/mimir-git/ssh_host_ed25519_key.pub >~/rothcold/git_host_keys.pub
+   ```
+
+3. In `~/rothcold/host.env`, remove the `#` from the four knowledge lines. `ROTHCOLD_HOST_GIT_URL` is the address that users and Agents clone from.
+4. In `~/.config/containers/systemd/rothcold-host.container`, remove the `#` from the two knowledge `Volume=` lines.
+5. Run `systemctl --user daemon-reload && systemctl --user restart rothcold-host && systemctl --user start rothcold-git`. The server log must show `Mimir hosted Git entry listening on`.
+
+When you deploy a new release, also rebuild `localhost/rothcold-git:current` with the commands in step 2 (without the host key steps) and restart `rothcold-git`. To turn the knowledge base off, comment the lines again, restart `rothcold-host`, then run `systemctl --user stop rothcold-git` and remove the three knowledge files from `~/.config/containers/systemd/`.
+
 ## Daily operation
 
 All commands as `rothcold-host`.
