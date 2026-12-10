@@ -155,15 +155,16 @@ impl Store {
             if let Some(sync) = crate::profile::send_profile_sync(tx, i)? {
                 return Ok(IntegrationPoll::Profile(sync));
             }
-            if knowledge
-                && let Some(request) = Store::due_key_request(tx, i.epoch, i.generation)?
-            {
+            if knowledge && let Some(request) = Store::due_key_request(tx, i.epoch, i.generation)? {
                 return Ok(IntegrationPoll::KnowledgeKey(request));
             }
             let mut claim = reserve_turn(tx, i)?;
             if knowledge && let Some(claim) = claim.as_mut() {
                 claim.knowledge = tx
-                    .query_one("SELECT access FROM host_knowledge_agent WHERE singleton", &[])?
+                    .query_one(
+                        "SELECT access FROM host_knowledge_agent WHERE singleton",
+                        &[],
+                    )?
                     .get(0);
             }
             Ok(IntegrationPoll::Turn(claim))

@@ -72,7 +72,10 @@ pub fn router(host: HostedState, authority: Authority, trusted_peer_header: bool
         .route("/integration/v1/profile", post(command))
         .route("/integration/v1/slash-catalog", post(command))
         .route("/integration/v1/knowledge", post(knowledge::knowledge))
-        .route("/integration/v1/knowledge/attachment", post(knowledge::attachment))
+        .route(
+            "/integration/v1/knowledge/attachment",
+            post(knowledge::attachment),
+        )
         .route("/integration/v1/avatar", post(files::avatar))
         .route("/integration/v1/attachments/{id}", get(files::attachment))
         .layer(middleware::from_fn_with_state(bridge.clone(), ingress))

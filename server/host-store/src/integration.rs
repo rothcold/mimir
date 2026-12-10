@@ -310,7 +310,10 @@ pub(crate) fn change_grant(
 ) -> Result<()> {
     crate::pairing::invalidate_pairs(tx, account)?;
     let keys = tx
-        .query_one("SELECT to_regclass('rothcold_host.knowledge_keys') IS NOT NULL", &[])?
+        .query_one(
+            "SELECT to_regclass('rothcold_host.knowledge_keys') IS NOT NULL",
+            &[],
+        )?
         .get::<_, bool>(0);
     crate::knowledge::agent::grant_changed(tx, account, keys)?;
     if let Some(token) = token {

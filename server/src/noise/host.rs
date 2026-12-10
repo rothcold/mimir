@@ -149,10 +149,18 @@ pub(super) async fn serve(
                         None => Err(HostedError::Unauthorized),
                     },
                     Request::SyncProfile { backend } => sync_profile(host, session, backend).await,
-                    request if super::knowledge::is_request(&request) && host.knowledge().is_some() => {
+                    request
+                        if super::knowledge::is_request(&request) && host.knowledge().is_some() =>
+                    {
                         let knowledge = host.knowledge().cloned().ok_or(Failure::Close)?;
-                        super::knowledge::handle(host, &knowledge, session.scope.clone(), link, request)
-                            .await?;
+                        super::knowledge::handle(
+                            host,
+                            &knowledge,
+                            session.scope.clone(),
+                            link,
+                            request,
+                        )
+                        .await?;
                         continue;
                     }
                     request @ Request::Upload { .. } => {
@@ -165,7 +173,8 @@ pub(super) async fn serve(
                     Request::Download { id } => {
                         if let (Some(knowledge), Ok(text)) = (host.knowledge(), uuid(&id))
                             && let Some(result) =
-                                super::knowledge::download(knowledge, &session.scope, link, text).await
+                                super::knowledge::download(knowledge, &session.scope, link, text)
+                                    .await
                         {
                             link.transfer_result(result).await?;
                             continue;

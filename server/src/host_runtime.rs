@@ -175,7 +175,9 @@ fn knowledge_config(
         _ => return Err(io::Error::other(format!("Invalid {KNOWLEDGE}"))),
     }
     if !pairing {
-        return Err(io::Error::other("The knowledge base requires ROTHCOLD_HOST_AGENT_PAIRING=1"));
+        return Err(io::Error::other(
+            "The knowledge base requires ROTHCOLD_HOST_AGENT_PAIRING=1",
+        ));
     }
     let socket = socket
         .map(PathBuf::from)
@@ -188,7 +190,9 @@ fn knowledge_config(
         })
         .ok_or_else(|| io::Error::other(format!("Set {GIT_URL} to ssh://git@HOST[:PORT]")))?;
     let keys = host_keys
-        .ok_or_else(|| io::Error::other(format!("Set {GIT_HOST_KEYS} to the Git host public keys")))?
+        .ok_or_else(|| {
+            io::Error::other(format!("Set {GIT_HOST_KEYS} to the Git host public keys"))
+        })?
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
@@ -202,7 +206,10 @@ fn knowledge_config(
         Some((host, _)) => host.to_owned(),
         None => authority.to_owned(),
     };
-    let known_hosts = keys.iter().map(|key| format!("{host} {}", key.openssh())).collect();
+    let known_hosts = keys
+        .iter()
+        .map(|key| format!("{host} {}", key.openssh()))
+        .collect();
     let host_keys = keys
         .iter()
         .map(|key| knowledge::runtime::HostKey {
@@ -211,9 +218,16 @@ fn knowledge_config(
         })
         .collect::<Vec<_>>();
     if host_keys.is_empty() {
-        return Err(io::Error::other(format!("{GIT_HOST_KEYS} lists no host key")));
+        return Err(io::Error::other(format!(
+            "{GIT_HOST_KEYS} lists no host key"
+        )));
     }
-    Ok(Some(knowledge::runtime::Config { socket, clone_base: url.to_owned(), host_keys, known_hosts }))
+    Ok(Some(knowledge::runtime::Config {
+        socket,
+        clone_base: url.to_owned(),
+        host_keys,
+        known_hosts,
+    }))
 }
 
 async fn serve() -> io::Result<()> {
@@ -281,7 +295,10 @@ async fn serve() -> io::Result<()> {
         Some(config) => {
             let runtime = knowledge::runtime::Knowledge::new(dir.clone(), config.clone())
                 .map_err(|_| io::Error::other("Knowledge base unavailable"))?;
-            state.enable_knowledge(runtime).await.map_err(service_error)?;
+            state
+                .enable_knowledge(runtime)
+                .await
+                .map_err(service_error)?;
             let knowledge = state
                 .knowledge()
                 .cloned()
@@ -289,9 +306,15 @@ async fn serve() -> io::Result<()> {
             knowledge::runtime::clear_socket(&config.socket)?;
             let listener = tokio::net::UnixListener::bind(&config.socket)?;
             // The Git container reaches the socket through a shared group, never other users.
-            std::fs::set_permissions(&config.socket, std::os::unix::fs::PermissionsExt::from_mode(0o660))?;
+            std::fs::set_permissions(
+                &config.socket,
+                std::os::unix::fs::PermissionsExt::from_mode(0o660),
+            )?;
             let service = knowledge::git::Service::new(
-                knowledge::runtime::HostAuthority { state: state.clone(), knowledge },
+                knowledge::runtime::HostAuthority {
+                    state: state.clone(),
+                    knowledge,
+                },
                 config.socket.clone(),
                 dir.join("knowledge-hooks"),
                 env::current_exe()?,
@@ -344,7 +367,13 @@ async fn serve() -> io::Result<()> {
             None => std::future::pending().await,
         }
     };
-    tokio::try_join!(integration, browser, service.clone().native(native), probes, git)?;
+    tokio::try_join!(
+        integration,
+        browser,
+        service.clone().native(native),
+        probes,
+        git
+    )?;
     Ok(())
 }
 
@@ -469,22 +498,85 @@ mod tests {
 
     #[test]
     fn knowledge_is_off_by_default_and_requires_complete_configuration() -> io::Result<()> {
-        const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFFfA0OACR+mi0OznVXPok57YjiINlBKfyEjvGkSP2cX host";
-        let full = |mode| knowledge_config(mode, true, Some("/run/mimir-git/git.sock"), Some("ssh://git@agent.example:2222"), Some(HOST_KEY));
+        const HOST_KEY: &str =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFFfA0OACR+mi0OznVXPok57YjiINlBKfyEjvGkSP2cX host";
+        let full = |mode| {
+            knowledge_config(
+                mode,
+                true,
+                Some("/run/mimir-git/git.sock"),
+                Some("ssh://git@agent.example:2222"),
+                Some(HOST_KEY),
+            )
+        };
         assert!(full(None)?.is_none());
         assert!(full(Some("0"))?.is_none());
         let config = full(Some("1"))?.ok_or_else(|| io::Error::other("expected configuration"))?;
         assert_eq!(config.clone_base, "ssh://git@agent.example:2222");
-        assert_eq!(config.host_keys[0].fingerprint, "SHA256:mskTYBA3qUJMLx2Et5Oa0JbOrkfALm/wd/HJNlxALqk");
+        assert_eq!(
+            config.host_keys[0].fingerprint,
+            "SHA256:mskTYBA3qUJMLx2Et5Oa0JbOrkfALm/wd/HJNlxALqk"
+        );
         assert!(config.known_hosts[0].starts_with("[agent.example]:2222 ssh-ed25519 AAAAC3"));
         assert!(full(Some("yes")).is_err());
-        assert!(knowledge_config(Some("1"), false, Some("/run/git.sock"), Some("ssh://git@agent.example:2222"), Some(HOST_KEY)).is_err());
-        for url in ["https://agent.example", "ssh://agent.example:2222", "ssh://git@agent.example/path", "ssh://git@user@agent.example"] {
-            assert!(knowledge_config(Some("1"), true, Some("/run/git.sock"), Some(url), Some(HOST_KEY)).is_err(), "{url}");
+        assert!(
+            knowledge_config(
+                Some("1"),
+                false,
+                Some("/run/git.sock"),
+                Some("ssh://git@agent.example:2222"),
+                Some(HOST_KEY)
+            )
+            .is_err()
+        );
+        for url in [
+            "https://agent.example",
+            "ssh://agent.example:2222",
+            "ssh://git@agent.example/path",
+            "ssh://git@user@agent.example",
+        ] {
+            assert!(
+                knowledge_config(
+                    Some("1"),
+                    true,
+                    Some("/run/git.sock"),
+                    Some(url),
+                    Some(HOST_KEY)
+                )
+                .is_err(),
+                "{url}"
+            );
         }
-        assert!(knowledge_config(Some("1"), true, Some("relative.sock"), Some("ssh://git@agent.example"), Some(HOST_KEY)).is_err());
-        assert!(knowledge_config(Some("1"), true, Some("/run/git.sock"), Some("ssh://git@agent.example"), Some("")).is_err());
-        assert!(knowledge_config(Some("1"), true, Some("/run/git.sock"), Some("ssh://git@agent.example"), Some("-----BEGIN OPENSSH PRIVATE KEY-----")).is_err());
+        assert!(
+            knowledge_config(
+                Some("1"),
+                true,
+                Some("relative.sock"),
+                Some("ssh://git@agent.example"),
+                Some(HOST_KEY)
+            )
+            .is_err()
+        );
+        assert!(
+            knowledge_config(
+                Some("1"),
+                true,
+                Some("/run/git.sock"),
+                Some("ssh://git@agent.example"),
+                Some("")
+            )
+            .is_err()
+        );
+        assert!(
+            knowledge_config(
+                Some("1"),
+                true,
+                Some("/run/git.sock"),
+                Some("ssh://git@agent.example"),
+                Some("-----BEGIN OPENSSH PRIVATE KEY-----")
+            )
+            .is_err()
+        );
         Ok(())
     }
 

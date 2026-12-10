@@ -421,10 +421,7 @@ async fn run_selfhost() -> std::io::Result<()> {
     });
     let service = noise::Service::new(app.clone(), identity);
     println!("Mimir adapter listening on {ORIGIN}");
-    println!(
-        "Mimir native Noise listening on {}",
-        native.local_addr()?
-    );
+    println!("Mimir native Noise listening on {}", native.local_addr()?);
     if let Some((listener, _)) = &ws {
         println!(
             "Mimir browser Noise listening on {}",

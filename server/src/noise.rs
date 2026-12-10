@@ -2,8 +2,8 @@
 mod auth;
 mod host;
 mod host_transfer;
-mod knowledge;
 pub mod identity;
+mod knowledge;
 mod transfer;
 mod workspace;
 
