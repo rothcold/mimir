@@ -8,6 +8,8 @@ extension IOSNoiseHarness {
         try importAndDecisions()
         try await privateKeysStayLocal()
         try knowledgeVectors()
+        try conflictRules()
+        try attachmentReferences()
         print("Knowledge view-model rules and wire vectors passed")
     }
 
@@ -117,6 +119,51 @@ extension IOSNoiseHarness {
                    "a private key is refused before any request is prepared")
     }
 
+    /// Region choices are sent only when every region has one, and the merge preview labels files
+    /// that were not in conflict as merged automatically.
+    private static func conflictRules() throws {
+        let region = KnowledgeConflictRegion(base: .init(start: 5, count: 1), current: .init(start: 5, count: 1),
+                                             candidate: .init(start: 5, count: 1))
+        var file = KnowledgeBase.ConflictFile(path: "work/gate.md", kind: .content, current: "c1", regions: [region, region],
+                                              draft: nil, choices: [nil, nil])
+        try verify(file.regionChoices == nil, "no regions resolution until every region is chosen")
+        file.choices = [.current, nil]
+        try verify(file.regionChoices == nil, "a partly chosen file sends nothing")
+        file.choices = [.current, .candidate]
+        try verify(file.regionChoices == [.current, .candidate], "one choice per region, in order")
+        let json = try JSONSerialization.jsonObject(with: knowledgeRequest(call: .resolveFile(
+            id: "p", path: file.path, resolution: .regions(choices: [.current])))) as? NSDictionary
+        try verify(json?.isEqual(to: ["type": "knowledge_resolve_file", "id": "p", "path": "work/gate.md",
+                                      "resolution": ["type": "regions", "choices": ["current"]]]) == true,
+                   "a region choice carries no file text")
+
+        let preview = KnowledgeBase.ResolutionPreview(id: "p", library: "l", current: "c1", candidate: "c2", preview: "m1",
+                                                       conflicted: ["work/gate.md"])
+        try verify(preview.automatic(.init(path: "b.md", change: .modified, previous: nil))
+                   && !preview.automatic(.init(path: "work/gate.md", change: .modified, previous: nil))
+                   && !preview.automatic(.init(path: "work/gate-2.md", change: .renamed, previous: "work/gate.md")),
+                   "files outside the conflict are labeled as merged automatically")
+    }
+
+    /// An uploaded attachment is inserted at the cursor as an image or a link, with its name escaped.
+    private static func attachmentReferences() throws {
+        let image = knowledgeAttachmentMarkdown(filename: "a[1].png", id: "i1", kind: "image")
+        let file = knowledgeAttachmentMarkdown(filename: "notes\\v2.pdf", id: "i2", kind: "file")
+        try verify(image == "![a\\[1\\].png](mimir://attachment/i1)" && file == "[notes\\\\v2.pdf](mimir://attachment/i2)",
+                   "image and file references escape brackets and backslashes")
+        var editor = KnowledgeEditSession(library: "lib", path: "a.md", commit: "c0", text: "# 标题\nend\n")
+        let cursor = editor.insert(image, at: NSRange(location: 5, length: 0))
+        try verify(editor.text == "# 标题\n\(image)end\n" && cursor == NSRange(location: 5 + (image as NSString).length, length: 0)
+                   && editor.publish == .unpublished, "the reference replaces the selection at a UTF-16 cursor")
+        let replaced = editor.insert(file, at: NSRange(location: 0, length: 4))
+        try verify(editor.text.hasPrefix(file + "\n") && replaced?.location == (file as NSString).length, "a selection is replaced")
+        _ = editor.insert("x", at: NSRange(location: 10_000, length: 3))
+        try verify(editor.text.hasSuffix("end\nx"), "an out-of-range cursor inserts at the end")
+        _ = editor.beginSave(newID: { "s1" })
+        try verify(editor.insert("y", at: NSRange(location: 0, length: 0)) == nil && !editor.text.hasPrefix("y"),
+                   "no insertion while a save is unanswered")
+    }
+
     private static func knowledgeVectors() throws {
         let url = URL(filePath: "server/noise-protocol/vectors/host-knowledge-v1.json")
         guard let vectors = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [[String: Any]]],
@@ -130,7 +177,11 @@ extension IOSNoiseHarness {
         try verify(save?.isEqual(to: expected) == true, "Swift save call matches the wire vector")
         let status = try JSONDecoder().decode(ServiceStatus.self, from: JSONSerialization.data(withJSONObject: outcomes[0]))
         try verify(status.capabilities.contains(.knowledgeBaseV1), "knowledge capability decodes")
-        for outcome in outcomes.dropFirst() {
+        for var outcome in outcomes.dropFirst() {
+            // The shared vectors may predate the conflict file's `current` commit.
+            if outcome["type"] as? String == "knowledge_conflict_file", outcome["current"] == nil {
+                outcome["current"] = String(repeating: "2", count: 40)
+            }
             _ = try knowledgeOutcome(json: JSONSerialization.data(withJSONObject: outcome))
         }
         try verify((try? knowledgeOutcome(json: JSONSerialization.data(withJSONObject: outcomes[0]))) == nil,

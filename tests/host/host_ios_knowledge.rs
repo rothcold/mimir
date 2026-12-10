@@ -1,5 +1,6 @@
 //! Synthetic in-memory Mimir knowledge for the hosted iPhone fixture. It answers the typed v1
-//! knowledge requests with fixed content; it is not a Git server and computes no merges.
+//! knowledge requests with fixed content; it is not a Git server and computes no merges. The
+//! conflict on `work/gate.md` has fixed sides and fixed server-built region texts.
 use rothcold_noise_protocol::v1::{
     ErrorCode, KnowledgeChange, KnowledgeChangeKind, KnowledgeCommit, KnowledgeConflictKind,
     KnowledgeConflictPath, KnowledgeConflictRegion, KnowledgeContent, KnowledgeDecision,
@@ -7,7 +8,8 @@ use rothcold_noise_protocol::v1::{
     KnowledgeHostKey, KnowledgeHunk, KnowledgeIdentity, KnowledgeKey, KnowledgeKeyState,
     KnowledgeLibrary, KnowledgeLibraryKind, KnowledgeLine, KnowledgeLineKind, KnowledgeLines,
     KnowledgeOrigin, KnowledgePage, KnowledgePairChoice, KnowledgePendingItem,
-    KnowledgePendingKind, KnowledgePendingState, KnowledgeResolution, Outcome, Request,
+    KnowledgePendingKind, KnowledgePendingState, KnowledgeRegionChoice, KnowledgeResolution,
+    Outcome, Request,
 };
 use std::collections::BTreeMap;
 
@@ -16,7 +18,17 @@ pub const AGENT: &str = "00000000-0000-4000-b000-000000000002";
 pub const OLD: &str = "00000000-0000-4000-b000-000000000003";
 pub const PROPOSAL: &str = "00000000-0000-4000-b000-0000000000f1";
 pub const CONFLICT: &str = "00000000-0000-4000-b000-0000000000f2";
+/// A proposal to a global library that has no formal commit yet.
+pub const PROPOSAL_EMPTY: &str = "00000000-0000-4000-b000-0000000000f3";
 const TIME: i64 = 1_796_800_000;
+const CONFLICT_BASE: u64 = 1;
+const CANDIDATE: u64 = 0x5d71c08;
+const FIRST_PROPOSAL: u64 = 0x6e1f004;
+const GATE: &str = "work/gate.md";
+const MAIN_5: &str = "- Step 5 on main.";
+const AGENT_5: &str = "- Step 5 by the Agent.";
+const AGENT_10: &str = "- Step 10 by the Agent.";
+const B_AGENT: &str = "Shared note, updated by the Agent.";
 
 pub type Answer = Result<Outcome, (ErrorCode, &'static str)>;
 
@@ -32,6 +44,33 @@ struct Pending {
     library: String,
     kind: KnowledgePendingKind,
     draft: BTreeMap<String, KnowledgeDraft>,
+    /// Bumped by every draft change, so a preview of an older draft cannot be published.
+    version: u64,
+    /// The last preview: its commit, the formal commit and the draft version it was built from.
+    preview: Option<(String, String, u64)>,
+}
+
+impl Pending {
+    fn new(library: &str, kind: KnowledgePendingKind) -> Self {
+        Self {
+            library: library.into(),
+            kind,
+            draft: BTreeMap::new(),
+            version: 0,
+            preview: None,
+        }
+    }
+}
+
+/// The 18-line conflict file with lines 5 and 10 as given.
+fn gate(line5: &str, line10: &str) -> String {
+    (1..=18)
+        .map(|n| match n {
+            5 => format!("{line5}\n"),
+            10 => format!("{line10}\n"),
+            n => format!("- Step {n}.\n"),
+        })
+        .collect()
 }
 
 pub struct Knowledge {
@@ -77,6 +116,8 @@ impl Default for Knowledge {
             ("archive/README.md".to_string(), "# Archived release notes\n\nThe 2025 release gate.\n".to_string()),
             ("work/release-checklist.md".to_string(), "# Checklist\n\n1. Tag the release.\n2. Watch staging for 24 hours.\n".to_string()),
             ("notes/发布规范.md".to_string(), "# 发布规范\n每次发布前运行回归测试。\n".to_string()),
+            (GATE.to_string(), gate(MAIN_5, "- Step 10.")),
+            ("b.md".to_string(), "# B\n\nShared note.\n".to_string()),
         ]);
         let old = BTreeMap::from([(
             "notes/last-release-debug.md".to_string(),
@@ -127,19 +168,11 @@ impl Default for Knowledge {
             pending: BTreeMap::from([
                 (
                     PROPOSAL.into(),
-                    Pending {
-                        library: GLOBAL.into(),
-                        kind: KnowledgePendingKind::Proposal,
-                        draft: BTreeMap::new(),
-                    },
+                    Pending::new(GLOBAL, KnowledgePendingKind::Proposal),
                 ),
                 (
                     CONFLICT.into(),
-                    Pending {
-                        library: GLOBAL.into(),
-                        kind: KnowledgePendingKind::Conflict,
-                        draft: BTreeMap::new(),
-                    },
+                    Pending::new(GLOBAL, KnowledgePendingKind::Conflict),
                 ),
             ]),
             keys: vec![KnowledgeKey {
@@ -203,18 +236,12 @@ impl Knowledge {
                     .cloned()
                     .ok_or((ErrorCode::Missing, "Not found"))?;
                 // Synthetic conflict sides: the base and the staged change differ from main.
-                if path == "work/README.md"
-                    && commit.as_deref() == Some(commit_id(0x5d71c08).as_str())
+                if path == GATE && commit.as_deref() == Some(commit_id(CANDIDATE).as_str()) {
+                    text = gate(AGENT_5, AGENT_10);
+                } else if path == GATE
+                    && commit.as_deref() == Some(commit_id(CONFLICT_BASE).as_str())
                 {
-                    text = text.replacen(
-                        "- Staging must pass.\n",
-                        "- Staging must pass for 48 hours.\n- Record the sign-off in the thread.\n",
-                        1,
-                    );
-                } else if path == "work/README.md"
-                    && commit.as_deref() == Some(commit_id(1).as_str())
-                {
-                    text = text.replacen("- Staging must pass.\n", "- Staging passes.\n", 1);
+                    text = gate("- Step 5.", "- Step 10.");
                 }
                 Ok(Outcome::KnowledgeFile {
                     library: library.clone(),
@@ -249,22 +276,18 @@ impl Knowledge {
                 base: base.clone(),
                 head: head.clone(),
                 path: path.clone(),
-                hunks: vec![KnowledgeHunk {
-                    base: lines(3, 2),
-                    head: lines(3, 3),
-                    lines: vec![
-                        line(KnowledgeLineKind::Context, "## Gate"),
-                        line(KnowledgeLineKind::Removed, "- Staging must pass."),
-                        line(
-                            KnowledgeLineKind::Added,
-                            "- Staging must pass for 48 hours.",
-                        ),
-                        line(
-                            KnowledgeLineKind::Added,
-                            "- Record the sign-off in the thread.",
-                        ),
-                    ],
-                }],
+                hunks: if base.is_empty() {
+                    // Against the empty tree every line is added.
+                    vec![KnowledgeHunk {
+                        base: lines(0, 0),
+                        head: lines(1, 1),
+                        lines: vec![line(KnowledgeLineKind::Added, "# First note")],
+                    }]
+                } else if self.is_preview(head) {
+                    self.preview_diff(path)
+                } else {
+                    Self::proposal_diff()
+                },
             }),
             Request::KnowledgeChanges {
                 library,
@@ -275,18 +298,23 @@ impl Knowledge {
                 library: library.clone(),
                 base: base.clone(),
                 head: head.clone(),
-                page: Self::page(vec![
-                    KnowledgeChange {
-                        path: "work/release-checklist.md".into(),
-                        change: KnowledgeChangeKind::Modified,
-                        previous: None,
-                    },
-                    KnowledgeChange {
-                        path: "runbooks/oncall.md".into(),
-                        change: KnowledgeChangeKind::Added,
-                        previous: None,
-                    },
-                ]),
+                page: Self::page(if base.is_empty() {
+                    vec![
+                        change("notes/first.md", KnowledgeChangeKind::Added),
+                        change("work/plan.md", KnowledgeChangeKind::Added),
+                    ]
+                } else if self.is_preview(head) {
+                    // The whole merge: the resolved conflict and b.md, merged without conflict.
+                    vec![
+                        change("b.md", KnowledgeChangeKind::Modified),
+                        change(GATE, KnowledgeChangeKind::Modified),
+                    ]
+                } else {
+                    vec![
+                        change("work/release-checklist.md", KnowledgeChangeKind::Modified),
+                        change("runbooks/oncall.md", KnowledgeChangeKind::Added),
+                    ]
+                }),
             }),
             Request::KnowledgeSave {
                 request,
@@ -295,6 +323,23 @@ impl Knowledge {
                 changes,
             } => self.save(request, library, base.as_deref(), changes),
             Request::KnowledgePending { .. } => Ok(self.pending_page()),
+            Request::KnowledgeProposal { id }
+                if id == PROPOSAL_EMPTY && self.pending.contains_key(id) =>
+            {
+                Ok(Outcome::KnowledgeProposal {
+                    id: id.clone(),
+                    library: GLOBAL.into(),
+                    origin: KnowledgeOrigin {
+                        kind: KnowledgeIdentity::Agent,
+                        name: Some("atlas-test".into()),
+                    },
+                    proposal: commit_id(FIRST_PROPOSAL),
+                    current: self.head(GLOBAL),
+                    result: Some(commit_id(FIRST_PROPOSAL)),
+                    baseline_changed: false,
+                    created_at: TIME + 10 * 3600,
+                })
+            }
             Request::KnowledgeProposal { id }
                 if id == PROPOSAL && self.pending.contains_key(id) =>
             {
@@ -322,8 +367,13 @@ impl Knowledge {
                 if let Some(done) = self.requests.get(request) {
                     return Some(Ok(clone_outcome(done)));
                 }
-                if id != PROPOSAL
-                    || *proposal != commit_id(0x8c4d2e1)
+                let expected = match id.as_str() {
+                    PROPOSAL => commit_id(0x8c4d2e1),
+                    PROPOSAL_EMPTY => commit_id(FIRST_PROPOSAL),
+                    _ => String::new(),
+                };
+                if !self.pending.contains_key(id)
+                    || *proposal != expected
                     || *current != self.head(GLOBAL)
                 {
                     return Some(Err((
@@ -353,16 +403,18 @@ impl Knowledge {
                 Ok(Outcome::KnowledgeConflictFile {
                     id: id.clone(),
                     path: path.clone(),
-                    kind: if path == "work/README.md" {
+                    kind: if path == GATE {
                         KnowledgeConflictKind::Content
                     } else {
                         KnowledgeConflictKind::DeleteModify
                     },
-                    regions: if path == "work/README.md" {
+                    current: self.head(GLOBAL),
+                    // Only line 5 conflicts; the Agent's line 10 merges without conflict.
+                    regions: if path == GATE {
                         vec![KnowledgeConflictRegion {
                             base: lines(5, 1),
                             current: lines(5, 1),
-                            candidate: lines(5, 2),
+                            candidate: lines(5, 1),
                         }]
                     } else {
                         Vec::new()
@@ -394,24 +446,80 @@ impl Knowledge {
                         KnowledgeResolution::Content { .. } => {
                             return Some(Err((ErrorCode::Invalid, "No staged fixture text")));
                         }
+                        KnowledgeResolution::Regions { choices } => {
+                            let [choice] = choices.as_slice() else {
+                                return Some(Err((ErrorCode::Invalid, "One choice per region")));
+                            };
+                            if path != GATE {
+                                return Some(Err((ErrorCode::Invalid, "No conflict regions")));
+                            }
+                            // The server keeps the Agent's line 10 whatever region 1 chooses.
+                            let text = gate(
+                                match choice {
+                                    KnowledgeRegionChoice::Current => MAIN_5,
+                                    KnowledgeRegionChoice::Candidate => AGENT_5,
+                                },
+                                AGENT_10,
+                            );
+                            KnowledgeDraft::Regions {
+                                choices: vec![*choice],
+                                size: text.len() as u64,
+                                text: Some(text),
+                                download: None,
+                            }
+                        }
                     };
                     pending.draft.insert(path.clone(), draft);
+                    pending.version += 1;
                     Ok(Outcome::Ok)
                 }
                 None => Err((ErrorCode::Missing, "Not found")),
             },
+            Request::KnowledgeConflictPreview { id } => {
+                let head = self.head(GLOBAL);
+                self.next += 1;
+                let preview = commit_id(0xa000000 + self.next);
+                match self.pending.get_mut(id) {
+                    Some(pending) if pending.kind == KnowledgePendingKind::Conflict => {
+                        if pending.draft.len() < 2 {
+                            return Some(Err((ErrorCode::Invalid, "Resolve every file first")));
+                        }
+                        pending.preview = Some((preview.clone(), head.clone(), pending.version));
+                        Ok(Outcome::KnowledgeConflictPreview {
+                            id: id.clone(),
+                            library: GLOBAL.into(),
+                            current: head,
+                            candidate: commit_id(CANDIDATE),
+                            preview,
+                        })
+                    }
+                    _ => Err((ErrorCode::Missing, "Not found")),
+                }
+            }
             Request::KnowledgePublishResolution {
                 request,
                 id,
                 current,
+                preview,
             } => {
                 if let Some(done) = self.requests.get(request) {
                     return Some(Ok(clone_outcome(done)));
                 }
-                if *current != self.head(GLOBAL)
-                    || self.pending.get(id).is_none_or(|p| p.draft.len() < 2)
-                {
-                    return Some(Err((ErrorCode::Conflict, "The library changed")));
+                let head = self.head(GLOBAL);
+                let shown = self.pending.get(id).and_then(|p| {
+                    p.preview
+                        .as_ref()
+                        .filter(|(commit, at, version)| {
+                            commit == preview && *at == head && *version == p.version
+                        })
+                        .map(|_| ())
+                });
+                if *current != head || shown.is_none() {
+                    // The formal commit or the draft changed since that preview.
+                    return Some(Err((
+                        ErrorCode::Conflict,
+                        "The library or draft changed; your draft is kept, preview it again",
+                    )));
                 }
                 self.pending.remove(id);
                 let outcome = self.publish(GLOBAL, "Resolve conflict");
@@ -543,6 +651,70 @@ impl Knowledge {
         Ok(())
     }
 
+    /// Fixture control `knowledge/empty-global`: the global library loses its formal history and
+    /// the Agent proposes its first commit.
+    pub fn empty_global(&mut self) -> Result<(), (ErrorCode, &'static str)> {
+        let library = self.library(GLOBAL)?;
+        library.files.clear();
+        library.commits.clear();
+        self.pending.clear();
+        self.pending.insert(
+            PROPOSAL_EMPTY.into(),
+            Pending::new(GLOBAL, KnowledgePendingKind::Proposal),
+        );
+        Ok(())
+    }
+
+    fn is_preview(&self, head: &str) -> bool {
+        self.pending.values().any(|p| {
+            p.preview
+                .as_ref()
+                .is_some_and(|(commit, ..)| commit == head)
+        })
+    }
+
+    fn preview_diff(&self, path: &str) -> Vec<KnowledgeHunk> {
+        let changed = if path == "b.md" {
+            vec![
+                line(KnowledgeLineKind::Context, ""),
+                line(KnowledgeLineKind::Removed, "Shared note."),
+                line(KnowledgeLineKind::Added, B_AGENT),
+            ]
+        } else {
+            vec![
+                line(KnowledgeLineKind::Context, "- Step 9."),
+                line(KnowledgeLineKind::Removed, "- Step 10."),
+                line(KnowledgeLineKind::Added, AGENT_10),
+                line(KnowledgeLineKind::Context, "- Step 11."),
+            ]
+        };
+        let (start, count) = if path == "b.md" { (2, 2) } else { (9, 3) };
+        vec![KnowledgeHunk {
+            base: lines(start, count),
+            head: lines(start, count),
+            lines: changed,
+        }]
+    }
+
+    fn proposal_diff() -> Vec<KnowledgeHunk> {
+        vec![KnowledgeHunk {
+            base: lines(3, 2),
+            head: lines(3, 3),
+            lines: vec![
+                line(KnowledgeLineKind::Context, "## Gate"),
+                line(KnowledgeLineKind::Removed, "- Staging must pass."),
+                line(
+                    KnowledgeLineKind::Added,
+                    "- Staging must pass for 48 hours.",
+                ),
+                line(
+                    KnowledgeLineKind::Added,
+                    "- Record the sign-off in the thread.",
+                ),
+            ],
+        }]
+    }
+
     fn head(&self, id: &str) -> String {
         self.libraries
             .iter()
@@ -668,11 +840,7 @@ impl Knowledge {
             let pending = format!("00000000-0000-4000-b000-{:012x}", self.next);
             self.pending.insert(
                 pending.clone(),
-                Pending {
-                    library: id.into(),
-                    kind: KnowledgePendingKind::Conflict,
-                    draft: BTreeMap::new(),
-                },
+                Pending::new(id, KnowledgePendingKind::Conflict),
             );
             Outcome::KnowledgeNeedsResolution {
                 library: id.into(),
@@ -745,14 +913,14 @@ impl Knowledge {
         Outcome::KnowledgeConflict {
             id: id.into(),
             library: GLOBAL.into(),
-            base: commit_id(1),
+            base: commit_id(CONFLICT_BASE),
             current: self.head(GLOBAL),
-            candidate: commit_id(0x5d71c08),
+            candidate: commit_id(CANDIDATE),
             files: vec![
                 KnowledgeConflictPath {
-                    path: "work/README.md".into(),
+                    path: GATE.into(),
                     kind: KnowledgeConflictKind::Content,
-                    resolved: resolved("work/README.md"),
+                    resolved: resolved(GATE),
                 },
                 KnowledgeConflictPath {
                     path: "archive/README.md".into(),
@@ -771,6 +939,14 @@ impl Knowledge {
                 fingerprint: "SHA256:7mHq0vB2xT9cL4kR1sZ8nW3yP6dJ5fG0aE2uQ9iO1Xc".into(),
             }],
         }
+    }
+}
+
+fn change(path: &str, change: KnowledgeChangeKind) -> KnowledgeChange {
+    KnowledgeChange {
+        path: path.into(),
+        change,
+        previous: None,
     }
 }
 
@@ -824,6 +1000,17 @@ fn clone_draft(draft: &KnowledgeDraft) -> KnowledgeDraft {
             text,
             download,
         } => KnowledgeDraft::Content {
+            size: *size,
+            text: text.clone(),
+            download: download.clone(),
+        },
+        KnowledgeDraft::Regions {
+            choices,
+            size,
+            text,
+            download,
+        } => KnowledgeDraft::Regions {
+            choices: choices.clone(),
             size: *size,
             text: text.clone(),
             download: download.clone(),

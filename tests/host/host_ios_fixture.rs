@@ -847,6 +847,10 @@ impl Fixture {
                     json!({"live": self.devices.values().any(|device| device.id == *id && device.expires_at > self.now)}),
                 );
             }
+            ["knowledge", "empty-global"] => self
+                .knowledge
+                .empty_global()
+                .map_err(|(_, message)| message)?,
             ["reset-attempts"] => self.attempts.clear(),
             ["drop-password"] => self.password_receipt = PasswordReceipt::Drop,
             ["storage-password"] => self.password_receipt = PasswordReceipt::Storage,

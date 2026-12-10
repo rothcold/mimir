@@ -8,6 +8,8 @@ extension Workspace {
     private func newRequestID() -> String { UUID().uuidString.lowercased() }
     /// D12: one import archive is at most 32 MiB.
     static let importLimit: UInt64 = 32 * 1024 * 1024
+    /// D10: one knowledge attachment is at most 25 MiB.
+    static let knowledgeAttachmentLimit: UInt64 = 25 * 1024 * 1024
 
     // MARK: Libraries and browsing
 
@@ -169,6 +171,24 @@ extension Workspace {
                 throw error
             }
         }
+    }
+
+    /// Uploads a file for the open library and inserts its `mimir://attachment/<id>` reference at
+    /// `range`. Returns the cursor after the reference. The file is linked when the text is saved.
+    func attachToKnowledgeFile(_ url: URL, at range: NSRange) async -> NSRange? {
+        guard let editor = knowledge.editor, !editor.awaitingReceipt else { return nil }
+        var cursor: NSRange?
+        await use(transfer: true) { api in
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            let input = try AttachmentInput(url: url, limit: Self.knowledgeAttachmentLimit)
+            defer { try? input.handle.close() }
+            let item = try await api.knowledgeUpload(.upload(library: editor.library, purpose: .attachment, filename: input.filename,
+                                                             size: input.size, mime: nil), source: .file(input))
+            guard knowledge.editor?.library == editor.library else { return }
+            cursor = knowledge.editor?.insert(knowledgeAttachmentMarkdown(filename: item.filename, id: item.id, kind: item.kind), at: range)
+        }
+        return cursor
     }
 
     private func knowledgeBackAfterDelete() async {
@@ -383,18 +403,32 @@ extension Workspace {
     }
 
     private func conflictFile(_ conflict: KnowledgeBase.Conflict, path: String, api: NativeAPI) async throws -> KnowledgeBase.ConflictFile {
-        guard case .conflictFile(let id, let got, let kind, let regions, let draft) =
+        guard case .conflictFile(let id, let got, let kind, let current, let regions, let draft) =
                 try await api.knowledge(.conflictFile(id: conflict.id, path: path)), id == conflict.id, got == path else {
             throw APIError.incompatible
         }
-        var file = KnowledgeBase.ConflictFile(path: path, kind: kind, regions: regions, draft: draft,
+        var file = KnowledgeBase.ConflictFile(path: path, kind: kind, current: current, regions: regions, draft: draft,
                                               choices: Array(repeating: nil, count: regions.count))
         if kind == .content || kind == .addAdd {
             if kind == .content { file.baseText = try await knowledgeFileText(conflict.library, path: path, commit: conflict.base, api: api) }
-            file.currentText = try await knowledgeFileText(conflict.library, path: path, commit: conflict.current, api: api)
+            file.currentText = try await knowledgeFileText(conflict.library, path: path, commit: current, api: api)
             file.candidateText = try await knowledgeFileText(conflict.library, path: path, commit: conflict.candidate, api: api)
         }
+        switch draft {
+        case .regions(let choices, _, let text, let download)?:
+            if choices.count == regions.count { file.choices = choices.map(Optional.some) }
+            file.draftText = try await draftText(text, download, api: api)
+        case .content(_, let text, let download)?:
+            file.draftText = try await draftText(text, download, api: api)
+        default: break
+        }
         return file
+    }
+
+    private func draftText(_ text: String?, _ download: String?, api: NativeAPI) async throws -> String {
+        if let text { return text }
+        guard let download else { throw APIError.incompatible }
+        return try await api.knowledgeText(download: download)
     }
 
     private func knowledgeFileText(_ library: String, path: String, commit: String, api: NativeAPI) async throws -> String {
@@ -406,59 +440,73 @@ extension Workspace {
         return try await api.knowledgeText(download: download)
     }
 
-    /// Saves one file's resolution in the server-side draft.
+    /// Saves one file's resolution in the server-side draft, then shows the draft the server stored.
     func resolveConflictFile(_ resolution: KnowledgeResolutionInput) async {
         guard let conflict = knowledge.conflict, let file = knowledge.conflictFile else { return }
         await use { api in
             let call = try await stageTexts(.resolveFile(id: conflict.id, path: file.path, resolution: resolution), library: conflict.library, api: api)
             _ = try await api.knowledge(call)
             try await loadConflict(conflict.id, api: api)
-            knowledge.conflictFile = try await conflictFile(conflict, path: file.path, api: api)
+            knowledge.conflictFile = try await conflictFile(knowledge.conflict ?? conflict, path: file.path, api: api)
             knowledge.resolutionPreview = nil
             knowledge.notice = "Draft saved. Nothing was published."
         }
     }
 
-    /// Final diff per file, from the current formal text to the saved draft.
+    /// Sends one choice per region; the server merges the rest of the file and builds its text.
+    func resolveConflictRegions() async {
+        guard let choices = knowledge.conflictFile?.regionChoices else { return }
+        await resolveConflictFile(.regions(choices: choices))
+    }
+
+    /// Asks the server for the merge commit publishing would make, and lists every changed file
+    /// from the formal commit to it, including files merged without conflict.
     func previewResolution() async {
         guard let conflict = knowledge.conflict, conflict.ready else { return }
+        await use { api in try await loadResolutionPreview(conflict.id, api: api) }
+    }
+
+    private func loadResolutionPreview(_ id: String, api: NativeAPI) async throws {
+        knowledge.resolutionPreview = nil
+        guard case .conflictPreview(let got, let library, let current, let candidate, let preview) =
+                try await api.knowledge(.conflictPreview(id: id)), got == id else { throw APIError.incompatible }
+        if knowledge.conflict?.current != current || knowledge.conflict?.candidate != candidate { try await loadConflict(id, api: api) }
+        guard let conflict = knowledge.conflict, conflict.library == library, conflict.current == current else { throw APIError.incompatible }
+        var review = KnowledgeBase.ResolutionPreview(id: id, library: library, current: current, candidate: candidate, preview: preview,
+                                                      conflicted: Set(conflict.files.map(\.path)))
+        var after: String?
+        repeat {
+            guard case .changes(_, let base, let head, let items, let next) =
+                    try await api.knowledge(.changes(library: library, base: current, head: preview, after: after)),
+                  base == current, head == preview else { throw APIError.incompatible }
+            review.changes += items
+            after = next
+        } while after != nil
+        knowledge.resolutionPreview = review
+    }
+
+    func loadResolutionDiff(path: String) async {
+        guard let review = knowledge.resolutionPreview, review.diffs[path] == nil else { return }
         await use { api in
-            var preview: [(path: String, hunks: [KnowledgeHunk])] = []
-            for path in conflict.files.map(\.path) {
-                let file = try await conflictFile(conflict, path: path, api: api)
-                var current = file.currentText ?? ""
-                if file.currentText == nil, file.kind != .deleteModify {
-                    current = try await knowledgeFileText(conflict.library, path: path, commit: conflict.current, api: api)
-                }
-                let final: String
-                switch file.draft {
-                case .current?: final = current
-                case .delete?: final = ""
-                case .candidate?:
-                    if let text = file.candidateText { final = text }
-                    else if file.kind == .modifyDelete { final = "" }
-                    else { final = try await knowledgeFileText(conflict.library, path: path, commit: conflict.candidate, api: api) }
-                case .content(_, let text, let download)?:
-                    if let text { final = text }
-                    else if let download { final = try await api.knowledgeText(download: download) }
-                    else { throw APIError.incompatible }
-                case nil: throw APIError.rejected(.invalid, "Resolve every file before previewing.")
-                }
-                preview.append((path, knowledgeLineDiff(old: current, new: final)))
-            }
-            knowledge.resolutionPreview = preview
+            guard case .diff(_, _, _, _, let hunks) = try await api.knowledge(
+                .diff(library: review.library, base: review.current, head: review.preview, path: path)) else { throw APIError.incompatible }
+            if knowledge.resolutionPreview?.preview == review.preview { knowledge.resolutionPreview?.diffs[path] = hunks }
         }
     }
 
-    /// Publishes the saved drafts against the formal commit on screen; the same request is reused
-    /// after a lost receipt while that commit is unchanged.
+    /// Publishes exactly the previewed merge. The same request is reused after a lost receipt for
+    /// that preview. When the library or the draft changed, a new preview is loaded and the user
+    /// must publish again.
     func publishResolution() async {
-        guard let conflict = knowledge.conflict, conflict.ready, knowledge.resolutionPreview != nil else { return }
-        let request = knowledge.publishRequest.flatMap { $0.current == conflict.current ? $0.request : nil } ?? newRequestID()
-        knowledge.publishRequest = (conflict.current, request)
+        guard let conflict = knowledge.conflict, conflict.ready, let review = knowledge.resolutionPreview,
+              review.id == conflict.id, review.current == conflict.current else { return }
+        let request = knowledge.publishRequest.flatMap { $0.current == review.current && $0.preview == review.preview ? $0.request : nil }
+            ?? newRequestID()
+        knowledge.publishRequest = (review.current, review.preview, request)
         await use { api in
             do {
-                let outcome = try await api.knowledge(.publishResolution(request: request, id: conflict.id, current: conflict.current))
+                let outcome = try await api.knowledge(.publishResolution(request: request, id: conflict.id, current: review.current,
+                                                                         preview: review.preview))
                 knowledge.publishRequest = nil
                 switch outcome {
                 case .saved(_, let commit):
@@ -469,20 +517,32 @@ extension Workspace {
                     knowledge.notice = "Resolution published as \(shortCommit(commit))."
                     try await loadPending(api, append: false)
                 case .needsResolution, .ok:
-                    try await loadConflict(conflict.id, api: api)
-                    knowledge.resolutionPreview = nil
-                    knowledge.notice = "The library changed again. Your draft is kept; check the files and publish again."
+                    try await reviewAgain(conflict.id, api: api)
                 default: throw APIError.incompatible
                 }
             } catch APIError.rejected(.conflict, _) {
                 knowledge.publishRequest = nil
-                try await loadConflict(conflict.id, api: api)
-                knowledge.resolutionPreview = nil
-                knowledge.notice = "The library changed. Your draft is kept; check the files and publish again."
+                try await reviewAgain(conflict.id, api: api)
             } catch APIError.rejected(let code, let detail) {
                 knowledge.publishRequest = nil
                 throw APIError.rejected(code, detail)
             }
+        }
+    }
+
+    /// The publish was refused because the formal commit or the draft changed: reload the drafts
+    /// and, when every file is still resolved, a new preview that the user must confirm again.
+    private func reviewAgain(_ id: String, api: NativeAPI) async throws {
+        knowledge.resolutionPreview = nil
+        try await loadConflict(id, api: api)
+        if let conflict = knowledge.conflict, let open = knowledge.conflictFile?.path {
+            knowledge.conflictFile = try await conflictFile(conflict, path: open, api: api)
+        }
+        if knowledge.conflict?.ready == true {
+            try await loadResolutionPreview(id, api: api)
+            knowledge.notice = "The library or the draft changed since your preview. Nothing was published. Review the new merge, then publish again."
+        } else {
+            knowledge.notice = "The library changed. Nothing was published. Resolve the files again, then preview the merge."
         }
     }
 

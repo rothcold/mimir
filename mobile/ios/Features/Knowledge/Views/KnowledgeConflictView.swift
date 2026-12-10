@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// Resolves a conflict in the product: per region or per file, saved as a server draft.
-/// Publish stays disabled until every file is resolved and the final diff was previewed.
+/// Resolves a conflict in the product: per region or per file, saved as a server draft. The server
+/// builds region drafts and the merge. Publish stays disabled until every file is resolved and the
+/// server's merge preview is on screen; publishing sends exactly that preview.
 struct KnowledgeConflictView: View {
     let workspace: Workspace
     let palette: Palette
     @State private var editingWhole: String?
+    @State private var expanded: Set<String> = []
     @State private var confirmingDismiss = false
     private var knowledge: KnowledgeBase { workspace.knowledge }
 
@@ -36,21 +38,14 @@ struct KnowledgeConflictView: View {
             }
             .disabled(workspace.busy)
             if let file = knowledge.conflictFile { fileCard(file) }
-            if let preview = knowledge.resolutionPreview {
-                WorkspaceCard(palette: palette) {
-                    Text("Final diff against main @ \(shortCommit(conflict.current))").font(.headline).foregroundStyle(palette.foreground)
-                    ForEach(preview, id: \.path) { item in
-                        Text(verbatim: item.path).font(.caption.monospaced().weight(.semibold)).foregroundStyle(palette.foreground)
-                        KnowledgeDiffView(hunks: item.hunks, palette: palette)
-                    }
-                }
-            }
-            Text(conflict.ready ? "Every file is resolved. Preview the final diff, then publish." : "Drafts are saved on the server. Resolve every file to publish.")
+            if let preview = knowledge.resolutionPreview { previewCard(preview) }
+            Text(conflict.ready ? "Every file is resolved. Preview the merge, then publish it." : "Drafts are saved on the server. Resolve every file to publish.")
                 .font(.callout).foregroundStyle(palette.mutedForeground)
             HStack(spacing: MeridianSize.space2) {
-                Button("Preview diff") { Task { await workspace.previewResolution() } }
+                Button("Preview merge") { expanded = []; Task { await workspace.previewResolution() } }
                     .buttonStyle(ActionStyle(palette: palette))
                     .disabled(!conflict.ready)
+                    .accessibilityIdentifier("knowledgePreviewResolution")
                 Button("Publish") { Task { await workspace.publishResolution() } }
                     .buttonStyle(ActionStyle(palette: palette, variant: .primary))
                     .disabled(!conflict.ready || knowledge.resolutionPreview == nil)
@@ -100,22 +95,14 @@ struct KnowledgeConflictView: View {
     @ViewBuilder private func wholeFile(_ file: KnowledgeBase.ConflictFile) -> some View {
         Text(file.kind == .addAdd ? "Both sides added this file." : "The file conflicts as a whole.").font(.callout)
         choiceRow([("Published", .current), ("This change", .candidate)])
-        if let editingWhole {
-            PlainTextEditor(text: Binding(get: { editingWhole }, set: { self.editingWhole = $0 }), palette: palette,
-                            accessibilityLabel: "Resolved text")
-                .frame(minHeight: 160)
-                .modifier(InputStyle(palette: palette, focused: false))
-            Button("Save draft") { Task { await workspace.resolveConflictFile(.content(content: .inline(text: editingWhole))) } }
-                .buttonStyle(ActionStyle(palette: palette, variant: .primary))
-        } else {
-            Button("Edit") { editingWhole = file.currentText ?? "" }
-                .buttonStyle(ActionStyle(palette: palette, compact: true))
-        }
+        draftText(file)
+        fullText(file)
     }
 
     @ViewBuilder private func regions(_ file: KnowledgeBase.ConflictFile) -> some View {
         let resolved = file.choices.compactMap { $0 }.count
-        Text("Text · \(resolved) of \(file.regions.count) regions chosen").font(.caption).foregroundStyle(palette.mutedForeground)
+        Text("Text · \(resolved) of \(file.regions.count) regions chosen. Changes outside the regions are merged by the server.")
+            .font(.caption).foregroundStyle(palette.mutedForeground)
         ForEach(Array(file.regions.enumerated()), id: \.offset) { index, region in
             VStack(alignment: .leading, spacing: MeridianSize.space2) {
                 InstrumentLabel(text: "Region \(index + 1) of \(file.regions.count)", palette: palette)
@@ -125,28 +112,82 @@ struct KnowledgeConflictView: View {
                 HStack(spacing: MeridianSize.space2) {
                     choice(index, "Published", .current, file)
                     choice(index, "This change", .candidate, file)
-                    choice(index, "Edit", .edited(text: slice(file.currentText, region.current) ?? ""), file)
-                }
-                if case .edited(let text)? = file.choices[index] {
-                    PlainTextEditor(text: Binding(get: { text }, set: { knowledge.conflictFile?.choices[index] = .edited(text: $0) }),
-                                    palette: palette, accessibilityLabel: "Edited text for region \(index + 1)")
-                        .frame(minHeight: 96)
-                        .modifier(InputStyle(palette: palette, focused: false))
                 }
             }
             .padding(.vertical, MeridianSize.space2)
             .overlay(alignment: .top) { palette.border.frame(height: 1) }
         }
-        if file.currentText == nil || file.candidateText == nil {
-            MeridianAlert(text: "Could not load both versions of this file, so its regions cannot be combined here.", tone: .warning, palette: palette)
+        Button("Save choices") { Task { await workspace.resolveConflictRegions() } }
+            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+            .disabled(file.regionChoices == nil)
+            .accessibilityIdentifier("knowledgeSaveDraft")
+        draftText(file)
+        fullText(file)
+    }
+
+    /// The saved draft's whole file as the server stored it.
+    @ViewBuilder private func draftText(_ file: KnowledgeBase.ConflictFile) -> some View {
+        if let text = file.draftText {
+            VStack(alignment: .leading, spacing: 2) {
+                InstrumentLabel(text: "Saved draft · whole file", palette: palette)
+                Text(verbatim: text.isEmpty ? "(empty file)" : text)
+                    .font(.caption.monospaced()).foregroundStyle(palette.codeForeground)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(MeridianSize.space2)
+                    .background(palette.code, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
+            }
+            .accessibilityIdentifier("knowledgeDraftText")
         }
-        Button("Save draft") {
-            guard let text = file.composed else { return }
-            Task { await workspace.resolveConflictFile(.content(content: .inline(text: text))) }
+    }
+
+    /// Manual editing of the whole file, starting from the saved draft or the published text.
+    @ViewBuilder private func fullText(_ file: KnowledgeBase.ConflictFile) -> some View {
+        if let editingWhole {
+            PlainTextEditor(text: Binding(get: { editingWhole }, set: { self.editingWhole = $0 }), palette: palette,
+                            accessibilityLabel: "Resolved text")
+                .frame(minHeight: 160)
+                .modifier(InputStyle(palette: palette, focused: false))
+            Button("Save edited text") { Task { await workspace.resolveConflictFile(.content(content: .inline(text: editingWhole))) } }
+                .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+        } else {
+            Button("Edit full text") { editingWhole = file.draftText ?? file.currentText ?? "" }
+                .buttonStyle(ActionStyle(palette: palette, compact: true))
         }
-        .buttonStyle(ActionStyle(palette: palette, variant: .primary))
-        .disabled(file.composed == nil)
-        .accessibilityIdentifier("knowledgeSaveDraft")
+    }
+
+    @ViewBuilder private func previewCard(_ preview: KnowledgeBase.ResolutionPreview) -> some View {
+        WorkspaceCard(palette: palette) {
+            Text("Merge to publish").font(.headline).foregroundStyle(palette.foreground).accessibilityAddTraits(.isHeader)
+            InstrumentLabel(text: "main \(shortCommit(preview.current)) → merge \(shortCommit(preview.preview))", palette: palette)
+            if preview.changes.isEmpty { Text("No file changes.").font(.callout).foregroundStyle(palette.mutedForeground) }
+            ForEach(preview.changes) { change in
+                Button {
+                    if expanded.insert(change.path).inserted { Task { await workspace.loadResolutionDiff(path: change.path) } }
+                    else { expanded.remove(change.path) }
+                } label: {
+                    HStack(spacing: MeridianSize.space2) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: change.previous.map { "\($0) → \(change.path)" } ?? change.path)
+                                .font(.caption.monospaced()).foregroundStyle(palette.foreground)
+                            HStack(spacing: MeridianSize.space1) {
+                                MeridianBadge(text: change.change.label, emphasized: false, palette: palette)
+                                MeridianBadge(text: preview.automatic(change) ? "Merged automatically" : "Resolved conflict",
+                                              emphasized: !preview.automatic(change), palette: palette)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: expanded.contains(change.path) ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                    }
+                    .frame(minHeight: MeridianSize.touch).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if expanded.contains(change.path), let hunks = preview.diffs[change.path] {
+                    KnowledgeDiffView(hunks: hunks, palette: palette)
+                }
+            }
+        }
+        .onChange(of: preview.preview) { expanded = [] }
     }
 
     private func slice(_ text: String?, _ lines: KnowledgeLines) -> String? {
@@ -166,10 +207,7 @@ struct KnowledgeConflictView: View {
     }
 
     private func choice(_ index: Int, _ title: String, _ value: KnowledgeRegionChoice, _ file: KnowledgeBase.ConflictFile) -> some View {
-        let selected = switch (file.choices[index], value) {
-        case (.current?, .current), (.candidate?, .candidate), (.edited?, .edited): true
-        default: false
-        }
+        let selected = file.choices[index] == value
         return Button(title) {
             if !selected { knowledge.conflictFile?.choices[index] = value }
         }
@@ -183,6 +221,7 @@ struct KnowledgeConflictView: View {
         case .candidate: "keep this change"
         case .delete: "delete"
         case .content: "edited text"
+        case .regions: "region choices"
         }
     }
 }
