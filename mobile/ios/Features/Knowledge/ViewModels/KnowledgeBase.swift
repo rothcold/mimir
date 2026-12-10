@@ -64,17 +64,36 @@ final class KnowledgeBase {
     struct ConflictFile: Equatable {
         let path: String
         let kind: KnowledgeConflictKind
+        /// The formal commit the regions were computed against; the sides are read at this commit.
+        let current: String
         let regions: [KnowledgeConflictRegion]
         let draft: KnowledgeDraft?
         var baseText: String?
         var currentText: String?
         var candidateText: String?
+        /// The saved draft's full text as the server built or stored it.
+        var draftText: String?
         var choices: [KnowledgeRegionChoice?]
-        var composed: String? {
-            guard let currentText, let candidateText, !regions.isEmpty else { return nil }
+        /// One choice per region, in order, once every region has one.
+        var regionChoices: [KnowledgeRegionChoice]? {
             let chosen = choices.compactMap { $0 }
-            guard chosen.count == regions.count else { return nil }
-            return try? knowledgeComposeResolution(current: currentText, candidate: candidateText, regions: regions, choices: chosen)
+            return !regions.isEmpty && chosen.count == regions.count ? chosen : nil
+        }
+    }
+
+    /// The merge commit that publishing would make, and the whole tree diff the user reviews.
+    struct ResolutionPreview: Equatable {
+        let id: String
+        let library: String
+        let current: String
+        let candidate: String
+        let preview: String
+        /// Paths that were in conflict; every other change merged without conflict.
+        let conflicted: Set<String>
+        var changes: [KnowledgeChange] = []
+        var diffs: [String: [KnowledgeHunk]] = [:]
+        func automatic(_ change: KnowledgeChange) -> Bool {
+            !conflicted.contains(change.path) && !(change.previous.map(conflicted.contains) ?? false)
         }
     }
 
@@ -109,8 +128,8 @@ final class KnowledgeBase {
     var decisionLost = false
     var conflict: Conflict?
     var conflictFile: ConflictFile?
-    var publishRequest: (current: String, request: String)?
-    var resolutionPreview: [(path: String, hunks: [KnowledgeHunk])]?
+    var publishRequest: (current: String, preview: String, request: String)?
+    var resolutionPreview: ResolutionPreview?
     var keys: [KnowledgeKey] = []
     var hostKeys: [KnowledgeHostKey] = []
     var keysLoaded = false

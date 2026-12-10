@@ -17,9 +17,9 @@ extension IOSNoiseHarness {
         try verify(groups.current[0].head == nil && groups.global[0].cloneUrl.hasPrefix("ssh://git@"), "empty library and clone address")
 
         await workspace.browse(library: global)
-        try verify(knowledge.listing?.items.map(\.path) == ["archive", "notes", "work"], "root lists folders first")
+        try verify(knowledge.listing?.items.map(\.path) == ["archive", "notes", "work", "b.md"], "root lists folders first")
         await workspace.browse(library: global, path: "work")
-        try verify(knowledge.listing?.items.map(\.name) == ["README.md", "release-checklist.md"], "folder lists its files")
+        try verify(knowledge.listing?.items.map(\.name) == ["README.md", "gate.md", "release-checklist.md"], "folder lists its files")
 
         await workspace.openKnowledgeFile(library: global, path: "work/README.md")
         guard let opened = knowledge.editor, case .published(let head) = opened.publish else {
@@ -35,16 +35,12 @@ extension IOSNoiseHarness {
         try verify(knowledge.editor?.awaitingReceipt == false && !(knowledge.editor?.isDirty ?? true), "save receipt clears the request")
 
         // Another client moves main; this editor's next save must not overwrite it.
-        guard let selection = workspace.selection else { throw CheckFailed(description: "No selection") }
-        let other = NativeAPI(selection: selection)
-        try await other.connect()
-        _ = try await other.loginPassword(username: "fixture-owner", password: " fixture password ", name: "Knowledge peer")
-        guard case .saved = try await other.knowledge(.save(request: UUID().uuidString.lowercased(), library: global, base: saved,
-                                                            changes: [.write(path: "work/other.md", content: .inline(text: "x\n"))])) else {
-            throw CheckFailed(description: "Peer save")
+        try await asPeer(workspace) { other in
+            guard case .saved = try await other.knowledge(.save(request: UUID().uuidString.lowercased(), library: global, base: saved,
+                                                                changes: [.write(path: "work/other.md", content: .inline(text: "x\n"))])) else {
+                throw CheckFailed(description: "Peer save")
+            }
         }
-        try await other.perform(.logout)
-        await other.close()
         knowledge.editor?.edit(text: "stale base\n")
         await workspace.saveKnowledge()
         guard case .needsResolution? = knowledge.editor?.publish else { throw CheckFailed(description: "Stale save was not held for resolution") }
@@ -66,24 +62,74 @@ extension IOSNoiseHarness {
         await workspace.decideProposal(approve: true)
         try verify(knowledge.proposal == nil && !knowledge.pending.contains { $0.kind == .proposal }, "approval applies once")
 
-        await workspace.openConflict("00000000-0000-4000-b000-0000000000f2")
-        await workspace.openConflictFile("work/README.md")
-        guard let file = knowledge.conflictFile, file.regions.count == 1, file.currentText != nil, file.candidateText != nil else {
-            throw CheckFailed(description: "Conflict file did not load its regions and texts")
+        let conflictID = "00000000-0000-4000-b000-0000000000f2"
+        await workspace.openConflict(conflictID)
+        await workspace.openConflictFile("work/gate.md")
+        guard let file = knowledge.conflictFile, file.regions.count == 1, file.currentText != nil, file.candidateText != nil,
+              file.draft == nil, file.regionChoices == nil else {
+            throw CheckFailed(description: "Conflict file did not load its region and texts")
         }
         try verify(knowledge.conflict?.ready == false, "publish waits for every file")
-        knowledge.conflictFile?.choices[0] = .candidate
-        guard let composed = knowledge.conflictFile?.composed else { throw CheckFailed(description: "Region choice did not compose") }
-        await workspace.resolveConflictFile(.content(content: .inline(text: composed)))
+        // Both sides changed line 5; only the Agent changed line 10. The client sends only the choice.
+        knowledge.conflictFile?.choices[0] = .current
+        await workspace.resolveConflictRegions()
+        guard let built = knowledge.conflictFile, case .regions(let choices, _, _, _)? = built.draft, choices == [.current],
+              let text = built.draftText else {
+            throw CheckFailed(description: "Region choice did not produce a server draft: \(workspace.message ?? "")")
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        try verify(lines.count == 19 && lines[4] == "- Step 5 on main." && lines[9] == "- Step 10 by the Agent.",
+                   "the server-built draft keeps the Agent's line 10 next to the chosen region")
+        try verify(built.choices == [.current], "saved choices show as chosen")
         await workspace.openConflictFile("archive/README.md")
         await workspace.resolveConflictFile(.current)
         try verify(knowledge.conflict?.ready == true, "all files resolved")
         await workspace.publishResolution()
-        try verify(knowledge.conflict != nil && workspace.message == nil, "publish needs a final diff preview first")
+        try verify(knowledge.conflict != nil && workspace.message == nil, "publish needs a merge preview first")
+
+        // The final review is the whole merge, including b.md, which only the Agent changed.
         await workspace.previewResolution()
-        try verify(knowledge.resolutionPreview?.count == 2, "final diff covers every file")
+        guard let first = knowledge.resolutionPreview,
+              let agentOnly = first.changes.first(where: { $0.path == "b.md" }),
+              let resolved = first.changes.first(where: { $0.path == "work/gate.md" }) else {
+            throw CheckFailed(description: "Merge preview did not list every changed file: \(workspace.message ?? "")")
+        }
+        try verify(first.automatic(agentOnly) && !first.automatic(resolved), "b.md is labeled as merged automatically")
+        await workspace.loadResolutionDiff(path: "b.md")
+        try verify(knowledge.resolutionPreview?.diffs["b.md"]?.flatMap(\.lines)
+                    .contains { $0.kind == .added && $0.text == "Shared note, updated by the Agent." } == true,
+                   "the automatic merge shows its diff against main")
+
+        // Another device changes the draft after this preview: the shown preview is refused and replaced.
+        try await asPeer(workspace) { other in
+            _ = try await other.knowledge(.resolveFile(id: conflictID, path: "work/gate.md", resolution: .regions(choices: [.candidate])))
+        }
         await workspace.publishResolution()
-        try verify(knowledge.conflict == nil, "resolution published: \(workspace.message ?? "")")
+        guard let second = knowledge.resolutionPreview, second.preview != first.preview, knowledge.conflict != nil,
+              knowledge.publishRequest == nil else {
+            throw CheckFailed(description: "A changed draft was not sent back for a new review: \(workspace.message ?? "")")
+        }
+        try verify(workspace.message == nil && knowledge.notice?.contains("Nothing was published") == true,
+                   "nothing is published until the new preview is confirmed")
+        await workspace.publishResolution()
+        try verify(knowledge.conflict == nil && knowledge.notice?.hasPrefix("Resolution published") == true,
+                   "the confirmed new preview is published: \(workspace.message ?? "")")
+
+        // A global library without a formal commit reviews its first proposal against the empty tree.
+        try await command("knowledge/empty-global")
+        await workspace.openKnowledgeHome()
+        await workspace.openPending()
+        await workspace.openProposal("00000000-0000-4000-b000-0000000000f3")
+        guard let empty = knowledge.proposal, empty.current.isEmpty, empty.result != nil, empty.changes.count == 2,
+              empty.changes.allSatisfy({ $0.change == .added }) else {
+            throw CheckFailed(description: "Empty-library proposal did not list its files as added: \(workspace.message ?? "")")
+        }
+        await workspace.loadProposalDiff(path: "notes/first.md")
+        try verify(knowledge.proposal?.diffs["notes/first.md"]?.flatMap(\.lines).allSatisfy { $0.kind == .added } == true,
+                   "every line of the first proposal is added")
+        await workspace.decideProposal(approve: true)
+        try verify(knowledge.proposal == nil && workspace.message == nil && knowledge.pending.isEmpty,
+                   "approval against the empty library sends an empty current: \(workspace.message ?? "")")
 
         await workspace.navigate(.settings)
         try verify(knowledge.keysLoaded && knowledge.keys.count == 1 && knowledge.hostKeys.count == 1, "Settings 10 lists keys")
@@ -121,7 +167,18 @@ extension IOSNoiseHarness {
         try await command("capabilities/hosted")
         await reverify(workspace)
         try verify(!workspace.knowledgeAvailable, "knowledge hidden when not advertised")
-        print("Hosted knowledge: libraries, browse, save receipts, stale base, CJK search, proposal, conflict and Git keys passed")
+        print("Hosted knowledge: libraries, browse, save receipts, stale base, CJK search, proposal, server-built conflict regions, merge preview, empty-library proposal and Git keys passed")
+    }
+
+    /// Runs `body` as a second signed-in device of the same account.
+    @MainActor private static func asPeer(_ workspace: Workspace, _ body: (NativeAPI) async throws -> Void) async throws {
+        guard let selection = workspace.selection else { throw CheckFailed(description: "No selection") }
+        let other = NativeAPI(selection: selection)
+        try await other.connect()
+        _ = try await other.loginPassword(username: "fixture-owner", password: " fixture password ", name: "Knowledge peer")
+        try await body(other)
+        try await other.perform(.logout)
+        await other.close()
     }
 
     @MainActor private static func reverify(_ workspace: Workspace) async {

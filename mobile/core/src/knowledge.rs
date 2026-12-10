@@ -1,5 +1,5 @@
 //! Typed Mimir knowledge requests and outcomes for the iPhone, plus the shared client rules
-//! (record fit, library groups, public key input, line diffs and conflict composition).
+//! (record fit, library groups, public key input, line diffs and attachment references).
 
 use crate::noise::{NativeAttachment, NoiseFailure};
 use rothcold_noise_protocol::v1::{self, KnowledgeCursor, Outcome, Request};
@@ -101,10 +101,16 @@ pub enum KnowledgeCall {
         path: String,
         resolution: KnowledgeResolutionInput,
     },
+    /// The merge commit that publishing the current draft would make; nothing moves.
+    ConflictPreview {
+        id: String,
+    },
+    /// Publishes only the previewed merge, bound to the formal commit it was built on.
     PublishResolution {
         request: String,
         id: String,
         current: String,
+        preview: String,
     },
     Dismiss {
         id: String,
@@ -170,7 +176,37 @@ pub enum KnowledgeResolutionInput {
     Current,
     Candidate,
     Delete,
-    Content { content: KnowledgeContentInput },
+    Content {
+        content: KnowledgeContentInput,
+    },
+    /// One choice per conflict region, in order. The server builds the file text.
+    Regions {
+        choices: Vec<KnowledgeRegionChoice>,
+    },
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KnowledgeRegionChoice {
+    Current,
+    Candidate,
+}
+
+impl From<KnowledgeRegionChoice> for v1::KnowledgeRegionChoice {
+    fn from(choice: KnowledgeRegionChoice) -> Self {
+        match choice {
+            KnowledgeRegionChoice::Current => Self::Current,
+            KnowledgeRegionChoice::Candidate => Self::Candidate,
+        }
+    }
+}
+
+impl From<v1::KnowledgeRegionChoice> for KnowledgeRegionChoice {
+    fn from(choice: v1::KnowledgeRegionChoice) -> Self {
+        match choice {
+            v1::KnowledgeRegionChoice::Current => Self::Current,
+            v1::KnowledgeRegionChoice::Candidate => Self::Candidate,
+        }
+    }
 }
 
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
@@ -349,16 +385,24 @@ impl From<KnowledgeCall> for Request {
                             content: content(text),
                         }
                     }
+                    KnowledgeResolutionInput::Regions { choices } => {
+                        v1::KnowledgeResolution::Regions {
+                            choices: choices.into_iter().map(Into::into).collect(),
+                        }
+                    }
                 },
             },
+            C::ConflictPreview { id } => Request::KnowledgeConflictPreview { id },
             C::PublishResolution {
                 request,
                 id,
                 current,
+                preview,
             } => Request::KnowledgePublishResolution {
                 request,
                 id,
                 current,
+                preview,
             },
             C::Dismiss { id } => Request::KnowledgeDismiss { id },
             C::Keys => Request::KnowledgeKeys {},
@@ -654,6 +698,13 @@ pub enum KnowledgeDraft {
         text: Option<String>,
         download: Option<String>,
     },
+    /// Region choices and the file text the server built from them.
+    Regions {
+        choices: Vec<KnowledgeRegionChoice>,
+        size: u64,
+        text: Option<String>,
+        download: Option<String>,
+    },
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -763,8 +814,19 @@ pub enum KnowledgeOutcome {
         id: String,
         path: String,
         kind: KnowledgeConflictKind,
+        /// The formal commit the regions were computed against.
+        current: String,
         regions: Vec<KnowledgeConflictRegion>,
         draft: Option<KnowledgeDraft>,
+    },
+    /// `preview` is an unpublished merge of `current` and `candidate`; read it with `Changes`
+    /// and `Diff` against `current`.
+    ConflictPreview {
+        id: String,
+        library: String,
+        current: String,
+        candidate: String,
+        preview: String,
     },
     Keys {
         keys: Vec<KnowledgeKey>,
@@ -1055,12 +1117,14 @@ impl TryFrom<Outcome> for KnowledgeOutcome {
                 id,
                 path,
                 kind,
+                current,
                 regions,
                 draft,
             } => K::ConflictFile {
                 id,
                 path,
                 kind: kind.into(),
+                current,
                 regions: regions
                     .into_iter()
                     .map(|region| KnowledgeConflictRegion {
@@ -1082,7 +1146,31 @@ impl TryFrom<Outcome> for KnowledgeOutcome {
                         text,
                         download,
                     },
+                    v1::KnowledgeDraft::Regions {
+                        choices,
+                        size,
+                        text,
+                        download,
+                    } => KnowledgeDraft::Regions {
+                        choices: choices.into_iter().map(Into::into).collect(),
+                        size,
+                        text,
+                        download,
+                    },
                 }),
+            },
+            Outcome::KnowledgeConflictPreview {
+                id,
+                library,
+                current,
+                candidate,
+                preview,
+            } => K::ConflictPreview {
+                id,
+                library,
+                current,
+                candidate,
+                preview,
             },
             Outcome::KnowledgeKeys { keys, host_keys } => K::Keys {
                 keys: keys.into_iter().map(key).collect(),
@@ -1326,72 +1414,19 @@ pub fn knowledge_region_text(text: String, lines: KnowledgeLines) -> Result<Stri
     Ok(all[range].join("\n"))
 }
 
-#[derive(uniffi::Enum, Clone, Debug, PartialEq)]
-pub enum KnowledgeRegionChoice {
-    Current,
-    Candidate,
-    Edited { text: String },
-}
-
-/// Final text of a content conflict: the current published text with each conflicting region
-/// replaced by the chosen side or an edit. Regions must not overlap.
+/// The Markdown reference for a knowledge attachment: an image for kind `image`, otherwise a
+/// link. `[`, `]` and `\` in the file name are escaped so the name cannot end the link text.
 #[uniffi::export]
-pub fn knowledge_compose_resolution(
-    current: String,
-    candidate: String,
-    regions: Vec<KnowledgeConflictRegion>,
-    choices: Vec<KnowledgeRegionChoice>,
-) -> Result<String, NoiseFailure> {
-    if regions.len() != choices.len() {
-        return Err(NoiseFailure::InvalidRecord);
-    }
-    let (current_lines, candidate_lines) = (split_lines(&current), split_lines(&candidate));
-    let mut order: Vec<usize> = (0..regions.len()).collect();
-    order.sort_by_key(|&index| regions[index].current.start);
-    let mut out: Vec<String> = Vec::new();
-    let mut cursor = 0;
-    for index in order {
-        let target = range(current_lines.len(), regions[index].current)
-            .ok_or(NoiseFailure::InvalidRecord)?;
-        if target.start < cursor {
-            return Err(NoiseFailure::InvalidRecord);
+pub fn knowledge_attachment_markdown(filename: String, id: String, kind: String) -> String {
+    let mut label = String::with_capacity(filename.len());
+    for character in filename.chars() {
+        if matches!(character, '[' | ']' | '\\') {
+            label.push('\\');
         }
-        out.extend(
-            current_lines[cursor..target.start]
-                .iter()
-                .map(|line| (*line).to_owned()),
-        );
-        match &choices[index] {
-            KnowledgeRegionChoice::Current => out.extend(
-                current_lines[target.clone()]
-                    .iter()
-                    .map(|line| (*line).to_owned()),
-            ),
-            KnowledgeRegionChoice::Candidate => {
-                let source = range(candidate_lines.len(), regions[index].candidate)
-                    .ok_or(NoiseFailure::InvalidRecord)?;
-                out.extend(
-                    candidate_lines[source]
-                        .iter()
-                        .map(|line| (*line).to_owned()),
-                );
-            }
-            KnowledgeRegionChoice::Edited { text } => {
-                out.extend(split_lines(text).into_iter().map(str::to_owned))
-            }
-        }
-        cursor = target.end;
+        label.push(character);
     }
-    out.extend(
-        current_lines[cursor..]
-            .iter()
-            .map(|line| (*line).to_owned()),
-    );
-    let mut text = out.join("\n");
-    if !out.is_empty() && (current.ends_with('\n') || current.is_empty()) {
-        text.push('\n');
-    }
-    Ok(text)
+    let image = if kind == "image" { "!" } else { "" };
+    format!("{image}[{label}](mimir://attachment/{id})")
 }
 
 #[cfg(test)]
@@ -1400,10 +1435,33 @@ mod tests {
     use serde_json::{Value, json};
     use std::error::Error;
 
+    /// The shared vectors, with the fields added by the server-side region resolution filled in
+    /// where the vector file predates them (`preview` on publish, `current` on a conflict file).
     fn vectors() -> Result<Value, Box<dyn Error>> {
-        Ok(serde_json::from_str(include_str!(
+        let mut vectors: Value = serde_json::from_str(include_str!(
             "../../../server/noise-protocol/vectors/host-knowledge-v1.json"
-        ))?)
+        ))?;
+        for (list, kind, field, value) in [
+            (
+                "requests",
+                "knowledge_publish_resolution",
+                "preview",
+                "6".repeat(40),
+            ),
+            (
+                "outcomes",
+                "knowledge_conflict_file",
+                "current",
+                "2".repeat(40),
+            ),
+        ] {
+            for item in vectors[list].as_array_mut().ok_or("missing list")? {
+                if item["type"] == kind && item.get(field).is_none() {
+                    item[field] = Value::String(value.clone());
+                }
+            }
+        }
+        Ok(vectors)
     }
 
     fn s(value: &str) -> String {
@@ -1427,6 +1485,14 @@ mod tests {
         );
         let id = |suffix: &str| format!("00000000-0000-4000-8000-0000000000{suffix}");
         let generation = s("synthetic-management-generation");
+        let published_preview = vectors()?["requests"]
+            .as_array()
+            .ok_or("missing requests")?
+            .iter()
+            .find(|r| r["type"] == "knowledge_publish_resolution")
+            .and_then(|r| r["preview"].as_str())
+            .ok_or("missing publish vector")?
+            .to_owned();
         let resolve = |path: &str, resolution| KnowledgeCall::ResolveFile {
             id: conflict.clone(),
             path: s(path),
@@ -1598,6 +1664,7 @@ mod tests {
                 request: id("c6"),
                 id: conflict.clone(),
                 current: two.clone(),
+                preview: published_preview,
             },
             KnowledgeCall::Dismiss {
                 id: conflict.clone(),
@@ -1845,70 +1912,168 @@ mod tests {
         );
     }
 
+    fn gate(line5: &str, line10: &str) -> String {
+        (1..=18)
+            .map(|n| match n {
+                5 => format!("{line5}\n"),
+                10 => format!("{line10}\n"),
+                n => format!("- Step {n}.\n"),
+            })
+            .collect()
+    }
+
     #[test]
-    fn resolution_replaces_only_the_conflicting_regions() -> Result<(), Box<dyn Error>> {
-        let current = s("# Gate\n- Staging must pass for 24 hours.\nkeep\n- Owner: ops\n");
-        let candidate = s(
-            "# Gate\n- Staging must pass for 48 hours.\n- Record sign-off.\nkeep\n- Owner: dev\n",
-        );
-        let region = |current: (u32, u32), candidate: (u32, u32)| KnowledgeConflictRegion {
-            base: KnowledgeLines {
-                start: current.0,
-                count: 1,
-            },
-            current: KnowledgeLines {
-                start: current.0,
-                count: current.1,
-            },
-            candidate: KnowledgeLines {
-                start: candidate.0,
-                count: candidate.1,
+    fn region_choices_are_sent_and_the_server_text_is_kept() -> Result<(), Box<dyn Error>> {
+        // 18 lines: both sides change line 5; only the Agent changes line 10.
+        let current = gate("- Step 5 on main.", "- Step 10.");
+        let candidate = gate("- Step 5 by the Agent.", "- Step 10 by the Agent.");
+        let built = gate("- Step 5 on main.", "- Step 10 by the Agent.");
+        let call = KnowledgeCall::ResolveFile {
+            id: s("p"),
+            path: s("work/gate.md"),
+            resolution: KnowledgeResolutionInput::Regions {
+                choices: vec![KnowledgeRegionChoice::Current],
             },
         };
-        let regions = vec![region((4, 1), (5, 1)), region((2, 1), (2, 2))];
         assert_eq!(
-            knowledge_region_text(candidate.clone(), regions[1].candidate)?,
-            "- Staging must pass for 48 hours.\n- Record sign-off."
+            serde_json::from_slice::<Value>(&knowledge_request(call.clone())?)?,
+            json!({"type":"knowledge_resolve_file","id":"p","path":"work/gate.md",
+                "resolution":{"type":"regions","choices":["current"]}})
         );
-        let composed = knowledge_compose_resolution(
-            current.clone(),
-            candidate.clone(),
-            regions.clone(),
-            vec![
-                KnowledgeRegionChoice::Edited {
-                    text: s("- Owner: ops and dev"),
-                },
-                KnowledgeRegionChoice::Candidate,
-            ],
-        )?;
+        // Region choices carry no text, so they never need a staged upload.
+        assert!(knowledge_staging(call).is_empty());
+        let outcome = json!({"type":"knowledge_conflict_file","id":"p","path":"work/gate.md",
+            "kind":"content","current":"2".repeat(40),
+            "regions":[{"base":{"start":5,"count":1},"current":{"start":5,"count":1},"candidate":{"start":5,"count":1}}],
+            "draft":{"type":"regions","choices":["current"],"size":built.len(),"text":built,"download":null}});
+        let KnowledgeOutcome::ConflictFile {
+            current: at,
+            regions,
+            draft:
+                Some(KnowledgeDraft::Regions {
+                    choices,
+                    text: Some(text),
+                    ..
+                }),
+            ..
+        } = knowledge_outcome(serde_json::to_vec(&outcome)?)?
+        else {
+            return Err("unexpected conflict file".into());
+        };
         assert_eq!(
-            composed,
-            "# Gate\n- Staging must pass for 48 hours.\n- Record sign-off.\nkeep\n- Owner: ops and dev\n"
+            (at, regions.len(), choices),
+            ("2".repeat(40), 1, vec![KnowledgeRegionChoice::Current])
         );
-        let unchanged = knowledge_compose_resolution(
-            current.clone(),
-            candidate.clone(),
-            regions.clone(),
-            vec![
-                KnowledgeRegionChoice::Current,
-                KnowledgeRegionChoice::Current,
-            ],
-        )?;
-        assert_eq!(unchanged, current);
-        assert!(
-            knowledge_compose_resolution(current.clone(), candidate.clone(), regions, vec![])
-                .is_err()
+        assert_eq!(text, built);
+        assert!(text.contains("- Step 10 by the Agent.") && !text.contains("Step 5 by the Agent"));
+        // The region sides stay readable for display.
+        assert_eq!(
+            knowledge_region_text(current, regions[0].current)?,
+            "- Step 5 on main."
         );
-        let outside = vec![region((9, 1), (2, 1))];
-        assert!(
-            knowledge_compose_resolution(
-                current,
-                candidate,
-                outside,
-                vec![KnowledgeRegionChoice::Current]
-            )
-            .is_err()
+        assert_eq!(
+            knowledge_region_text(candidate, regions[0].candidate)?,
+            "- Step 5 by the Agent."
         );
         Ok(())
+    }
+
+    #[test]
+    fn publishing_carries_the_preview_the_user_saw() -> Result<(), Box<dyn Error>> {
+        let (current, preview) = ("2".repeat(40), "7".repeat(40));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&knowledge_request(KnowledgeCall::ConflictPreview {
+                id: s("p")
+            })?)?,
+            json!({"type":"knowledge_conflict_preview","id":"p"})
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&knowledge_request(
+                KnowledgeCall::PublishResolution {
+                    request: s("r"),
+                    id: s("p"),
+                    current: current.clone(),
+                    preview: preview.clone(),
+                }
+            )?)?,
+            json!({"type":"knowledge_publish_resolution","request":"r","id":"p",
+                "current":current,"preview":preview})
+        );
+        let outcome = json!({"type":"knowledge_conflict_preview","id":"p","library":"l",
+            "current":current,"candidate":"3".repeat(40),"preview":preview});
+        assert_eq!(
+            knowledge_outcome(serde_json::to_vec(&outcome)?)?,
+            KnowledgeOutcome::ConflictPreview {
+                id: s("p"),
+                library: s("l"),
+                current: current.clone(),
+                candidate: "3".repeat(40),
+                preview: preview.clone(),
+            }
+        );
+        // The final review reads the whole merge tree from the formal commit to the preview.
+        assert_eq!(
+            serde_json::from_slice::<Value>(&knowledge_request(KnowledgeCall::Changes {
+                library: s("l"),
+                base: current.clone(),
+                head: preview.clone(),
+                after: None,
+            })?)?,
+            json!({"type":"knowledge_changes","library":"l","base":current,"head":preview})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_global_library_reviews_against_the_empty_tree() -> Result<(), Box<dyn Error>> {
+        let candidate = "3".repeat(40);
+        let outcome = json!({"type":"knowledge_proposal","id":"p","library":"l",
+            "origin":{"kind":"agent","name":null},"proposal":candidate,"current":"",
+            "result":candidate,"baseline_changed":false,"created_at":1});
+        let KnowledgeOutcome::Proposal {
+            current, result, ..
+        } = knowledge_outcome(serde_json::to_vec(&outcome)?)?
+        else {
+            return Err("unexpected proposal".into());
+        };
+        assert_eq!((current.as_str(), result), ("", Some(candidate.clone())));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&knowledge_request(KnowledgeCall::Diff {
+                library: s("l"),
+                base: String::new(),
+                head: candidate.clone(),
+                path: s("a.md"),
+            })?)?,
+            json!({"type":"knowledge_diff","library":"l","base":"","head":candidate,"path":"a.md"})
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&knowledge_request(KnowledgeCall::DecideProposal {
+                request: s("r"),
+                id: s("p"),
+                proposal: candidate.clone(),
+                current: String::new(),
+                approve: true,
+            })?)?,
+            json!({"type":"knowledge_decide_proposal","request":"r","id":"p",
+                "proposal":candidate,"current":"","decision":"approve"})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn attachment_references_escape_the_file_name() {
+        let id = "00000000-0000-4000-8000-0000000000d3";
+        assert_eq!(
+            knowledge_attachment_markdown(s("diagram.png"), s(id), s("image")),
+            format!("![diagram.png](mimir://attachment/{id})")
+        );
+        assert_eq!(
+            knowledge_attachment_markdown(s("notes [v2]\\final.pdf"), s(id), s("file")),
+            format!("[notes \\[v2\\]\\\\final.pdf](mimir://attachment/{id})")
+        );
+        assert_eq!(
+            knowledge_attachment_markdown(s("clip.mp4"), s(id), s("video")),
+            format!("[clip.mp4](mimir://attachment/{id})")
+        );
     }
 }

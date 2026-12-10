@@ -74,12 +74,21 @@ final class IOSKnowledgeUITests: XCTestCase {
         }
         let conflict = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Change by")).firstMatch
         tap(conflict, in: app)
-        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "work/README.md")).firstMatch, in: app)
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "work/gate.md")).firstMatch, in: app)
         XCTAssertTrue(app.buttons["This change"].waitForExistence(timeout: 10))
         tap(app.buttons["This change"].firstMatch, in: app)
-        XCTAssertTrue(app.buttons["knowledgeSaveDraft"].waitForExistence(timeout: 5))
+        tap(app.buttons["knowledgeSaveDraft"], in: app)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Step 10 by the Agent")).firstMatch
+            .waitForExistence(timeout: 10), "The server-built draft is shown")
         try await Task.sleep(for: .seconds(1))
         capture("\(prefix)6-knowledge-conflict", app: app)
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "archive/README.md")).firstMatch, in: app)
+        tap(app.buttons["Keep deletion"], in: app)
+        tap(app.buttons["knowledgePreviewResolution"], in: app)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Merged automatically")).firstMatch
+            .waitForExistence(timeout: 10), "The preview lists b.md")
+        try await Task.sleep(for: .seconds(1))
+        capture("\(prefix)6b-knowledge-merge-preview", app: app)
 
         tap(app.buttons["Settings"], in: app)
         let index = app.buttons["Settings sections"]

@@ -8,6 +8,7 @@ extension IOSNoiseHarness {
         try importAndDecisions()
         try await privateKeysStayLocal()
         try knowledgeVectors()
+        try conflictRules()
         print("Knowledge view-model rules and wire vectors passed")
     }
 
@@ -117,6 +118,35 @@ extension IOSNoiseHarness {
                    "a private key is refused before any request is prepared")
     }
 
+    /// Region choices are sent only when every region has one, and the merge preview labels files
+    /// that were not in conflict as merged automatically.
+    private static func conflictRules() throws {
+        let region = KnowledgeConflictRegion(base: .init(start: 5, count: 1), current: .init(start: 5, count: 1),
+                                             candidate: .init(start: 5, count: 1))
+        var file = KnowledgeBase.ConflictFile(path: "work/gate.md", kind: .content, current: "c1", regions: [region, region],
+                                              draft: nil, choices: [nil, nil])
+        try verify(file.regionChoices == nil, "no regions resolution until every region is chosen")
+        file.choices = [.current, nil]
+        try verify(file.regionChoices == nil, "a partly chosen file sends nothing")
+        file.choices = [.current, .candidate]
+        try verify(file.regionChoices == [.current, .candidate], "one choice per region, in order")
+        let json = try JSONSerialization.jsonObject(with: knowledgeRequest(call: .resolveFile(
+            id: "p", path: file.path, resolution: .regions(choices: [.current])))) as? NSDictionary
+        try verify(json?.isEqual(to: ["type": "knowledge_resolve_file", "id": "p", "path": "work/gate.md",
+                                      "resolution": ["type": "regions", "choices": ["current"]]]) == true,
+                   "a region choice carries no file text")
+        try verify(knowledgeAttachmentMarkdown(filename: "a[1].png", id: "i", kind: "image") == "![a\\[1\\].png](mimir://attachment/i)"
+                   && knowledgeAttachmentMarkdown(filename: "notes.pdf", id: "i", kind: "file") == "[notes.pdf](mimir://attachment/i)",
+                   "attachment references for images and other files")
+
+        let preview = KnowledgeBase.ResolutionPreview(id: "p", library: "l", current: "c1", candidate: "c2", preview: "m1",
+                                                       conflicted: ["work/gate.md"])
+        try verify(preview.automatic(.init(path: "b.md", change: .modified, previous: nil))
+                   && !preview.automatic(.init(path: "work/gate.md", change: .modified, previous: nil))
+                   && !preview.automatic(.init(path: "work/gate-2.md", change: .renamed, previous: "work/gate.md")),
+                   "files outside the conflict are labeled as merged automatically")
+    }
+
     private static func knowledgeVectors() throws {
         let url = URL(filePath: "server/noise-protocol/vectors/host-knowledge-v1.json")
         guard let vectors = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [[String: Any]]],
@@ -130,7 +160,11 @@ extension IOSNoiseHarness {
         try verify(save?.isEqual(to: expected) == true, "Swift save call matches the wire vector")
         let status = try JSONDecoder().decode(ServiceStatus.self, from: JSONSerialization.data(withJSONObject: outcomes[0]))
         try verify(status.capabilities.contains(.knowledgeBaseV1), "knowledge capability decodes")
-        for outcome in outcomes.dropFirst() {
+        for var outcome in outcomes.dropFirst() {
+            // The shared vectors may predate the conflict file's `current` commit.
+            if outcome["type"] as? String == "knowledge_conflict_file", outcome["current"] == nil {
+                outcome["current"] = String(repeating: "2", count: 40)
+            }
             _ = try knowledgeOutcome(json: JSONSerialization.data(withJSONObject: outcome))
         }
         try verify((try? knowledgeOutcome(json: JSONSerialization.data(withJSONObject: outcomes[0]))) == nil,
