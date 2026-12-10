@@ -1840,7 +1840,7 @@ fn preview_ref(item: Uuid) -> String {
 }
 
 const PREVIEW_AGAIN: HostedError =
-    HostedError::Conflict("The library or draft changed; your draft is kept, preview it again");
+    HostedError::Conflict("The library or draft changed; preview it again");
 
 const FILE_AGAIN: HostedError =
     HostedError::Conflict("The library changed; review this file again");

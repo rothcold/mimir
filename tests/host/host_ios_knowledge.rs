@@ -526,7 +526,7 @@ impl Knowledge {
                     // The formal commit or the draft changed since that preview.
                     return Some(Err((
                         ErrorCode::Conflict,
-                        "The library or draft changed; your draft is kept, preview it again",
+                        "The library or draft changed; preview it again",
                     )));
                 }
                 self.pending.remove(id);
