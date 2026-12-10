@@ -45,6 +45,11 @@ impl Oid {
         .then(|| Self(value.to_owned()))
     }
 
+    /// Git's empty tree, which every SHA-1 repository can read without storing it.
+    pub fn empty_tree() -> Self {
+        Self("4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_owned())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -401,6 +406,18 @@ impl Repo {
         time: i64,
     ) -> Result<Option<Oid>> {
         content::message(message.as_bytes()).map_err(|rule| Error::Rule(rule, String::new()))?;
+        match self.edit_tree(start, edits).await? {
+            Some(tree) => self
+                .commit_tree(&tree, parents, identity, message, time)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The tree after applying `edits` to `start`, checked against D4 and the tree limits.
+    /// `None` when nothing changed. The same files always give the same tree.
+    pub async fn edit_tree(&self, start: Option<&str>, edits: &[Edit<'_>]) -> Result<Option<Oid>> {
         let original = match start {
             Some(start) => self.files(start).await?,
             None => Vec::new(),
@@ -452,10 +469,24 @@ impl Repo {
         {
             return Ok(None);
         }
-        let tree = self.write_tree(&tree).await?;
-        self.commit_tree(&tree, parents, identity, message, time)
-            .await
-            .map(Some)
+        self.write_tree(&tree).await.map(Some)
+    }
+
+    /// The parents of a commit, in order.
+    pub async fn parents(&self, commit: &Oid) -> Result<Vec<Oid>> {
+        let out = self
+            .ok(
+                ["rev-list", "--parents", "-n", "1", commit.as_str(), "--"],
+                None,
+                4096,
+            )
+            .await?;
+        let text = std::str::from_utf8(&out).map_err(|_| Error::Git)?;
+        let mut oids = text.split_ascii_whitespace().map(Oid::parse);
+        match oids.next() {
+            Some(Some(first)) if first == *commit => oids.map(|o| o.ok_or(Error::Git)).collect(),
+            _ => Err(Error::Git),
+        }
     }
 
     pub async fn merge_base(&self, a: &Oid, b: &Oid) -> Result<Option<Oid>> {

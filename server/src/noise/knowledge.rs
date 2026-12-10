@@ -8,6 +8,7 @@ use rothcold_agent::{
     knowledge::{
         content, import,
         repo::{self, Edit, Identity, Merge, Oid, Repo},
+        resolve::{self, Side},
         runtime::{Knowledge, Preview, Purpose, preview_expiry},
     },
 };
@@ -24,8 +25,8 @@ use rothcold_noise_protocol::{
         KnowledgeHit, KnowledgeHostKey, KnowledgeHunk, KnowledgeIdentity, KnowledgeImportEntry,
         KnowledgeKey, KnowledgeLibrary, KnowledgeLibraryKind, KnowledgeLine, KnowledgeLineKind,
         KnowledgeLines, KnowledgeOrigin, KnowledgePage, KnowledgePendingItem, KnowledgePendingKind,
-        KnowledgePendingState, KnowledgeReference, KnowledgeResolution, KnowledgeRule,
-        KnowledgeUploadPurpose, MAX_RESULT, Outcome, Record, Reply, Request,
+        KnowledgePendingState, KnowledgeReference, KnowledgeRegionChoice, KnowledgeResolution,
+        KnowledgeRule, KnowledgeUploadPurpose, MAX_RESULT, Outcome, Record, Reply, Request,
     },
 };
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
@@ -64,6 +65,7 @@ pub(super) fn is_request(request: &Request) -> bool {
             | Request::KnowledgeConflict { .. }
             | Request::KnowledgeConflictFile { .. }
             | Request::KnowledgeResolveFile { .. }
+            | Request::KnowledgeConflictPreview { .. }
             | Request::KnowledgePublishResolution { .. }
             | Request::KnowledgeDismiss { .. }
             | Request::KnowledgeKeys {}
@@ -364,11 +366,16 @@ impl Ctx<'_> {
                 path,
                 resolution,
             } => self.resolve_file(&id, &path, resolution).await,
+            Request::KnowledgeConflictPreview { id } => self.conflict_preview(&id).await,
             Request::KnowledgePublishResolution {
                 request,
                 id,
                 current,
-            } => self.publish_resolution(&request, &id, &current).await,
+                preview,
+            } => {
+                self.publish_resolution(&request, &id, &current, &preview)
+                    .await
+            }
             Request::KnowledgeDismiss { id } => self.dismiss(&id).await,
             Request::KnowledgePending { library, after } => {
                 self.pending(library.as_deref(), after.as_ref()).await
@@ -736,11 +743,15 @@ impl Ctx<'_> {
         })
     }
 
+    /// An empty `base` is the empty tree, for a proposal to a library without a formal commit.
     async fn pair(&self, repo: &Repo, base: &str, head: &str) -> Result<(Oid, Oid)> {
-        let base = self
-            .at(repo, Some(base))
-            .await?
-            .ok_or(HostedError::Missing)?;
+        let base = if base.is_empty() {
+            Oid::empty_tree()
+        } else {
+            self.at(repo, Some(base))
+                .await?
+                .ok_or(HostedError::Missing)?
+        };
         let head = self
             .at(repo, Some(head))
             .await?
@@ -1302,21 +1313,21 @@ impl Ctx<'_> {
         if !item.proposal {
             return Err(HostedError::Missing);
         }
-        let current = repo
-            .head()
-            .await
-            .map_err(git)?
-            .ok_or(HostedError::Missing)?;
+        let current = repo.head().await.map_err(git)?;
         let candidate = oid(&item.candidate)?;
         let author = self.identity().await?;
-        let result = self.merged(&repo, &current, &candidate, &author).await?;
+        let result = match &current {
+            Some(current) => self.merged(&repo, current, &candidate, &author).await?,
+            None => Some(candidate.clone()),
+        };
+        let current = current.map(|c| c.to_string()).unwrap_or_default();
         Ok(Outcome::KnowledgeProposal {
             id: item.id.to_string(),
             library: item.library.to_string(),
             origin: origin(item.origin),
             proposal: item.candidate.clone(),
-            baseline_changed: item.base != current.as_str(),
-            current: current.to_string(),
+            baseline_changed: item.base != current,
+            current,
             result: result.map(|r| r.to_string()),
             created_at: item.created_at,
         })
@@ -1343,7 +1354,7 @@ impl Ctx<'_> {
         if let Some(done) = self.recorded(request, input).await? {
             return Ok(done);
         }
-        let (item, state, _, repo) = self.item(id).await?;
+        let (item, _, _, _) = self.item(id).await?;
         if !item.proposal {
             return Err(HostedError::Missing);
         }
@@ -1351,15 +1362,14 @@ impl Ctx<'_> {
         if let Some(done) = self.recorded(request, input).await? {
             return Ok(done);
         }
+        // Read the state again under the lock: another device may have decided meanwhile, and a
+        // rejection does not move main, so the ref update alone cannot detect it.
+        let (item, state, _, repo) = self.item(id).await?;
         if !matches!(state.as_str(), "open" | "draft") {
             return Err(DECIDED);
         }
-        let head = repo
-            .head()
-            .await
-            .map_err(git)?
-            .ok_or(HostedError::Missing)?;
-        if item.candidate != proposal || head.as_str() != current {
+        let head = repo.head().await.map_err(git)?;
+        if item.candidate != proposal || head.as_ref().map_or("", Oid::as_str) != current {
             return Err(REVIEW_AGAIN);
         }
         let candidate = oid(&item.candidate)?;
@@ -1381,18 +1391,19 @@ impl Ctx<'_> {
             }
             KnowledgeDecision::Approve => {
                 let author = self.identity().await?;
-                let merged = self
-                    .merged(&repo, &head, &candidate, &author)
-                    .await?
-                    .ok_or(HostedError::Conflict(
-                        "This proposal conflicts with the library; ask the Agent to update it",
-                    ))?;
-                repo.update(repo::MAIN, &merged, Some(&head))
+                let merged = match &head {
+                    Some(head) => self.merged(&repo, head, &candidate, &author).await?,
+                    None => Some(candidate.clone()),
+                }
+                .ok_or(HostedError::Conflict(
+                    "This proposal conflicts with the library; ask the Agent to update it",
+                ))?;
+                repo.update(repo::MAIN, &merged, head.as_ref())
                     .await
                     .map_err(|_| REVIEW_AGAIN)?;
                 let update = RefUpdate {
                     reference: repo::MAIN.into(),
-                    old: Some(head.to_string()),
+                    old: head.as_ref().map(Oid::to_string),
                     new: Some(merged.to_string()),
                 };
                 self.store(move |s, scope| {
@@ -1443,6 +1454,7 @@ impl Ctx<'_> {
             return Err(HostedError::Missing);
         }
         let (base, current, candidate, _, paths) = self.conflict_paths(&item, &repo).await?;
+        let resolved = |path: &str| draft.get(path).is_some_and(|v| fresh(v, &current));
         Ok(Outcome::KnowledgeConflict {
             id: item.id.to_string(),
             library: item.library.to_string(),
@@ -1452,12 +1464,50 @@ impl Ctx<'_> {
             files: paths
                 .into_iter()
                 .map(|(path, kind)| KnowledgeConflictPath {
-                    resolved: draft.get(&path).is_some(),
+                    resolved: resolved(&path),
                     path,
                     kind,
                 })
                 .collect(),
         })
+    }
+
+    /// The text of `path` at `commit`, or `None` when the file is absent there.
+    async fn text_at(repo: &Repo, commit: &Oid, path: &str) -> Result<Option<String>> {
+        match repo.file(commit, path).await {
+            Ok(file) => {
+                let bytes = repo.blob(&file.oid, content::MAX_FILE).await.map_err(git)?;
+                String::from_utf8(bytes)
+                    .map(Some)
+                    .map_err(|_| HostedError::Storage)
+            }
+            Err(repo::Error::Missing) => Ok(None),
+            Err(error) => Err(git(error)),
+        }
+    }
+
+    /// The three versions of a file to merge by regions. Only text conflicts (both sides
+    /// changed or both added the file) have regions; a missing base is an empty file.
+    async fn versions(
+        repo: &Repo,
+        kind: KnowledgeConflictKind,
+        (base, current, candidate): (&Oid, &Oid, &Oid),
+        path: &str,
+    ) -> Result<Option<[String; 3]>> {
+        if !matches!(
+            kind,
+            KnowledgeConflictKind::Content | KnowledgeConflictKind::AddAdd
+        ) {
+            return Ok(None);
+        }
+        let base = Self::text_at(repo, base, path).await?.unwrap_or_default();
+        let (Some(current), Some(candidate)) = (
+            Self::text_at(repo, current, path).await?,
+            Self::text_at(repo, candidate, path).await?,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some([base, current, candidate]))
     }
 
     async fn conflict_file(&self, id: &str, path: &str) -> Result<Outcome> {
@@ -1468,19 +1518,43 @@ impl Ctx<'_> {
             .find(|(p, _)| p == path)
             .map(|(_, k)| *k)
             .ok_or(HostedError::Missing)?;
-        let regions = if kind == KnowledgeConflictKind::Content {
-            let ours = repo.diff(&base, &current, path).await.map_err(git)?;
-            let theirs = repo.diff(&base, &candidate, path).await.map_err(git)?;
-            regions(&ours, &theirs)
-        } else {
-            Vec::new()
-        };
-        let draft = draft
-            .get(path)
-            .map(|value| match value.get("type").and_then(|t| t.as_str()) {
+        let versions = Self::versions(&repo, kind, (&base, &current, &candidate), path).await?;
+        let regions = versions
+            .as_ref()
+            .map(|[b, o, t]| {
+                let lines = |r: std::ops::Range<usize>| KnowledgeLines {
+                    start: r.start as u32 + 1,
+                    count: r.len() as u32,
+                };
+                resolve::regions(b, o, t)
+                    .into_iter()
+                    .map(|r| KnowledgeConflictRegion {
+                        base: lines(r.base),
+                        current: lines(r.current),
+                        candidate: lines(r.candidate),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let draft = match draft.get(path).filter(|v| fresh(v, &current)) {
+            None => None,
+            Some(value) => Some(match value.get("type").and_then(|t| t.as_str()) {
                 Some("current") => KnowledgeDraft::Current,
                 Some("candidate") => KnowledgeDraft::Candidate,
                 Some("delete") => KnowledgeDraft::Delete,
+                Some("regions") => {
+                    let choices = choices(value)?;
+                    let text = versions
+                        .as_ref()
+                        .and_then(|[b, o, t]| resolve::apply(b, o, t, &sides(&choices)))
+                        .ok_or(HostedError::Storage)?;
+                    KnowledgeDraft::Regions {
+                        choices,
+                        size: text.len() as u64,
+                        text: Some(text),
+                        download: None,
+                    }
+                }
                 _ => {
                     let text = value
                         .get("text")
@@ -1493,11 +1567,13 @@ impl Ctx<'_> {
                         download: None,
                     }
                 }
-            });
+            }),
+        };
         Ok(Outcome::KnowledgeConflictFile {
             id: item.id.to_string(),
             path: path.to_owned(),
             kind,
+            current: current.to_string(),
             regions,
             draft,
         })
@@ -1510,14 +1586,30 @@ impl Ctx<'_> {
         resolution: KnowledgeResolution,
     ) -> Result<Outcome> {
         let (item, _, _, repo) = self.item(id).await?;
-        let (_, _, _, _, paths) = self.conflict_paths(&item, &repo).await?;
-        if !paths.iter().any(|(p, _)| p == path) {
-            return Err(HostedError::Missing);
-        }
+        let (base, current, candidate, _, paths) = self.conflict_paths(&item, &repo).await?;
+        let kind = paths
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, k)| *k)
+            .ok_or(HostedError::Missing)?;
         let value = match resolution {
             KnowledgeResolution::Current => serde_json::json!({"type": "current"}),
             KnowledgeResolution::Candidate => serde_json::json!({"type": "candidate"}),
             KnowledgeResolution::Delete => serde_json::json!({"type": "delete"}),
+            KnowledgeResolution::Regions { choices } => {
+                let [b, o, t] = Self::versions(&repo, kind, (&base, &current, &candidate), path)
+                    .await?
+                    .ok_or(HostedError::Invalid(
+                        "This file has no regions; choose a whole version",
+                    ))?;
+                let text = resolve::apply(&b, &o, &t, &sides(&choices)).ok_or(
+                    HostedError::Conflict("The conflict changed; review it again"),
+                )?;
+                content::text(text.as_bytes())
+                    .map_err(|rule| HostedError::Invalid(rule_message(rule)))?;
+                // Choices apply to the regions of this formal commit only.
+                serde_json::json!({"type": "regions", "choices": choices, "current": current.as_str()})
+            }
             KnowledgeResolution::Content { content } => {
                 let bytes = match content {
                     KnowledgeContent::Inline { text } => text.into_bytes(),
@@ -1538,49 +1630,39 @@ impl Ctx<'_> {
         Ok(Outcome::Ok)
     }
 
-    /// Publishes a merge of the formal commit and the candidate with every conflict resolved,
-    /// only if the formal commit is still the one the owner previewed.
-    async fn publish_resolution(&self, request: &str, id: &str, current: &str) -> Result<Outcome> {
-        let request = uuid(request)?;
-        let input = input_hash(&("publish", id, current))?;
-        if let Some(done) = self.recorded(request, input).await? {
-            return Ok(done);
-        }
-        let (item, state, draft, repo) = self.item(id).await?;
-        let _guard = self.knowledge.write_lock(item.library).await;
-        if let Some(done) = self.recorded(request, input).await? {
-            return Ok(done);
-        }
-        if item.proposal || !matches!(state.as_str(), "open" | "draft") {
-            return Err(DECIDED);
-        }
-        let (_, head, candidate, tree, paths) = self.conflict_paths(&item, &repo).await?;
-        if head.as_str() != current {
-            return Err(HostedError::Conflict(
-                "The library changed; your draft is kept, review it again",
-            ));
-        }
+    /// The tree that publishing the draft would produce: the server's merge, with every
+    /// conflicting file replaced by its resolution. Returns the formal and candidate commits too.
+    async fn resolution(
+        &self,
+        item: &store::Pending,
+        draft: &serde_json::Value,
+        repo: &Repo,
+    ) -> Result<(Oid, Oid, Oid)> {
+        let (base, head, candidate, tree, paths) = self.conflict_paths(item, repo).await?;
+        let unresolved = HostedError::Invalid("Resolve every conflicting file first");
         let mut texts: Vec<(String, Option<Vec<u8>>)> = Vec::new();
-        for (path, _) in &paths {
+        for (path, kind) in &paths {
             let value = draft
                 .get(path)
-                .ok_or(HostedError::Invalid("Resolve every conflicting file first"))?;
-            let side = match value.get("type").and_then(|t| t.as_str()) {
-                Some("current") => Some(&head),
-                Some("candidate") => Some(&candidate),
-                Some("delete") => {
-                    texts.push((path.clone(), None));
-                    continue;
+                .filter(|v| fresh(v, &head))
+                .ok_or(unresolved)?;
+            let bytes = match value.get("type").and_then(|t| t.as_str()) {
+                Some("current") => Self::text_at(repo, &head, path)
+                    .await?
+                    .map(String::into_bytes),
+                Some("candidate") => Self::text_at(repo, &candidate, path)
+                    .await?
+                    .map(String::into_bytes),
+                Some("delete") => None,
+                Some("regions") => {
+                    let [b, o, t] = Self::versions(repo, *kind, (&base, &head, &candidate), path)
+                        .await?
+                        .ok_or(unresolved)?;
+                    let text =
+                        resolve::apply(&b, &o, &t, &sides(&choices(value)?)).ok_or(unresolved)?;
+                    Some(text.into_bytes())
                 }
-                _ => None,
-            };
-            let bytes = match side {
-                Some(commit) => match repo.file(commit, path).await {
-                    Ok(file) => Some(repo.blob(&file.oid, content::MAX_FILE).await.map_err(git)?),
-                    Err(repo::Error::Missing) => None,
-                    Err(error) => return Err(git(error)),
-                },
-                None => Some(
+                _ => Some(
                     value
                         .get("text")
                         .and_then(|t| t.as_str())
@@ -1591,54 +1673,89 @@ impl Ctx<'_> {
             };
             texts.push((path.clone(), bytes));
         }
-        let files: BTreeSet<String> = repo
-            .files(tree.as_str())
-            .await
-            .map_err(git)?
-            .into_iter()
-            .map(|f| f.path)
-            .collect();
-        let edits: Vec<Edit<'_>> = texts
-            .iter()
-            .filter_map(|(path, bytes)| match bytes {
-                Some(text) => Some(Edit::Write { path, text }),
-                None if files.contains(path) => Some(Edit::Delete { path }),
-                None => None,
-            })
-            .collect();
+        let resolved = resolve::tree(repo, &tree, &texts).await.map_err(git)?;
+        Ok((head, candidate, resolved))
+    }
+
+    /// Builds the merge commit that publishing would make, without moving main. The owner
+    /// reviews it as an ordinary pair of commits; publishing accepts only this commit.
+    async fn conflict_preview(&self, id: &str) -> Result<Outcome> {
+        let (item, _, draft, repo) = self.item(id).await?;
+        if item.proposal {
+            return Err(HostedError::Missing);
+        }
+        let (head, candidate, tree) = self.resolution(&item, &draft, &repo).await?;
         let author = self.identity().await?;
         let identity = Identity {
             name: &author,
             email: "",
         };
-        let message = "Resolve conflict";
-        let commit = match repo
-            .commit_on(
-                Some(tree.as_str()),
+        let commit = repo
+            .commit_tree(
+                &tree,
                 vec![&head, &candidate],
-                &edits,
                 &identity,
-                message,
+                "Resolve conflict",
                 now(),
             )
             .await
+            .map_err(git)?;
+        // Keeps the preview reachable for reads; hidden from every Git identity.
+        let reference = preview_ref(item.id);
+        let old = repo.resolve(&reference).await.map_err(git)?;
+        repo.update(&reference, &commit, old.as_ref())
+            .await
+            .map_err(git)?;
+        Ok(Outcome::KnowledgeConflictPreview {
+            id: item.id.to_string(),
+            library: item.library.to_string(),
+            current: head.to_string(),
+            candidate: candidate.to_string(),
+            preview: commit.to_string(),
+        })
+    }
+
+    /// Publishes the previewed merge commit, only if the formal commit, the candidate and the
+    /// draft still give exactly the tree the owner reviewed.
+    async fn publish_resolution(
+        &self,
+        request: &str,
+        id: &str,
+        current: &str,
+        preview: &str,
+    ) -> Result<Outcome> {
+        let request = uuid(request)?;
+        let input = input_hash(&("publish", id, current, preview))?;
+        if let Some(done) = self.recorded(request, input).await? {
+            return Ok(done);
+        }
+        let preview = oid(preview)?;
+        let (item, _, _, _) = self.item(id).await?;
+        let _guard = self.knowledge.write_lock(item.library).await;
+        if let Some(done) = self.recorded(request, input).await? {
+            return Ok(done);
+        }
+        let (item, state, draft, repo) = self.item(id).await?;
+        if item.proposal || !matches!(state.as_str(), "open" | "draft") {
+            return Err(DECIDED);
+        }
+        let (head, candidate, tree) = self.resolution(&item, &draft, &repo).await?;
+        if head.as_str() != current {
+            return Err(PREVIEW_AGAIN);
+        }
+        if !resolve::reviewed(&repo, &preview, &head, &candidate, &tree)
+            .await
             .map_err(git)?
         {
-            Some(commit) => commit,
-            None => repo
-                .commit_tree(&tree, vec![&head, &candidate], &identity, message, now())
-                .await
-                .map_err(git)?,
-        };
-        repo.update(repo::MAIN, &commit, Some(&head))
+            return Err(PREVIEW_AGAIN);
+        }
+        repo.update(repo::MAIN, &preview, Some(&head))
             .await
-            .map_err(|_| {
-                HostedError::Conflict("The library changed; your draft is kept, review it again")
-            })?;
+            .map_err(|_| PREVIEW_AGAIN)?;
         let update = RefUpdate {
             reference: repo::MAIN.into(),
             old: Some(head.to_string()),
-            new: Some(commit.to_string()),
+            new: Some(preview.to_string()),
         };
         let item_id = item.id;
         self.store(move |s, scope| {
@@ -1654,13 +1771,16 @@ impl Ctx<'_> {
         let _ = repo
             .delete(&format!("refs/mimir/pending/{item_id}"), &candidate)
             .await;
+        let _ = repo.delete(&preview_ref(item_id), &preview).await;
         Ok(Outcome::KnowledgeSaved {
             library: item.library.to_string(),
-            commit: commit.to_string(),
+            commit: preview.to_string(),
         })
     }
 
     async fn dismiss(&self, id: &str) -> Result<Outcome> {
+        let (item, _, _, _) = self.item(id).await?;
+        let _guard = self.knowledge.write_lock(item.library).await;
         let (item, _, _, repo) = self.item(id).await?;
         let state = if item.proposal {
             "rejected"
@@ -1678,8 +1798,40 @@ impl Ctx<'_> {
                 .unwrap_or_else(|| format!("refs/mimir/pending/{item_id}"));
             let _ = repo.delete(&reference, &candidate).await;
         }
+        if let Ok(Some(preview)) = repo.resolve(&preview_ref(item_id)).await {
+            let _ = repo.delete(&preview_ref(item_id), &preview).await;
+        }
         Ok(Outcome::Ok)
     }
+}
+
+fn preview_ref(item: Uuid) -> String {
+    format!("refs/mimir/preview/{item}")
+}
+
+const PREVIEW_AGAIN: HostedError =
+    HostedError::Conflict("The library or draft changed; your draft is kept, preview it again");
+
+/// Whether a saved resolution still applies. Region choices belong to the regions of the
+/// formal commit they were made against; whole-file choices and full text always apply.
+fn fresh(value: &serde_json::Value, current: &Oid) -> bool {
+    value.get("type").and_then(|t| t.as_str()) != Some("regions")
+        || value.get("current").and_then(|c| c.as_str()) == Some(current.as_str())
+}
+
+fn choices(value: &serde_json::Value) -> Result<Vec<KnowledgeRegionChoice>> {
+    serde_json::from_value(value.get("choices").cloned().unwrap_or_default())
+        .map_err(|_| HostedError::Storage)
+}
+
+fn sides(choices: &[KnowledgeRegionChoice]) -> Vec<Side> {
+    choices
+        .iter()
+        .map(|c| match c {
+            KnowledgeRegionChoice::Current => Side::Current,
+            KnowledgeRegionChoice::Candidate => Side::Candidate,
+        })
+        .collect()
 }
 
 fn origin(owner: KeyOwner) -> KnowledgeOrigin {
@@ -1690,55 +1842,6 @@ fn origin(owner: KeyOwner) -> KnowledgeOrigin {
         },
         name: None,
     }
-}
-
-/// Conflict regions from the two sides' hunks against the base: overlapping base ranges form
-/// one region, mapped to line ranges in the base, the current version and the candidate.
-fn regions(current: &[repo::Hunk], candidate: &[repo::Hunk]) -> Vec<KnowledgeConflictRegion> {
-    let span = |h: &repo::Hunk| (h.base.0.max(1), h.base.0.max(1) + h.base.1.max(1));
-    let mut clusters: Vec<(u32, u32)> = Vec::new();
-    for hunk in current {
-        let (a, b) = span(hunk);
-        if let Some((c, d)) = candidate.iter().map(span).find(|(c, d)| *c < b && a < *d) {
-            clusters.push((a.min(c), b.max(d)));
-        }
-    }
-    clusters.sort_unstable();
-    clusters.dedup();
-    let side = |hunks: &[repo::Hunk], (start, end): (u32, u32)| {
-        let mut offset = 0i64;
-        let (mut first, mut last) = (None, None);
-        for hunk in hunks {
-            let (a, b) = span(hunk);
-            if b <= start {
-                offset += i64::from(hunk.head.1) - i64::from(hunk.base.1);
-            } else if a < end {
-                let from = i64::from(hunk.head.0) - i64::from(a.saturating_sub(start));
-                let to = i64::from(hunk.head.0)
-                    + i64::from(hunk.head.1)
-                    + i64::from(end.saturating_sub(b));
-                first = Some(first.map_or(from, |f: i64| f.min(from)));
-                last = Some(last.map_or(to, |l: i64| l.max(to)));
-            }
-        }
-        let from = first.unwrap_or(i64::from(start) + offset).max(1);
-        let to = last.unwrap_or(i64::from(end) + offset).max(from);
-        KnowledgeLines {
-            start: from as u32,
-            count: (to - from) as u32,
-        }
-    };
-    clusters
-        .into_iter()
-        .map(|cluster| KnowledgeConflictRegion {
-            base: KnowledgeLines {
-                start: cluster.0,
-                count: cluster.1 - cluster.0,
-            },
-            current: side(current, cluster),
-            candidate: side(candidate, cluster),
-        })
-        .collect()
 }
 
 fn outcome(result: RequestResult) -> Outcome {
@@ -1888,33 +1991,4 @@ async fn upload(
         },
     })
     .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::regions;
-    use rothcold_agent::knowledge::repo::Hunk;
-
-    fn hunk(base: (u32, u32), head: (u32, u32)) -> Hunk {
-        Hunk {
-            base,
-            head,
-            lines: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn overlapping_edits_form_one_region_in_each_version() {
-        // Base line 2 changed on both sides; the current side also inserted 2 lines at the top.
-        let current = [hunk((0, 0), (1, 2)), hunk((2, 1), (4, 1))];
-        let candidate = [hunk((2, 1), (2, 3))];
-        let found = regions(&current, &candidate);
-        assert_eq!(found.len(), 1);
-        let region = &found[0];
-        assert_eq!((region.base.start, region.base.count), (2, 1));
-        assert_eq!((region.current.start, region.current.count), (4, 1));
-        assert_eq!((region.candidate.start, region.candidate.count), (2, 3));
-        // Edits to different lines do not conflict.
-        assert!(regions(&[hunk((1, 1), (1, 1))], &[hunk((5, 1), (5, 1))]).is_empty());
-    }
 }

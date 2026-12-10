@@ -55,6 +55,7 @@ webpki-roots = "1"
 zeroize = "1"
 unicode-normalization = "0.1.26"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+similar = "3.2.1"
 
 [dev-dependencies]
 rcgen = "0.14"

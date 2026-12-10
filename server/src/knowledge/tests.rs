@@ -516,3 +516,187 @@ async fn merge_is_clean_or_reports_conflict_kinds() -> Test {
     );
     Ok(())
 }
+
+fn numbered(changes: &[(usize, &str)]) -> Vec<u8> {
+    (1..=18)
+        .map(|n| {
+            changes
+                .iter()
+                .find(|(line, _)| *line == n)
+                .map_or(format!("line {n}\n"), |(_, text)| format!("{text}\n"))
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// Review finding P1: both sides change line 5 of a.md; the Agent also changes line 10 of a.md
+/// and b.md. Resolving line 5 to the current version keeps both Agent changes, the preview
+/// shows b.md, and a draft changed after the preview no longer matches it.
+#[tokio::test]
+async fn region_resolution_keeps_other_changes_and_binds_the_preview() -> Test {
+    use super::resolve::{self, Side};
+    let (_dir, repo) = library().await?;
+    let base = save(
+        &repo,
+        None,
+        &[
+            Edit::Write {
+                path: "a.md",
+                text: &numbered(&[]),
+            },
+            Edit::Write {
+                path: "b.md",
+                text: b"b\n",
+            },
+        ],
+    )
+    .await?;
+    let current = save(
+        &repo,
+        Some(&base),
+        &[Edit::Write {
+            path: "a.md",
+            text: &numbered(&[(5, "owner 5")]),
+        }],
+    )
+    .await?;
+    let candidate = repo
+        .commit(
+            Some(&base),
+            &[
+                Edit::Write {
+                    path: "a.md",
+                    text: &numbered(&[(5, "agent 5"), (10, "agent 10")]),
+                },
+                Edit::Write {
+                    path: "b.md",
+                    text: b"agent b\n",
+                },
+            ],
+            &USER,
+            "agent",
+            1_800_000_001,
+        )
+        .await
+        .map_err(fail)?
+        .ok_or("no change")?;
+    let Merge::Conflicted(merged, paths) = repo
+        .merge(&base, &current, &candidate)
+        .await
+        .map_err(fail)?
+    else {
+        return Err("expected a conflict".into());
+    };
+    assert_eq!(
+        paths,
+        vec![("a.md".to_owned(), KnowledgeConflictKind::Content)]
+    );
+
+    let text = |commit: Oid| {
+        let repo = &repo;
+        async move {
+            let file = repo.file(&commit, "a.md").await.map_err(fail)?;
+            let bytes = repo.blob(&file.oid, 1 << 20).await.map_err(fail)?;
+            Ok::<_, Box<dyn std::error::Error>>(String::from_utf8(bytes)?)
+        }
+    };
+    let (b, o, t) = (
+        text(base.clone()).await?,
+        text(current.clone()).await?,
+        text(candidate.clone()).await?,
+    );
+    assert_eq!(resolve::regions(&b, &o, &t).len(), 1);
+    let resolved = resolve::apply(&b, &o, &t, &[Side::Current]).ok_or("choices")?;
+    assert_eq!(
+        resolved.as_bytes(),
+        numbered(&[(5, "owner 5"), (10, "agent 10")])
+    );
+
+    let tree = resolve::tree(
+        &repo,
+        &merged,
+        &[("a.md".to_owned(), Some(resolved.into_bytes()))],
+    )
+    .await
+    .map_err(fail)?;
+    let preview = repo
+        .commit_tree(
+            &tree,
+            vec![&current, &candidate],
+            &USER,
+            "Resolve conflict",
+            1_800_000_002,
+        )
+        .await
+        .map_err(fail)?;
+    let mut changed: Vec<String> = repo
+        .changes(&current, &preview)
+        .await
+        .map_err(fail)?
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    changed.sort();
+    assert_eq!(changed, ["a.md", "b.md"]);
+    assert!(
+        resolve::reviewed(&repo, &preview, &current, &candidate, &tree)
+            .await
+            .map_err(fail)?
+    );
+
+    // Another device changes the draft to the Agent's line 5: the reviewed preview is stale.
+    let other = resolve::apply(&b, &o, &t, &[Side::Candidate]).ok_or("choices")?;
+    let changed = resolve::tree(
+        &repo,
+        &merged,
+        &[("a.md".to_owned(), Some(other.into_bytes()))],
+    )
+    .await
+    .map_err(fail)?;
+    assert_ne!(changed, tree);
+    assert!(
+        !resolve::reviewed(&repo, &preview, &current, &candidate, &changed)
+            .await
+            .map_err(fail)?
+    );
+    // A new formal commit also invalidates it.
+    assert!(
+        !resolve::reviewed(&repo, &preview, &base, &candidate, &tree)
+            .await
+            .map_err(fail)?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_tree_diffs_against_a_first_proposal() -> Test {
+    let (_dir, repo) = library().await?;
+    let first = repo
+        .commit(
+            None,
+            &[Edit::Write {
+                path: "a.md",
+                text: b"a\n",
+            }],
+            &USER,
+            "first",
+            1,
+        )
+        .await
+        .map_err(fail)?
+        .ok_or("no change")?;
+    let changes = repo
+        .changes(&Oid::empty_tree(), &first)
+        .await
+        .map_err(fail)?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Added);
+    assert_eq!(
+        repo.diff(&Oid::empty_tree(), &first, "a.md")
+            .await
+            .map_err(fail)?
+            .len(),
+        1
+    );
+    Ok(())
+}

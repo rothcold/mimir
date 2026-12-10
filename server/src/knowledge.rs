@@ -4,6 +4,7 @@ pub mod git;
 pub mod hook;
 pub mod import;
 pub mod repo;
+pub mod resolve;
 pub mod runtime;
 
 #[cfg(test)]

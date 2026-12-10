@@ -533,10 +533,16 @@ pub enum Request {
         path: String,
         resolution: KnowledgeResolution,
     },
+    /// Builds the exact merge commit that publishing would make from the current draft.
+    KnowledgeConflictPreview {
+        id: String,
+    },
+    /// Publishes the previewed commit only if the formal commit and the draft are unchanged.
     KnowledgePublishResolution {
         request: String,
         id: String,
         current: String,
+        preview: String,
     },
     KnowledgeDismiss {
         id: String,
@@ -614,7 +620,20 @@ pub enum KnowledgeResolution {
     Current,
     Candidate,
     Delete,
-    Content { content: KnowledgeContent },
+    Content {
+        content: KnowledgeContent,
+    },
+    /// One choice per conflict region, in order; the server merges everything else.
+    Regions {
+        choices: Vec<KnowledgeRegionChoice>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeRegionChoice {
+    Current,
+    Candidate,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1002,8 +1021,19 @@ pub enum Outcome {
         id: String,
         path: String,
         kind: KnowledgeConflictKind,
+        /// The formal commit these regions were computed against.
+        current: String,
         regions: Vec<KnowledgeConflictRegion>,
         draft: Option<KnowledgeDraft>,
+    },
+    /// `preview` is an unpublished merge commit with parents `current` and `candidate`. Read it
+    /// with `knowledge_changes` and `knowledge_diff` against `current`.
+    KnowledgeConflictPreview {
+        id: String,
+        library: String,
+        current: String,
+        candidate: String,
+        preview: String,
     },
     KnowledgeKeys {
         keys: Vec<KnowledgeKey>,
@@ -1257,6 +1287,13 @@ pub enum KnowledgeDraft {
     Candidate,
     Delete,
     Content {
+        size: u64,
+        text: Option<String>,
+        download: Option<String>,
+    },
+    /// Region choices and the file text the server built from them.
+    Regions {
+        choices: Vec<KnowledgeRegionChoice>,
         size: u64,
         text: Option<String>,
         download: Option<String>,

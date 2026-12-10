@@ -5,6 +5,7 @@ use rothcold_noise_protocol::v1::{
     Capability, ErrorCode, KnowledgeContent, KnowledgeEdit, KnowledgeIdentity,
     KnowledgeLibraryKind, Outcome, Request,
 };
+use rothcold_noise_protocol::v1::{KnowledgeRegionChoice, KnowledgeResolution};
 use std::{
     io,
     os::unix::fs::{FileTypeExt, PermissionsExt},
@@ -261,12 +262,30 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
         Some(KnowledgeIdentity::User)
     ));
 
-    // A stale editor save on the same line cannot overwrite the newer commit.
-    let (_, stale) = save(Some(&c1), &library, "版本一\n编辑器修改\n");
-    assert!(matches!(
-        request(&mut owner, stale)?,
-        Outcome::KnowledgeNeedsResolution { .. }
-    ));
+    // A stale editor save on the same line cannot overwrite the newer commit. It also adds a
+    // second file that does not conflict.
+    let stale = Request::KnowledgeSave {
+        request: Uuid::new_v4().to_string(),
+        library: library.clone(),
+        base: Some(c1.clone()),
+        changes: vec![
+            KnowledgeEdit::Write {
+                path: "notes/发布规范.md".into(),
+                content: KnowledgeContent::Inline {
+                    text: "版本一\n编辑器修改\n".into(),
+                },
+            },
+            KnowledgeEdit::Write {
+                path: "notes/other.md".into(),
+                content: KnowledgeContent::Inline {
+                    text: "自动合入\n".into(),
+                },
+            },
+        ],
+    };
+    let Outcome::KnowledgeNeedsResolution { pending, .. } = request(&mut owner, stale)? else {
+        return Err(io::Error::other("expected a pending conflict"));
+    };
     let Outcome::KnowledgeLibraries { libraries } =
         request(&mut owner, Request::KnowledgeLibraries {})?
     else {
@@ -284,6 +303,22 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
         return Err(io::Error::other("expected pending"));
     };
     assert_eq!(page.items.len(), 1);
+    resolve_publish_and_race(addr, pin, &mut owner, &library, &pending, &c2)?;
+    let Outcome::KnowledgeLibraries { libraries } =
+        request(&mut owner, Request::KnowledgeLibraries {})?
+    else {
+        return Err(io::Error::other("expected libraries"));
+    };
+    let c2 = libraries[0]
+        .head
+        .clone()
+        .ok_or_else(|| io::Error::other("no head"))?;
+    let out = git.run(&copy, &["pull", "--quiet", "--no-rebase", "origin", "main"])?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     // An invalid push is rejected whole and leaves the formal branch unchanged.
     std::fs::write(copy.join("image.bin"), b"GIF89a\0\x01\0")?;
@@ -299,5 +334,124 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
         return Err(io::Error::other("expected libraries"));
     };
     assert_eq!(libraries[0].head.as_deref(), Some(c2.as_str()));
+    Ok(())
+}
+
+fn changed(
+    owner: &mut super::Client,
+    library: &str,
+    base: &str,
+    head: &str,
+) -> io::Result<Vec<String>> {
+    let Outcome::KnowledgeChanges { page, .. } = request(
+        owner,
+        Request::KnowledgeChanges {
+            library: library.into(),
+            base: base.into(),
+            head: head.into(),
+            after: None,
+        },
+    )?
+    else {
+        return Err(io::Error::other("expected changes"));
+    };
+    let mut paths: Vec<String> = page.items.into_iter().map(|c| c.path).collect();
+    paths.sort();
+    Ok(paths)
+}
+
+fn preview(owner: &mut super::Client, id: &str) -> io::Result<String> {
+    match request(owner, Request::KnowledgeConflictPreview { id: id.into() })? {
+        Outcome::KnowledgeConflictPreview { preview, .. } => Ok(preview),
+        _ => Err(io::Error::other("expected a preview")),
+    }
+}
+
+fn regions(choice: KnowledgeRegionChoice, id: &str) -> Request {
+    Request::KnowledgeResolveFile {
+        id: id.into(),
+        path: "notes/发布规范.md".into(),
+        resolution: KnowledgeResolution::Regions {
+            choices: vec![choice],
+        },
+    }
+}
+
+/// Review findings: the preview shows every file publishing changes, publishing binds the
+/// draft the owner saw, and a publish racing a dismissal from another device never moves main
+/// for an item that ends dismissed.
+fn resolve_publish_and_race(
+    addr: std::net::SocketAddr,
+    pin: super::Key,
+    owner: &mut super::Client,
+    library: &str,
+    id: &str,
+    current: &str,
+) -> io::Result<()> {
+    let Outcome::KnowledgeConflictFile {
+        regions: found,
+        current: computed,
+        ..
+    } = request(
+        owner,
+        Request::KnowledgeConflictFile {
+            id: id.into(),
+            path: "notes/发布规范.md".into(),
+        },
+    )?
+    else {
+        return Err(io::Error::other("expected a conflict file"));
+    };
+    assert_eq!(found.len(), 1);
+    assert_eq!(computed, current);
+    assert!(matches!(
+        request(owner, regions(KnowledgeRegionChoice::Current, id))?,
+        Outcome::Ok
+    ));
+    let first = preview(owner, id)?;
+    assert_eq!(
+        changed(owner, library, current, &first)?,
+        ["notes/other.md"]
+    );
+
+    // Another device changes the draft after the owner's preview.
+    let (mut other, _, _) = login(addr, pin, PASSWORD)?;
+    assert!(matches!(
+        request(&mut other, regions(KnowledgeRegionChoice::Candidate, id))?,
+        Outcome::Ok
+    ));
+    let publish = |preview: &str| Request::KnowledgePublishResolution {
+        request: Uuid::new_v4().to_string(),
+        id: id.into(),
+        current: current.into(),
+        preview: preview.into(),
+    };
+    denied(owner, publish(&first), ErrorCode::Conflict)?;
+    let second = preview(owner, id)?;
+    assert_eq!(
+        changed(owner, library, current, &second)?,
+        ["notes/other.md", "notes/发布规范.md"]
+    );
+
+    // Publish and dismiss at once from two devices.
+    let (published, dismissed) = std::thread::scope(|scope| {
+        let publishing = scope.spawn(|| owner.exchange(&publish(&second)));
+        let dismissing =
+            scope.spawn(|| other.exchange(&Request::KnowledgeDismiss { id: id.into() }));
+        (publishing.join(), dismissing.join())
+    });
+    let published = matches!(published, Ok(Ok(Ok(Outcome::KnowledgeSaved { .. }))));
+    let dismissed = matches!(dismissed, Ok(Ok(Ok(Outcome::Ok))));
+    assert!(published != dismissed, "exactly one decision wins");
+    let Outcome::KnowledgeLibraries { libraries } = request(owner, Request::KnowledgeLibraries {})?
+    else {
+        return Err(io::Error::other("expected libraries"));
+    };
+    let head = libraries[0].head.clone();
+    if published {
+        assert_eq!(head.as_deref(), Some(second.as_str()));
+    } else {
+        assert_eq!(head.as_deref(), Some(current));
+    }
     Ok(())
 }
