@@ -1,16 +1,30 @@
 //! Knowledge base records on PostgreSQL: migration 009, upgrade step 1, the site-wide Git key
 //! registry and Git access resolution. Synthetic accounts and keys only.
-use super::{PASSWORD, PIN, TestResult, database, new_database};
+use super::{
+    PASSWORD, PIN, TestResult, database, host_pg_schema::seed_password_account, new_database,
+};
 use rothcold_host_store::{
     Error, IntegrationPoll, Store,
     knowledge::{KeyOwner, LibraryKind, RefUpdate, agent::Registered, parse_public_key},
     pairing::PairPoll,
-    postgres::NoTls,
+    postgres::{Config, NoTls},
 };
 use rothcold_noise_protocol::v1::{
     AgentPairDecision as Decision, KnowledgeKeyState, KnowledgePairChoice,
 };
 use uuid::Uuid;
+
+/// More accounts with the first account's password: `create_account` makes only the first.
+fn seed_accounts(config: &Config, usernames: &[&str]) -> TestResult {
+    let mut db = config.connect(NoTls)?;
+    let source: Uuid = db
+        .query_one("SELECT id FROM rothcold_host.accounts LIMIT 1", &[])?
+        .get(0);
+    for username in usernames {
+        seed_password_account(&mut db, username, source)?;
+    }
+    Ok(())
+}
 
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFFfA0OACR+mi0OznVXPok57YjiINlBKfyEjvGkSP2cX synthetic@example";
 
@@ -20,7 +34,7 @@ fn migration_009_adds_knowledge_tables_to_every_workspace_once() -> TestResult {
     let mut store = Store::new(config.connect(NoTls)?);
     store.migrate()?;
     store.create_account("fixture-a", PASSWORD)?;
-    store.create_account("fixture-b", PASSWORD)?;
+    seed_accounts(&config, &["fixture-b"])?;
     // Rerunning does not reapply the version 9 step.
     let mut again = Store::new(config.connect(NoTls)?);
     again.migrate()?;
@@ -52,9 +66,9 @@ fn migration_009_adds_knowledge_tables_to_every_workspace_once() -> TestResult {
 
 #[test]
 fn upgrade_step_one_creates_exactly_one_global_library_per_workspace_and_reruns() -> TestResult {
-    let (_config, mut store) = database()?;
+    let (config, mut store) = database()?;
     store.create_account("fixture-a", PASSWORD)?;
-    store.create_account("fixture-b", PASSWORD)?;
+    seed_accounts(&config, &["fixture-b"])?;
     store.install_knowledge_schema()?;
     let mut first = store.ensure_global_libraries()?;
     let mut second = store.ensure_global_libraries()?;
@@ -108,7 +122,7 @@ fn knowledge_operations_are_refused_until_the_schema_is_installed() -> TestResul
 fn user_keys_are_unique_site_wide_idempotent_and_never_disclose_their_owner() -> TestResult {
     let (config, mut store) = database()?;
     store.create_account("fixture-a", PASSWORD)?;
-    store.create_account("fixture-b", PASSWORD)?;
+    seed_accounts(&config, &["fixture-b"])?;
     store.install_knowledge_schema()?;
     let a = store
         .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
@@ -170,9 +184,9 @@ fn user_keys_are_unique_site_wide_idempotent_and_never_disclose_their_owner() ->
 
 #[test]
 fn git_access_resolves_only_the_keys_own_account_and_follows_removal() -> TestResult {
-    let (_config, mut store) = database()?;
+    let (config, mut store) = database()?;
     store.create_account("fixture-a", PASSWORD)?;
-    store.create_account("fixture-b", PASSWORD)?;
+    seed_accounts(&config, &["fixture-b"])?;
     store.install_knowledge_schema()?;
     let libraries = store.ensure_global_libraries()?;
     let a = store
@@ -394,10 +408,9 @@ fn pairing_binds_a_library_only_on_activation_and_rotation_revokes_agent_keys() 
 
 #[test]
 fn upgrade_steps_two_and_three_follow_valid_grants_and_rerun() -> TestResult {
-    let (_config, mut store) = database()?;
-    for user in ["fixture-none", "fixture-online", "fixture-gone"] {
-        store.create_account(user, PASSWORD)?;
-    }
+    let (config, mut store) = database()?;
+    store.create_account("fixture-none", PASSWORD)?;
+    seed_accounts(&config, &["fixture-online", "fixture-gone"])?;
     let none = store
         .login_native(&PIN, "fixture-none", PASSWORD, "owner")?
         .scope;
