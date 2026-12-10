@@ -1,8 +1,15 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import {
+	useEffect,
+	useLayoutEffect,
+	useReducer,
+	useRef,
+	useState,
+} from "react";
 import { Button } from "../../../components/ui/button.tsx";
 import { Card } from "../../../components/ui/card.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import { Label } from "../../../components/ui/label.tsx";
+import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import { NoiseError } from "../../../lib/noise/noise-link.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type {
@@ -13,6 +20,7 @@ import type {
 } from "../../../lib/workspace/knowledge.ts";
 import { failure } from "../../../utils/report.ts";
 import { prepareSave, readText, save } from "../api/knowledge-api.ts";
+import { attachmentMarkdown, insertText } from "../model/attachment-link.ts";
 import {
 	draftKey,
 	forgetDraft,
@@ -332,6 +340,17 @@ export function FileEditor({
 	const [target, setTarget] = useState(path ?? "");
 	const [busy, setBusy] = useState(false);
 	const actionPending = useRef<PendingSave>(undefined);
+	const textArea = useRef<HTMLTextAreaElement>(null);
+	const picker = useRef<HTMLInputElement>(null);
+	const [attaching, setAttaching] = useState<string>();
+	const [cursor, setCursor] = useState<number>();
+	useLayoutEffect(() => {
+		// Place the cursor after an inserted attachment link once the text is rendered.
+		if (cursor === undefined || !textArea.current) return;
+		textArea.current.focus();
+		textArea.current.setSelectionRange(cursor, cursor);
+		setCursor(undefined);
+	}, [cursor]);
 	// A restored draft keeps its own base; only a fresh editor opens at the loaded version.
 	const restored = useRef(state !== undefined);
 	useEffect(() => {
@@ -427,6 +446,32 @@ export function FileEditor({
 			dispatch({ type: "reload", commit: file.commit, text });
 		} catch (e) {
 			setError(failure(e));
+		}
+	}
+	async function attach(file: File | undefined) {
+		if (!file) return;
+		setAttaching(file.name);
+		setError("");
+		try {
+			const attachment = await server.knowledgeUpload(
+				library,
+				"attachment",
+				file,
+			);
+			const area = textArea.current;
+			const text = area?.value ?? editing.text;
+			const inserted = insertText(
+				text,
+				area?.selectionStart ?? text.length,
+				area?.selectionEnd ?? text.length,
+				attachmentMarkdown(attachment),
+			);
+			dispatch({ type: "edit", text: inserted.text });
+			setCursor(inserted.cursor);
+		} catch (e) {
+			setError(failure(e));
+		} finally {
+			setAttaching(undefined);
 		}
 	}
 	async function runAction() {
@@ -598,10 +643,42 @@ export function FileEditor({
 							/>
 						</Label>
 					)}
+					<div className="knowledge-editor-tools">
+						<Input
+							ref={picker}
+							type="file"
+							aria-label="Choose a file to attach"
+							hidden
+							disabled={saving || attaching !== undefined}
+							onChange={(event) => {
+								void attach(event.currentTarget.files?.[0]);
+								event.currentTarget.value = "";
+							}}
+						/>
+						<Button
+							variant="outline"
+							type="button"
+							disabled={saving || attaching !== undefined}
+							onClick={() => picker.current?.click()}
+						>
+							<WorkspaceIcon name="attach" />
+							Attach file
+						</Button>
+						{attaching !== undefined ? (
+							<p className="hint" role="status">
+								Uploading <bdi>{attaching}</bdi>…
+							</p>
+						) : (
+							<p className="hint">
+								Inserts a link at the cursor. Up to 25 MiB.
+							</p>
+						)}
+					</div>
 					<Label htmlFor="knowledge-text" className="sr-only">
 						Text of {filePath || "the new file"}
 					</Label>
 					<textarea
+						ref={textArea}
 						id="knowledge-text"
 						className="knowledge-text"
 						spellCheck={false}
