@@ -67,6 +67,10 @@ struct KnowledgeProposalView: View {
                 MeridianAlert(text: "Baseline changed: main moved since this proposal was made. Review the diff against main @ \(shortCommit(review.current)), then approve again.",
                               tone: .warning, palette: palette)
             }
+            if review.current.isEmpty {
+                Text("This library has no published commit yet. Every file below is new; approving creates main from this proposal.")
+                    .font(.callout).foregroundStyle(palette.mutedForeground)
+            }
             if review.result == nil {
                 MeridianAlert(text: "This proposal conflicts with main @ \(shortCommit(review.current)). It cannot be approved as shown; you can reject it.",
                               tone: .warning, palette: palette)
@@ -75,7 +79,7 @@ struct KnowledgeProposalView: View {
                 fact("Initiator", review.origin.label)
                 fact("Target library", knowledge.libraryName(review.library))
                 fact("Proposal commit", shortCommit(review.proposal))
-                fact("Target baseline", "main @ \(shortCommit(review.current))")
+                fact("Target baseline", review.current.isEmpty ? "No published commit" : "main @ \(shortCommit(review.current))")
                 fact("Submitted", formattedWorkspaceTime(review.createdAt) ?? "")
             }
             WorkspaceCard(palette: palette) {

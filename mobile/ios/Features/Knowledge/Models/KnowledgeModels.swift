@@ -15,8 +15,8 @@ extension KnowledgeImportEntry: Identifiable { public var id: String { path } }
 extension KnowledgeConflictPath: Identifiable { public var id: String { path } }
 extension KnowledgeChange: Identifiable { public var id: String { path } }
 
-/// Seven characters of a commit, as Git shows it.
-func shortCommit(_ commit: String?) -> String { commit.map { String($0.prefix(7)) } ?? "empty" }
+/// Seven characters of a commit, as Git shows it; an absent or empty commit is the empty library.
+func shortCommit(_ commit: String?) -> String { commit.flatMap { $0.isEmpty ? nil : String($0.prefix(7)) } ?? "empty" }
 
 extension KnowledgeOrigin {
     var label: String {
