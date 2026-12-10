@@ -180,3 +180,128 @@ test('an import preview confirms once or cancels without a write', async (t) => 
   assert.equal(confirms[0].fields.preview, 'preview-1');
   assert.deepEqual(await calls(page, 'knowledge_import_cancel'), []);
 });
+
+const debugLines = (line5, line10) =>
+  `${Array.from({ length: 18 }, (_, index) => (index === 4 ? line5 : index === 9 ? line10 : `Line ${index + 1}`)).join('\n')}\n`;
+const c2 = '2222222222222222222222222222222222222222';
+
+test('region choices are merged by the server; publish needs a reviewed preview of every changed file', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 900 } });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Pending (3)', exact: true }).click();
+  await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+  // One exact region for line 5; the Agent's clean change on line 10 is not a region.
+  await page.getByText('Conflict 1 of 1 · line 5').waitFor();
+  await page.getByRole('button', { name: 'Use current published', exact: true }).click();
+  await page.getByRole('button', { name: 'Save chosen regions', exact: true }).click();
+  await page.getByText('Resolved: chosen regions').waitFor();
+  const resolves = await calls(page, 'knowledge_resolve_file');
+  assert.deepEqual(resolves.map((call) => call.fields), [
+    { id: 'conflict-1', path: 'notes/debug.md', resolution: { type: 'regions', choices: ['current'] } },
+  ]);
+  // The result is the server's text: line 5 from main and the Agent's line 10 kept.
+  const result = page.getByLabel('Result · edit by hand');
+  await page.waitForFunction(
+    (expected) => document.getElementById('knowledge-manual-notes/debug.md')?.value === expected,
+    debugLines('Cache key: v1 in staging', 'Owner: platform team'),
+  );
+  assert.match(await result.inputValue(), /^Owner: platform team$/m);
+  assert.deepEqual(await calls(page, 'knowledge_upload'), []);
+  await shot(page, 'knowledge-conflict-regions');
+
+  await page.getByRole('button', { name: /notes\/cache\.md/ }).click();
+  await page.getByRole('button', { name: 'Keep modified file', exact: true }).click();
+  await page.getByText('Conflicting files · 2 of 2 resolved').waitFor();
+  const publish = page.getByRole('button', { name: 'Publish', exact: true });
+  assert.equal(await publish.isDisabled(), true);
+  assert.deepEqual(await calls(page, 'knowledge_conflict_preview'), []);
+
+  await page.getByRole('button', { name: 'Review final result', exact: true }).click();
+  await page.getByText('Final result · 3 changed files').waitFor();
+  const [changes] = await calls(page, 'knowledge_changes');
+  assert.deepEqual(changes.fields, {
+    library: '00000000-0000-4000-8000-0000000000a3',
+    base: c2,
+    head: '5555555555555555555555555555555555555555',
+  });
+  // b.md had no conflict: only the Agent changed it, and the server merged it.
+  const merged = page.getByRole('button', { name: /b\.md/ }).filter({ hasText: 'Merged automatically' });
+  await merged.waitFor();
+  await merged.click();
+  await page.getByText('Agent notes, revised by the Agent').waitFor();
+  const diffs = await calls(page, 'knowledge_diff');
+  assert.deepEqual(diffs.at(-1).fields, {
+    library: '00000000-0000-4000-8000-0000000000a3',
+    base: c2,
+    head: '5555555555555555555555555555555555555555',
+    path: 'b.md',
+  });
+  await shot(page, 'knowledge-conflict-final-review');
+
+  // Another device changed a draft: the server refuses the old preview.
+  await page.evaluate(() => {
+    window.knowledgeFixture.failPublish = true;
+  });
+  await publish.click();
+  await page.getByText('Nothing was published. Review the new result, then publish again.').waitFor();
+  const again = page.getByRole('button', { name: 'Publish new result', exact: true });
+  await again.waitFor();
+  assert.equal((await calls(page, 'knowledge_conflict_preview')).length, 2);
+  let publishes = await calls(page, 'knowledge_publish_resolution');
+  assert.equal(publishes.length, 1);
+  assert.equal(publishes[0].fields.current, c2);
+  assert.equal(publishes[0].fields.preview, '5555555555555555555555555555555555555555');
+  await page.getByText('Final result · 3 changed files').waitFor();
+
+  await again.click();
+  await page.getByText('Published. main @ 4444444.').waitFor();
+  publishes = await calls(page, 'knowledge_publish_resolution');
+  assert.equal(publishes.length, 2);
+  assert.equal(publishes[1].fields.preview, '6666666666666666666666666666666666666666');
+  assert.notEqual(publishes[1].fields.request, publishes[0].fields.request);
+});
+
+test('an attachment uploads to the library and inserts a Markdown link at the cursor', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
+  await openReadme(page);
+  const editor = page.locator('#knowledge-text');
+  await editor.fill('Intro\n\nEnd\n');
+  await editor.evaluate((area) => area.setSelectionRange(7, 7));
+  const picker = page.getByLabel('Choose a file to attach');
+  await picker.setInputFiles({ name: 'chart [v2]\\.png', mimeType: 'image/png', buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]) });
+  const id = '00000000-0000-4000-8000-0000000000c1';
+  const image = `![chart \\[v2\\]\\\\.png](mimir://attachment/${id})`;
+  await page.waitForFunction((text) => document.getElementById('knowledge-text').value === text, `Intro\n\n${image}End\n`);
+  // The cursor follows the inserted link, so the next attachment lands after it.
+  await picker.setInputFiles({ name: 'report.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7') });
+  const link = `[report.pdf](mimir://attachment/${id})`;
+  await page.waitForFunction((text) => document.getElementById('knowledge-text').value === text, `Intro\n\n${image}${link}End\n`);
+  const uploads = await calls(page, 'knowledge_upload');
+  assert.deepEqual(uploads.map((call) => [call.fields.library, call.fields.purpose]), [
+    ['00000000-0000-4000-8000-0000000000a1', 'attachment'],
+    ['00000000-0000-4000-8000-0000000000a1', 'attachment'],
+  ]);
+  await page.getByText('Unpublished', { exact: true }).waitFor();
+  assert.deepEqual(await calls(page, 'knowledge_save'), []);
+  await shot(page, 'knowledge-editor-attachment');
+});
+
+test('a proposal to an empty global library shows every file as added and approves against ""', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 390, height: 844 } });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Pending (3)', exact: true }).click();
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await page.getByText('No main yet (empty library)').waitFor();
+  await page.getByText('Approving creates main from proposal 3333333', { exact: false }).waitFor();
+  const [changes] = await calls(page, 'knowledge_changes');
+  assert.equal(changes.fields.base, '');
+  assert.equal(changes.fields.head, '3333333333333333333333333333333333333333');
+  assert.equal(await page.getByLabel('Changed paths').getByText('Added', { exact: true }).count(), 2);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await shot(page, 'knowledge-proposal-empty-390');
+  await page.getByRole('button', { name: 'Approve', exact: true }).click();
+  await page.getByText('Approved. main @ 3333333 now includes the proposal.').waitFor();
+  const [decide] = await calls(page, 'knowledge_decide_proposal');
+  assert.equal(decide.fields.current, '');
+  assert.equal(decide.fields.decision, 'approve');
+});
