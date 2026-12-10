@@ -1672,10 +1672,12 @@ impl Ctx<'_> {
         let unresolved = HostedError::Invalid("Resolve every conflicting file first");
         let mut texts: Vec<(String, Option<Vec<u8>>)> = Vec::new();
         for (path, kind) in &paths {
-            let value = draft
-                .get(path)
-                .filter(|v| fresh(v, &head))
-                .ok_or(unresolved)?;
+            // A draft saved against an older main expired when main moved: review again.
+            let value = match draft.get(path) {
+                Some(value) if fresh(value, &head) => value,
+                Some(_) => return Err(FILE_AGAIN),
+                None => return Err(unresolved),
+            };
             let bytes = match value.get("type").and_then(|t| t.as_str()) {
                 Some("current") => Self::text_at(repo, &head, path)
                     .await?
@@ -1768,6 +1770,11 @@ impl Ctx<'_> {
         let (item, state, draft, repo) = self.item(id).await?;
         if item.proposal || !matches!(state.as_str(), "open" | "draft") {
             return Err(DECIDED);
+        }
+        // Main moved since the preview: refuse before the expired draft is read.
+        let moved = repo.head().await.map_err(git)?;
+        if moved.as_ref().map_or("", Oid::as_str) != current {
+            return Err(PREVIEW_AGAIN);
         }
         let (head, candidate, tree) = self.resolution(&item, &draft, &repo).await?;
         if head.as_str() != current {

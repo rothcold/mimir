@@ -474,7 +474,15 @@ extension Workspace {
     /// from the formal commit to it, including files merged without conflict.
     func previewResolution() async {
         guard let conflict = knowledge.conflict, conflict.ready else { return }
-        await use { api in try await loadResolutionPreview(conflict.id, api: api) }
+        await use { api in
+            do { try await loadResolutionPreview(conflict.id, api: api) }
+            catch APIError.rejected(.conflict, _) {
+                // main moved: choices made on the older main expired; show what to resolve again.
+                try await loadConflict(conflict.id, api: api)
+                try await reloadConflictFile(api)
+                knowledge.notice = "The library changed. Nothing was published. Review the files again, then preview the merge."
+            }
+        }
     }
 
     private func loadResolutionPreview(_ id: String, api: NativeAPI) async throws {

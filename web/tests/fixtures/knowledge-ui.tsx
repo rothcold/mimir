@@ -396,6 +396,12 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 			return { type: "ok" };
 		}
 		case "knowledge_conflict_preview":
+			// A draft saved on an older main expired: the server asks for a new review.
+			if ([...fixture.drafts.keys()].some((path) => draft(path) === null))
+				throw new NoiseError(
+					"conflict",
+					"The library changed; review this file again",
+				);
 			return {
 				type,
 				id: fields.id,

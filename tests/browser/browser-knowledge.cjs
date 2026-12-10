@@ -290,6 +290,31 @@ test('a choice made before main moved is refused; the file reloads against the n
   assert.equal(await page.getByText('Nothing was saved; review the file again.', { exact: false }).count(), 0);
 });
 
+test('a preview after main moved is refused; the expired region choice is asked for again', async (t) => {
+  const c7 = '7777777777777777777777777777777777777777';
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 900 } });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Pending (3)', exact: true }).click();
+  await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+  await page.getByRole('button', { name: 'Use current published', exact: true }).click();
+  await page.getByRole('button', { name: 'Save chosen regions', exact: true }).click();
+  await page.getByText('Resolved: chosen regions').waitFor();
+  await page.getByRole('button', { name: /notes\/cache\.md/ }).click();
+  await page.getByRole('button', { name: 'Keep modified file', exact: true }).click();
+  await page.getByText('Conflicting files · 2 of 2 resolved').waitFor();
+  // A Git push moves main before the owner reviews the result.
+  await page.evaluate((commit) => {
+    window.knowledgeFixture.current = commit;
+  }, c7);
+  await page.getByRole('button', { name: 'Review final result', exact: true }).click();
+  await page.getByText('The library changed; review this file again').waitFor();
+  // The whole-file choice stays; the region choice made on the older main is asked for again.
+  await page.getByText('Conflicting files · 1 of 2 resolved').waitFor();
+  await page.getByText('main moved to 7777777.', { exact: false }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Publish', exact: true }).isDisabled(), true);
+  assert.equal((await calls(page, 'knowledge_changes')).length, 0);
+});
+
 test('an attachment uploads to the library and inserts a Markdown link at the cursor', async (t) => {
   const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
   await openReadme(page);

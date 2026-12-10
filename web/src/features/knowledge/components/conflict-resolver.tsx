@@ -482,6 +482,8 @@ export function ConflictResolver({
 			await loadReview();
 		} catch (e) {
 			setError(failure(e));
+			// main moved: choices made on the older main expired; show what to resolve again.
+			if (e instanceof NoiseError && e.code === "conflict") await load();
 		} finally {
 			setBusy(false);
 		}

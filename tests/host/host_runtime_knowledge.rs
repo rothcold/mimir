@@ -65,7 +65,7 @@ impl Git<'_> {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_SSH_COMMAND", &self.ssh)
-            .env("GIT_SSH_VARIANT", "simple")
+            .env("GIT_SSH_VARIANT", "ssh")
             .env("GIT_AUTHOR_NAME", "Synthetic")
             .env("GIT_AUTHOR_EMAIL", "synthetic@example.invalid")
             .env("GIT_COMMITTER_NAME", "Synthetic")
@@ -307,12 +307,7 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
         .head
         .clone()
         .ok_or_else(|| io::Error::other("no head"))?;
-    let out = git.run(&copy, &["pull", "--quiet", "--no-rebase", "origin", "main"])?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let c2 = stale_preview_is_refused(&git, &copy, &mut owner, &library, &c2)?;
 
     // An invalid push is rejected whole and leaves the formal branch unchanged.
     std::fs::write(copy.join("image.bin"), b"GIF89a\0\x01\0")?;
@@ -335,6 +330,90 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
         (&git_socket, temp.path()),
         &library,
     )
+}
+
+/// Review finding: a preview made before a Git push to main is refused with `conflict`, main
+/// stays at the pushed commit, and a new preview asks for the expired region choice again.
+/// Returns the new formal commit.
+fn stale_preview_is_refused(
+    git: &Git<'_>,
+    copy: &Path,
+    owner: &mut super::Client,
+    library: &str,
+    head: &str,
+) -> io::Result<String> {
+    let write = |base: &str, text: &str| Request::KnowledgeSave {
+        request: Uuid::new_v4().to_string(),
+        library: library.into(),
+        base: Some(base.into()),
+        changes: vec![KnowledgeEdit::Write {
+            path: "notes/stale.md".into(),
+            content: KnowledgeContent::Inline { text: text.into() },
+        }],
+    };
+    let current = saved(request(owner, write(head, "所有者\n"))?)?;
+    let Outcome::KnowledgeNeedsResolution { pending: id, .. } =
+        request(owner, write(head, "编辑器\n"))?
+    else {
+        return Err(io::Error::other("expected a pending conflict"));
+    };
+    let choose = Request::KnowledgeResolveFile {
+        id: id.clone(),
+        path: "notes/stale.md".into(),
+        current: current.clone(),
+        resolution: KnowledgeResolution::Regions {
+            choices: vec![KnowledgeRegionChoice::Candidate],
+        },
+    };
+    assert!(matches!(request(owner, choose)?, Outcome::Ok));
+    let old = preview(owner, &id)?;
+
+    // The owner's own working copy pushes an unrelated file to main after the preview; the
+    // conflict on notes/stale.md stays.
+    let out = git.run(copy, &["pull", "--quiet", "--no-rebase", "origin", "main"])?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::write(copy.join("notes/pushed.md"), "推送\n")?;
+    for args in [
+        &["add", "notes/pushed.md"][..],
+        &["commit", "-qm", "pushed after the preview"],
+        &["push", "--quiet", "origin", "main"],
+    ] {
+        let out = git.run(copy, args)?;
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let out = git.run(copy, &["rev-parse", "HEAD"])?;
+    let pushed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let publish = Request::KnowledgePublishResolution {
+        request: Uuid::new_v4().to_string(),
+        id: id.clone(),
+        current: current.clone(),
+        preview: old,
+    };
+    denied(owner, publish, ErrorCode::Conflict)?;
+    let Outcome::KnowledgeLibraries { libraries } = request(owner, Request::KnowledgeLibraries {})?
+    else {
+        return Err(io::Error::other("expected libraries"));
+    };
+    assert_eq!(libraries[0].head.as_deref(), Some(pushed.as_str()));
+    // The region choice was made on the older main: a new preview asks to review it again.
+    denied(
+        owner,
+        Request::KnowledgeConflictPreview { id: id.clone() },
+        ErrorCode::Conflict,
+    )?;
+    assert!(matches!(
+        request(owner, Request::KnowledgeDismiss { id })?,
+        Outcome::Ok
+    ));
+    Ok(pushed)
 }
 
 /// The forced-command stand-in for OpenSSH, with `key` as the authenticated public key.
