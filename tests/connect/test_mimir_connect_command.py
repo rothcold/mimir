@@ -15,10 +15,22 @@ profile_home = Path('/disposable/profile')
 class PairStore:
     result: tuple[str, str | None] = ('https://site.example/connect#pair=ABCD-EFGH', 'ABCD-EFGH')
     instances: ClassVar[list] = []
+    provisioned: ClassVar[list] = []
+    missing: ClassVar[bool] = False
 
     def __init__(self, home):
         self.home = home
+        self.state = home / 'state.json'
+        self.settings = home / 'release.json'
         type(self).instances.append(self)
+
+    def origins(self):
+        if type(self).missing:
+            raise FileNotFoundError(self.settings)
+        return 'https://site.example', 'https://connector.example'
+
+    def provision(self, site, integration):
+        type(self).provisioned.append((site, integration))
 
     async def begin(self, instance_name):
         self.instance_name = instance_name
@@ -36,6 +48,8 @@ connect_command = connect_module.connect_command
 class RothcoldConnectCommandTest(unittest.TestCase):
     def setUp(self):
         PairStore.instances.clear()
+        PairStore.provisioned.clear()
+        PairStore.missing = False
         PairStore.result = ('https://site.example/connect#pair=ABCD-EFGH', 'ABCD-EFGH')
 
     def test_verified_local_owner_context_can_begin_pairing(self):
@@ -73,12 +87,36 @@ class RothcoldConnectCommandTest(unittest.TestCase):
         self.assertEqual(result, 'This profile already has a connection or an activation in progress. Check the connection in Mimir.')
         self.assertNotIn('https://', result)
 
-    def test_missing_profile_setup_requires_verified_provisioning(self):
+    def test_first_command_provisions_official_origins_for_a_profile_without_settings(self):
+        PairStore.missing = True
+        with patch.object(connect_module, '_authorized_local_source', return_value=True):
+            result = connect_command('', source=object(), platform='local', session_id='session', session_key='key')
+        self.assertEqual(result, 'Please enter this verification code in your Mimir workspace.\nABCD-EFGH')
+        self.assertEqual(PairStore.provisioned, [(connect_module.SITE, connect_module.CONNECTOR)])
+
+    def test_existing_settings_are_never_replaced(self):
+        with patch.object(connect_module, '_authorized_local_source', return_value=True):
+            result = connect_command('', source=object(), platform='local', session_id='session', session_key='key')
+        self.assertEqual(result, 'Please enter this verification code in your Mimir workspace.\nABCD-EFGH')
+        self.assertEqual(PairStore.provisioned, [])
+
+    def test_existing_state_is_never_bound_to_official_origins(self):
+        PairStore.missing = True
         with patch.object(connect_module, '_authorized_local_source', return_value=True), patch.object(
-            PairStore, 'begin', side_effect=FileNotFoundError
+            Path, 'exists', return_value=True
+        ), patch.object(PairStore, 'begin') as begin:
+            result = connect_command('', source=object(), platform='local', session_id='session', session_key='key')
+        self.assertIn('pairing could not start', result)
+        self.assertEqual(PairStore.provisioned, [])
+        begin.assert_not_awaited()
+
+    def test_filesystem_failure_is_redacted_without_retry(self):
+        with patch.object(connect_module, '_authorized_local_source', return_value=True), patch.object(
+            PairStore, 'begin', side_effect=FileNotFoundError('/private/profile')
         ) as begin:
             result = connect_command('', source=object(), platform='local', session_id='session', session_key='key')
-        self.assertIn('verified Hosted installer', result)
+        self.assertIn('pairing could not start', result)
+        self.assertNotIn('/private/profile', result)
         begin.assert_awaited_once()
 
     def test_rate_limit_returns_wait_time_without_retry(self):

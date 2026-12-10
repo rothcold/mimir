@@ -125,10 +125,9 @@ def _paired_store():
     if has_manual_config():
         return None
     store = PairStore(get_hermes_home())
-    try:
+    # The local command may provision this profile after Gateway startup.
+    with suppress(FileNotFoundError):
         store.origins()
-    except FileNotFoundError:
-        return None
     return store
 
 

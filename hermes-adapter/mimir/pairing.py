@@ -262,7 +262,12 @@ class PairStore:
 
     async def next_connection(self, *, handoff=False):
         """Persist the one-time receipt before allowing normal connect; never log credentials."""
-        _, integration = self.origins()
+        try:
+            _, integration = self.origins()
+        except FileNotFoundError:
+            # No pairing request yet. The receive loop retries without writing files or contacting Hosted.
+            await asyncio.sleep(1)
+            return None
         while True:
             try:
                 with self.locked():

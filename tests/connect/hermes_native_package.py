@@ -6,18 +6,26 @@ import os
 import secrets
 import subprocess
 import sys
+from http.server import ThreadingHTTPServer
 from zipfile import ZipFile
 
 from hermes_connect import (
+    API_TOKEN,
     CORE,
     PROFILE,
     SITE,
     SOURCE,
     TMP,
+    Authority,
+    gateway,
     promote_candidate,
     run_installer,
+    running,
     seed_pinned_pm_cache,
+    tls_context,
+    wait_for,
 )
+from host_connect_supervisor import displayed_code
 
 
 def main():
@@ -55,6 +63,18 @@ def main():
     for name, data in previous.items():
         (legacy / name).write_bytes(data)
         (legacy / name).chmod(0o600)
+    (PROFILE / 'config.yaml').write_text('''\
+telemetry:
+  shared_metrics: {enabled: false, send: false, offer_version: 2}
+gateway:
+  multiplex_profiles: false
+platforms:
+  api_server: {enabled: true}
+model:
+  provider: custom
+  default: local-fixture
+  base_url: http://127.0.0.1:8767/v1
+''')
     target = PROFILE / 'plugins/mimir'
     refused = subprocess.run([*command, 'not-a-commit'], capture_output=True, check=False, timeout=30)
     assert refused.returncode and not target.exists()
@@ -77,6 +97,26 @@ def main():
 
     assert 'mimir' in plugins_cmd._get_enabled_set() and target in enabled_plugin_dirs(), output
     print('Native PM enabled the plugin after interactive operator consent. Pairing was not started.')
+
+    # No settings or manual adapter config when the real Gateway starts. A single
+    # owner command and approval must activate that same Gateway, without a restart.
+    Authority.site = 'https://mimir.rothcold.me'
+    Authority.endpoint = 'https://mimir-connect.rothcold.me'
+    Authority.mode = 'normal'
+    https = ThreadingHTTPServer(('127.0.0.1', 443), Authority)
+    https.socket = tls_context('DNS:mimir-connect.rothcold.me').wrap_socket(https.socket, server_side=True)
+    options = dict(os.environ, SSL_CERT_FILE=str(TMP / 'ca.pem'), API_SERVER_KEY=API_TOKEN,
+                   CUSTOM_API_KEY=secrets.token_urlsafe(24))
+    with running(https), gateway(options, supervised=True) as process:
+        assert not settings.exists() and Authority.start == Authority.polls == Authority.connects == 0
+        assert displayed_code(CORE / 'venv/bin/hermes', '/mimir-connect', env=options) == Authority.public_codes[0]
+        wait_for(lambda: Authority.polls > 0, timeout=15)
+        assert Authority.start == 1 and Authority.receipts == Authority.connects == 0
+        Authority.delivered = Authority.allow_claims = Authority.approved = True
+        wait_for(lambda: json.loads((settings / 'state.json').read_bytes()).get('phase') == 'active')
+        assert process.poll() is None and Authority.receipts == 1 and Authority.claims > 0 and not Authority.errors
+    print('Fresh native profile paired and completed an authenticated poll in the original Gateway process.')
+    settings.rename(TMP / 'completed-native-pairing')
 
     # A separately verified Hosted bootstrap must recognize this exact installed tree,
     # not replace it or obtain a grant. Its original profile authority checks still apply.
