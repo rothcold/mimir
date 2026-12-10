@@ -364,8 +364,9 @@ impl Ctx<'_> {
             Request::KnowledgeResolveFile {
                 id,
                 path,
+                current,
                 resolution,
-            } => self.resolve_file(&id, &path, resolution).await,
+            } => self.resolve_file(&id, &path, &current, resolution).await,
             Request::KnowledgeConflictPreview { id } => self.conflict_preview(&id).await,
             Request::KnowledgePublishResolution {
                 request,
@@ -1365,6 +1366,9 @@ impl Ctx<'_> {
         // Read the state again under the lock: another device may have decided meanwhile, and a
         // rejection does not move main, so the ref update alone cannot detect it.
         let (item, state, _, repo) = self.item(id).await?;
+        if state == "stale" {
+            return Err(REVIEW_AGAIN);
+        }
         if !matches!(state.as_str(), "open" | "draft") {
             return Err(DECIDED);
         }
@@ -1569,24 +1573,52 @@ impl Ctx<'_> {
                 }
             }),
         };
-        Ok(Outcome::KnowledgeConflictFile {
+        let mut outcome = Outcome::KnowledgeConflictFile {
             id: item.id.to_string(),
             path: path.to_owned(),
             kind,
             current: current.to_string(),
             regions,
             draft,
-        })
+        };
+        // A draft as large as a file does not fit one result with its regions.
+        if serde_json::to_vec(&outcome).map_or(true, |b| b.len() > MAX_RESULT - 1024)
+            && let Outcome::KnowledgeConflictFile {
+                draft:
+                    Some(
+                        KnowledgeDraft::Content { text, download, .. }
+                        | KnowledgeDraft::Regions { text, download, .. },
+                    ),
+                ..
+            } = &mut outcome
+            && let Some(text) = text.take()
+        {
+            let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+            *download = Some(
+                self.knowledge
+                    .offer_download(self.account(), name, text.into_bytes())
+                    .to_string(),
+            );
+        }
+        Ok(outcome)
     }
 
+    /// Saves one file's resolution, only against the formal commit the owner saw. Holds the
+    /// library lock so that a publish never reads a draft that a save is about to change.
     async fn resolve_file(
         &self,
         id: &str,
         path: &str,
+        seen: &str,
         resolution: KnowledgeResolution,
     ) -> Result<Outcome> {
+        let (item, _, _, _) = self.item(id).await?;
+        let _guard = self.knowledge.write_lock(item.library).await;
         let (item, _, _, repo) = self.item(id).await?;
         let (base, current, candidate, _, paths) = self.conflict_paths(&item, &repo).await?;
+        if current.as_str() != seen {
+            return Err(FILE_AGAIN);
+        }
         let kind = paths
             .iter()
             .find(|(p, _)| p == path)
@@ -1596,18 +1628,16 @@ impl Ctx<'_> {
             KnowledgeResolution::Current => serde_json::json!({"type": "current"}),
             KnowledgeResolution::Candidate => serde_json::json!({"type": "candidate"}),
             KnowledgeResolution::Delete => serde_json::json!({"type": "delete"}),
+            // Region choices and edited text belong to the formal commit they were made against.
             KnowledgeResolution::Regions { choices } => {
                 let [b, o, t] = Self::versions(&repo, kind, (&base, &current, &candidate), path)
                     .await?
                     .ok_or(HostedError::Invalid(
                         "This file has no regions; choose a whole version",
                     ))?;
-                let text = resolve::apply(&b, &o, &t, &sides(&choices)).ok_or(
-                    HostedError::Conflict("The conflict changed; review it again"),
-                )?;
+                let text = resolve::apply(&b, &o, &t, &sides(&choices)).ok_or(FILE_AGAIN)?;
                 content::text(text.as_bytes())
                     .map_err(|rule| HostedError::Invalid(rule_message(rule)))?;
-                // Choices apply to the regions of this formal commit only.
                 serde_json::json!({"type": "regions", "choices": choices, "current": current.as_str()})
             }
             KnowledgeResolution::Content { content } => {
@@ -1621,7 +1651,7 @@ impl Ctx<'_> {
                 };
                 let text = content::text(&bytes)
                     .map_err(|rule| HostedError::Invalid(rule_message(rule)))?;
-                serde_json::json!({"type": "content", "text": text})
+                serde_json::json!({"type": "content", "text": text, "current": current.as_str()})
             }
         };
         let (item_id, path) = (item.id, path.to_owned());
@@ -1812,11 +1842,16 @@ fn preview_ref(item: Uuid) -> String {
 const PREVIEW_AGAIN: HostedError =
     HostedError::Conflict("The library or draft changed; your draft is kept, preview it again");
 
-/// Whether a saved resolution still applies. Region choices belong to the regions of the
-/// formal commit they were made against; whole-file choices and full text always apply.
+const FILE_AGAIN: HostedError =
+    HostedError::Conflict("The library changed; review this file again");
+
+/// Whether a saved resolution still applies. Region choices and edited text were made against
+/// one formal commit and expire when main moves; whole-file choices always apply.
 fn fresh(value: &serde_json::Value, current: &Oid) -> bool {
-    value.get("type").and_then(|t| t.as_str()) != Some("regions")
-        || value.get("current").and_then(|c| c.as_str()) == Some(current.as_str())
+    !matches!(
+        value.get("type").and_then(|t| t.as_str()),
+        Some("regions" | "content")
+    ) || value.get("current").and_then(|c| c.as_str()) == Some(current.as_str())
 }
 
 fn choices(value: &serde_json::Value) -> Result<Vec<KnowledgeRegionChoice>> {
@@ -1991,4 +2026,26 @@ async fn upload(
         },
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Oid, fresh};
+    use serde_json::json;
+
+    #[test]
+    fn edited_text_and_region_choices_expire_when_main_moves() -> Result<(), &'static str> {
+        let seen = Oid::parse(&"2".repeat(40)).ok_or("commit")?;
+        let moved = Oid::parse(&"3".repeat(40)).ok_or("commit")?;
+        for kind in ["regions", "content"] {
+            let draft = json!({"type": kind, "current": seen.as_str()});
+            assert!(fresh(&draft, &seen));
+            assert!(!fresh(&draft, &moved));
+            assert!(!fresh(&json!({"type": kind}), &seen));
+        }
+        for kind in ["current", "candidate", "delete"] {
+            assert!(fresh(&json!({"type": kind}), &moved));
+        }
+        Ok(())
+    }
 }

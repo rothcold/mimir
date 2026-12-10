@@ -323,6 +323,13 @@ impl Agent<'_> {
                 "commit": commit.map(|c| c.to_string()),
                 "clone_url": self.knowledge.clone_url(id),
                 "access": if library.writable { "read_write" } else { "read_propose" },
+                // Where this Agent pushes a change it cannot apply to main: work branches in
+                // its own library, proposals in the global library.
+                "branch_prefix": ctx.library.map(|(_, binding)| if library.writable {
+                    format!("refs/heads/work/{binding}/")
+                } else {
+                    format!("refs/heads/proposals/{binding}/")
+                }),
             }));
         }
         Ok(json!({"status": "ok", "libraries": out}))
@@ -610,6 +617,8 @@ impl Agent<'_> {
         if !own {
             return Ok(json!({"status": "forbidden"}));
         }
+        // The owner's decisions on this library's items take the same lock.
+        let _guard = self.knowledge.write_lock(library.id).await;
         library
             .repo
             .init()

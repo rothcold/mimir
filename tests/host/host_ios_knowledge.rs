@@ -429,6 +429,7 @@ impl Knowledge {
             Request::KnowledgeResolveFile {
                 id,
                 path,
+                current: _,
                 resolution,
             } => match self.pending.get_mut(id) {
                 Some(pending) => {

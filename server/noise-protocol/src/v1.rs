@@ -527,10 +527,13 @@ pub enum Request {
         id: String,
         path: String,
     },
-    /// Saves one file's resolution in the server-side draft.
+    /// Saves one file's resolution in the server-side draft. `current` is the formal commit
+    /// of the `KnowledgeConflictFile` the owner resolved; the server refuses the save when main
+    /// has moved since.
     KnowledgeResolveFile {
         id: String,
         path: String,
+        current: String,
         resolution: KnowledgeResolution,
     },
     /// Builds the exact merge commit that publishing would make from the current draft.

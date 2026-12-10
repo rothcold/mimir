@@ -390,6 +390,8 @@ impl Authority for HostAuthority {
         let Some((current, repo)) = self.resolve(key, access.library).await else {
             return;
         };
+        // Pending items change only under the library lock, as the owner's decisions do.
+        let _guard = self.knowledge.write_lock(access.library).await;
         let proposals = (current.owner == KeyOwner::Agent && current.kind == LibraryKind::Global)
             .then(|| Uuid::parse_str(&current.prefix).ok())
             .flatten();

@@ -2,10 +2,14 @@
 //! socket, Noise editing and a real Git working copy against one formal commit.
 use super::{BINARY, PASSWORD, USERNAME, Workspace, denied, disposable_pg_socket, login, request};
 use rothcold_noise_protocol::v1::{
+    AgentPairDecision, KnowledgeDecision, KnowledgePairChoice, KnowledgePendingKind,
+    KnowledgeRegionChoice, KnowledgeResolution,
+};
+use rothcold_noise_protocol::v1::{
     Capability, ErrorCode, KnowledgeContent, KnowledgeEdit, KnowledgeIdentity,
     KnowledgeLibraryKind, Outcome, Request,
 };
-use rothcold_noise_protocol::v1::{KnowledgeRegionChoice, KnowledgeResolution};
+use serde_json::json;
 use std::{
     io,
     os::unix::fs::{FileTypeExt, PermissionsExt},
@@ -21,6 +25,7 @@ const GIT_URL: &str = "ssh://git@knowledge.fixture.example:2222";
 const HOST_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFFfA0OACR+mi0OznVXPok57YjiINlBKfyEjvGkSP2cX host";
 const USER_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFFfA0OACR+mi0OznVXPok57YjiINlBKfyEjvGkSP2cX synthetic@example";
+const AGENT_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEZjjC6fYI5V1irvoywnWCBZYK37kQEuZGJMrGWjpU1j synthetic-agent";
 
 fn saved(outcome: Outcome) -> io::Result<String> {
     match outcome {
@@ -138,7 +143,7 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("ROTHCOLD_HOST_GIT_SOCKET"));
 
-    let (_server, addr, _, _) = workspace.serve_with(configured(Some("1")))?;
+    let (_server, addr, ingress, _) = workspace.serve_with(configured(Some("1")))?;
     assert!(
         std::fs::symlink_metadata(&git_socket)?
             .file_type()
@@ -194,18 +199,7 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
     };
     assert!(key.fingerprint.starts_with("SHA256:"));
     let ssh = temp.path().join("ssh");
-    let algorithm_and_key: Vec<&str> = USER_KEY.split(' ').collect();
-    std::fs::write(
-        &ssh,
-        format!(
-            "#!/bin/sh\nfor last; do :; done\nline=$(\"{binary}\" git-auth \"{socket}\" {alg} {key})\n[ -n \"$line\" ] || {{ echo 'Permission denied (publickey).' >&2; exit 255; }}\ncmd=${{line#*command=\\\"}}\ncmd=${{cmd%%\\\"*}}\nSSH_ORIGINAL_COMMAND=\"$last\" exec $cmd\n",
-            binary = BINARY,
-            socket = git_socket.display(),
-            alg = algorithm_and_key[0],
-            key = algorithm_and_key[1],
-        ),
-    )?;
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))?;
+    ssh_wrapper(&ssh, &git_socket, USER_KEY)?;
     let git = Git {
         root: temp.path(),
         ssh,
@@ -334,6 +328,244 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
         return Err(io::Error::other("expected libraries"));
     };
     assert_eq!(libraries[0].head.as_deref(), Some(c2.as_str()));
+    agent_proposal_races(
+        (addr, pin, ingress),
+        &workspace.dsn,
+        &mut owner,
+        (&git_socket, temp.path()),
+        &library,
+    )
+}
+
+/// The forced-command stand-in for OpenSSH, with `key` as the authenticated public key.
+fn ssh_wrapper(path: &Path, git_socket: &Path, key: &str) -> io::Result<()> {
+    let algorithm_and_key: Vec<&str> = key.split(' ').collect();
+    std::fs::write(
+        path,
+        format!(
+            "#!/bin/sh\nfor last; do :; done\nline=$(\"{binary}\" git-auth \"{socket}\" {alg} {key})\n[ -n \"$line\" ] || {{ echo 'Permission denied (publickey).' >&2; exit 255; }}\ncmd=${{line#*command=\\\"}}\ncmd=${{cmd%%\\\"*}}\nSSH_ORIGINAL_COMMAND=\"$last\" exec $cmd\n",
+            binary = BINARY,
+            socket = git_socket.display(),
+            alg = algorithm_and_key[0],
+            key = algorithm_and_key[1],
+        ),
+    )?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
+fn field(value: &serde_json::Value, name: &str) -> io::Result<String> {
+    value[name]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other(format!("missing {name}: {value}")))
+}
+
+/// A newly paired Agent set up as the Gateway does it: pairing with a new Agent library, hello
+/// on the live connection, the key request on a poll, then registration. Returns the proposals
+/// prefix, which the Agent learns from the libraries result alone.
+fn paired_agent(
+    ingress: std::net::SocketAddr,
+    owner: &mut super::Client,
+    dsn: &str,
+) -> io::Result<String> {
+    use rothcold_host_store::postgres::{Client as PgClient, NoTls};
+
+    let start = json!({"platform":"hermes","instance_name":"Knowledge Gateway"});
+    let (code, pair) = super::connector(ingress, "/pair/v1/start", None, None, start)?;
+    assert_eq!(code, 200);
+    let user_code = field(&pair, "user_code")?;
+    let Outcome::AgentPairPreview { generation, .. } = request(
+        owner,
+        Request::AgentPairPreview {
+            user_code: user_code.clone(),
+        },
+    )?
+    else {
+        return Err(io::Error::other("expected a pairing preview"));
+    };
+    let decide = Request::AgentPairDecide {
+        user_code,
+        generation,
+        decision: AgentPairDecision::Allow,
+        library: Some(KnowledgePairChoice::New),
+    };
+    assert!(matches!(request(owner, decide)?, Outcome::Ok));
+    // The isolated test advances the persisted poll deadline, not the production clock.
+    PgClient::connect(dsn, NoTls)
+        .and_then(|mut db| db.execute("UPDATE rothcold_host.agent_pairs SET next_poll=0", &[]))
+        .map_err(io::Error::other)?;
+    let device = field(&pair, "device_code")?;
+    let (_, poll) = super::connector(ingress, "/pair/v1/poll", Some(&device), None, json!({}))?;
+    let token = field(&poll, "integration_token")?;
+    let (code, connected) = super::integration(ingress, "connect", &token, None, json!({}))?;
+    assert_eq!(code, 200);
+    let connection = field(&connected, "connection")?;
+    let hello = json!({"op":"hello","features":["knowledge_v1"]});
+    let (code, hello) = super::integration(ingress, "knowledge", &token, Some(&connection), hello)?;
+    assert_eq!((code, &hello["enabled"]), (200, &json!(true)), "{hello}");
+    // The key request arrives on a poll, possibly after a profile sync.
+    let mut key_request = None;
+    for _ in 0..5 {
+        let claim = json!({"backend":"hermes"});
+        let (_, poll) = super::integration(ingress, "claim", &token, Some(&connection), claim)?;
+        if poll["knowledge_key"] == json!(true) {
+            key_request = Some(field(&poll, "request_id")?);
+            break;
+        }
+    }
+    let key_request = key_request.ok_or_else(|| io::Error::other("no key request"))?;
+    let register = json!({"op":"register_key","request_id":key_request,"public_key":AGENT_KEY});
+    let (_, registered) = super::integration(ingress, "knowledge", &token, None, register)?;
+    assert_eq!(registered["status"], "ok", "{registered}");
+    let libraries = json!({"op":"libraries"});
+    let (_, libraries) = super::integration(ingress, "knowledge", &token, None, libraries)?;
+    let global = libraries["libraries"]
+        .as_array()
+        .and_then(|all| all.iter().find(|l| l["kind"] == "global"))
+        .ok_or_else(|| io::Error::other(format!("no global library: {libraries}")))?;
+    let prefix = field(global, "branch_prefix")?;
+    assert!(prefix.starts_with("refs/heads/proposals/") && prefix.ends_with('/'));
+    Ok(prefix)
+}
+
+/// Review findings: two devices deciding one proposal, and the Agent updating its proposal
+/// while the owner approves it, never leave main moved for a decision that failed.
+fn agent_proposal_races(
+    (addr, pin, ingress): (std::net::SocketAddr, super::Key, std::net::SocketAddr),
+    dsn: &str,
+    owner: &mut super::Client,
+    (git_socket, root): (&Path, &Path),
+    library: &str,
+) -> io::Result<()> {
+    let prefix = paired_agent(ingress, owner, dsn)?;
+    let ssh = root.join("agent-ssh");
+    ssh_wrapper(&ssh, git_socket, AGENT_KEY)?;
+    let agent = Git { root, ssh };
+    let url = format!("{GIT_URL}/{library}.git");
+    let out = agent.run(root, &["clone", "--quiet", &url, "agent-copy"])?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let copy = root.join("agent-copy");
+    let commit = |name: &str| -> io::Result<String> {
+        std::fs::write(copy.join(name), format!("{name}\n"))?;
+        for args in [&["add", name][..], &["commit", "-qm", name]] {
+            assert!(agent.run(&copy, args)?.status.success());
+        }
+        let out = agent.run(&copy, &["rev-parse", "HEAD"])?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let push = |name: &str| {
+        let refspec = format!("HEAD:{prefix}{name}");
+        agent.run(&copy, &["push", "--quiet", "origin", &refspec])
+    };
+    let proposals = |owner: &mut super::Client| -> io::Result<Vec<String>> {
+        let Outcome::KnowledgePending { page } = request(
+            owner,
+            Request::KnowledgePending {
+                library: Some(library.into()),
+                after: None,
+            },
+        )?
+        else {
+            return Err(io::Error::other("expected pending"));
+        };
+        Ok(page
+            .items
+            .into_iter()
+            .filter(|i| i.kind == KnowledgePendingKind::Proposal)
+            .map(|i| i.id)
+            .collect())
+    };
+    let review = |owner: &mut super::Client, id: &str| -> io::Result<(String, String)> {
+        match request(owner, Request::KnowledgeProposal { id: id.into() })? {
+            Outcome::KnowledgeProposal {
+                proposal, current, ..
+            } => Ok((proposal, current)),
+            _ => Err(io::Error::other("expected a proposal")),
+        }
+    };
+    let head = |owner: &mut super::Client| -> io::Result<Option<String>> {
+        let Outcome::KnowledgeLibraries { libraries } =
+            request(owner, Request::KnowledgeLibraries {})?
+        else {
+            return Err(io::Error::other("expected libraries"));
+        };
+        Ok(libraries
+            .into_iter()
+            .find(|l| l.id == library)
+            .and_then(|l| l.head))
+    };
+    let decide = |id: &str, (proposal, current): &(String, String), approve: bool| {
+        Request::KnowledgeDecideProposal {
+            request: Uuid::new_v4().to_string(),
+            id: id.into(),
+            proposal: proposal.clone(),
+            current: current.clone(),
+            decision: if approve {
+                KnowledgeDecision::Approve
+            } else {
+                KnowledgeDecision::Reject
+            },
+        }
+    };
+    let saved_commit = |result: std::thread::Result<io::Result<_>>| match result {
+        Ok(Ok(Ok(Outcome::KnowledgeSaved { commit, .. }))) => Some(commit),
+        _ => None,
+    };
+
+    // Approve and reject at once from two devices: exactly one wins.
+    let first = commit("agent-one.md")?;
+    assert!(push("one")?.status.success());
+    let [id] = &proposals(owner)?[..] else {
+        return Err(io::Error::other("expected one proposal"));
+    };
+    let reviewed = review(owner, id)?;
+    assert_eq!(reviewed.0, first);
+    let (mut other, _, _) = login(addr, pin, PASSWORD)?;
+    let (approved, rejected) = std::thread::scope(|scope| {
+        let approving = scope.spawn(|| owner.exchange(&decide(id, &reviewed, true)));
+        let rejecting = scope.spawn(|| other.exchange(&decide(id, &reviewed, false)));
+        (approving.join(), rejecting.join())
+    });
+    let approved = saved_commit(approved);
+    let rejected = matches!(rejected, Ok(Ok(Ok(Outcome::Ok))));
+    assert!(approved.is_some() != rejected, "exactly one decision wins");
+    let expected = approved.unwrap_or_else(|| reviewed.1.clone());
+    assert_eq!(head(owner)?.as_deref(), Some(expected.as_str()));
+    assert!(proposals(owner)?.is_empty());
+
+    // The Agent updates its proposal while the owner approves the reviewed commit.
+    let second = commit("agent-two.md")?;
+    assert!(push("two")?.status.success());
+    let [id] = &proposals(owner)?[..] else {
+        return Err(io::Error::other("expected one proposal"));
+    };
+    let reviewed = review(owner, id)?;
+    assert_eq!(reviewed.0, second);
+    let third = commit("agent-three.md")?;
+    let (approved, pushed) = std::thread::scope(|scope| {
+        let approving = scope.spawn(|| owner.exchange(&decide(id, &reviewed, true)));
+        let pushing = scope.spawn(|| push("two"));
+        (approving.join(), pushing.join())
+    });
+    let approved = saved_commit(approved);
+    // A failed approval never moved main; a successful one moved it to the reviewed merge.
+    let expected = approved.unwrap_or_else(|| reviewed.1.clone());
+    assert_eq!(head(owner)?.as_deref(), Some(expected.as_str()));
+    // An accepted update waits as one new proposal for the new commit.
+    let pushed = matches!(pushed, Ok(Ok(out)) if out.status.success());
+    let open = proposals(owner)?;
+    if pushed {
+        let [id] = &open[..] else {
+            return Err(io::Error::other("expected the updated proposal"));
+        };
+        assert_eq!(review(owner, id)?.0, third);
+    } else {
+        assert!(open.is_empty());
+    }
     Ok(())
 }
 
@@ -367,19 +599,20 @@ fn preview(owner: &mut super::Client, id: &str) -> io::Result<String> {
     }
 }
 
-fn regions(choice: KnowledgeRegionChoice, id: &str) -> Request {
+fn regions(choice: KnowledgeRegionChoice, id: &str, current: &str) -> Request {
     Request::KnowledgeResolveFile {
         id: id.into(),
         path: "notes/发布规范.md".into(),
+        current: current.into(),
         resolution: KnowledgeResolution::Regions {
             choices: vec![choice],
         },
     }
 }
 
-/// Review findings: the preview shows every file publishing changes, publishing binds the
-/// draft the owner saw, and a publish racing a dismissal from another device never moves main
-/// for an item that ends dismissed.
+/// Review findings: choices bind the formal commit the owner saw, the preview shows every file
+/// publishing changes, publishing binds the draft the owner saw, and neither a draft save nor a
+/// dismissal racing a publish from another device lets main move to an unreviewed tree.
 fn resolve_publish_and_race(
     addr: std::net::SocketAddr,
     pin: super::Key,
@@ -404,8 +637,14 @@ fn resolve_publish_and_race(
     };
     assert_eq!(found.len(), 1);
     assert_eq!(computed, current);
+    // Choices made against another formal commit would apply to other regions.
+    denied(
+        owner,
+        regions(KnowledgeRegionChoice::Current, id, &"1".repeat(40)),
+        ErrorCode::Conflict,
+    )?;
     assert!(matches!(
-        request(owner, regions(KnowledgeRegionChoice::Current, id))?,
+        request(owner, regions(KnowledgeRegionChoice::Current, id, current))?,
         Outcome::Ok
     ));
     let first = preview(owner, id)?;
@@ -417,7 +656,10 @@ fn resolve_publish_and_race(
     // Another device changes the draft after the owner's preview.
     let (mut other, _, _) = login(addr, pin, PASSWORD)?;
     assert!(matches!(
-        request(&mut other, regions(KnowledgeRegionChoice::Candidate, id))?,
+        request(
+            &mut other,
+            regions(KnowledgeRegionChoice::Candidate, id, current)
+        )?,
         Outcome::Ok
     ));
     let publish = |preview: &str| Request::KnowledgePublishResolution {
@@ -432,10 +674,39 @@ fn resolve_publish_and_race(
         changed(owner, library, current, &second)?,
         ["notes/other.md", "notes/发布规范.md"]
     );
+    let head = |owner: &mut super::Client| -> io::Result<Option<String>> {
+        let Outcome::KnowledgeLibraries { libraries } =
+            request(owner, Request::KnowledgeLibraries {})?
+        else {
+            return Err(io::Error::other("expected libraries"));
+        };
+        Ok(libraries[0].head.clone())
+    };
+
+    // Another device saves a different draft while the owner publishes the reviewed one.
+    let (published, saved) = std::thread::scope(|scope| {
+        let publishing = scope.spawn(|| owner.exchange(&publish(&second)));
+        let saving =
+            scope.spawn(|| other.exchange(&regions(KnowledgeRegionChoice::Current, id, current)));
+        (publishing.join(), saving.join())
+    });
+    let published = matches!(published, Ok(Ok(Ok(Outcome::KnowledgeSaved { .. }))));
+    let saved = matches!(saved, Ok(Ok(Ok(Outcome::Ok))));
+    assert!(published != saved, "exactly one write wins");
+    if published {
+        assert_eq!(head(owner)?.as_deref(), Some(second.as_str()));
+        return Ok(());
+    }
+    assert_eq!(head(owner)?.as_deref(), Some(current));
+    let third = preview(owner, id)?;
+    assert_eq!(
+        changed(owner, library, current, &third)?,
+        ["notes/other.md"]
+    );
 
     // Publish and dismiss at once from two devices.
     let (published, dismissed) = std::thread::scope(|scope| {
-        let publishing = scope.spawn(|| owner.exchange(&publish(&second)));
+        let publishing = scope.spawn(|| owner.exchange(&publish(&third)));
         let dismissing =
             scope.spawn(|| other.exchange(&Request::KnowledgeDismiss { id: id.into() }));
         (publishing.join(), dismissing.join())
@@ -443,15 +714,7 @@ fn resolve_publish_and_race(
     let published = matches!(published, Ok(Ok(Ok(Outcome::KnowledgeSaved { .. }))));
     let dismissed = matches!(dismissed, Ok(Ok(Ok(Outcome::Ok))));
     assert!(published != dismissed, "exactly one decision wins");
-    let Outcome::KnowledgeLibraries { libraries } = request(owner, Request::KnowledgeLibraries {})?
-    else {
-        return Err(io::Error::other("expected libraries"));
-    };
-    let head = libraries[0].head.clone();
-    if published {
-        assert_eq!(head.as_deref(), Some(second.as_str()));
-    } else {
-        assert_eq!(head.as_deref(), Some(current));
-    }
+    let expected = if published { third.as_str() } else { current };
+    assert_eq!(head(owner)?.as_deref(), Some(expected));
     Ok(())
 }
