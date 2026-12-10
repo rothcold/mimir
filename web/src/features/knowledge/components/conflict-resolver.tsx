@@ -5,23 +5,27 @@ import { Label } from "../../../components/ui/label.tsx";
 import { NoiseError } from "../../../lib/noise/noise-link.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type {
+	KnowledgeChange,
 	KnowledgeConflict,
 	KnowledgeConflictFile,
 	KnowledgeConflictKind,
+	KnowledgeConflictPreview,
+	KnowledgeDraft,
+	KnowledgeHunk,
 	KnowledgeLibrary,
-	KnowledgeLine,
+	KnowledgeRegionChoice,
 	KnowledgeResolution,
 } from "../../../lib/workspace/knowledge.ts";
 import { failure } from "../../../utils/report.ts";
-import { fileText, readText, resolutionContent } from "../api/knowledge-api.ts";
 import {
-	assembleRegions,
-	type RegionChoice,
-	regionText,
-} from "../model/conflict-merge.ts";
+	allPages,
+	fileText,
+	readText,
+	resolutionContent,
+} from "../api/knowledge-api.ts";
+import { regionText } from "../model/conflict-merge.ts";
 import { requestId, settleRequest } from "../model/draft-store.ts";
 import { shortCommit } from "../model/libraries.ts";
-import { lineDiff } from "../model/line-diff.ts";
 import {
 	Commit,
 	DiffLines,
@@ -64,31 +68,28 @@ async function sideText(
 async function loadSides(
 	server: WorkspaceClient,
 	conflict: KnowledgeConflict,
-	path: string,
+	file: KnowledgeConflictFile,
 	signal: AbortSignal,
 ): Promise<Sides> {
 	const read = (commit: string) =>
-		sideText(server, conflict.library, path, commit, signal);
+		sideText(server, conflict.library, file.path, commit, signal);
 	return {
 		base: await read(conflict.base),
-		current: await read(conflict.current),
+		// The regions were computed against this formal commit.
+		current: await read(file.current),
 		candidate: await read(conflict.candidate),
 	};
 }
 
-/** The text a resolution publishes for one file, or `null` for a deletion. */
-async function resolvedText(
+/** The file text the server stored for a regions or hand-edited draft. */
+async function draftText(
 	server: WorkspaceClient,
-	file: KnowledgeConflictFile,
-	sides: Sides,
+	draft: KnowledgeDraft | null,
 	signal: AbortSignal,
 ) {
-	const draft = file.draft;
-	if (!draft) return undefined;
-	if (draft.type === "delete") return null;
-	if (draft.type === "current") return sides.current;
-	if (draft.type === "candidate") return sides.candidate;
-	return fileText(server, draft, signal);
+	if (draft?.type === "content" || draft?.type === "regions")
+		return fileText(server, draft, signal);
+	return undefined;
 }
 
 function FileResolution({
@@ -104,11 +105,16 @@ function FileResolution({
 }) {
 	const [file, setFile] = useState<KnowledgeConflictFile>();
 	const [sides, setSides] = useState<Sides>();
-	const [choices, setChoices] = useState<(RegionChoice | undefined)[]>([]);
+	const [choices, setChoices] = useState<(KnowledgeRegionChoice | undefined)[]>(
+		[],
+	);
 	const [manual, setManual] = useState<string>();
+	const [version, setVersion] = useState(0);
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
 	useEffect(() => {
+		// Reload after each resolution so that the server's draft text is shown.
+		void version;
 		const request = new AbortController();
 		const { signal } = request;
 		void (async () => {
@@ -118,18 +124,23 @@ function FileResolution({
 					{ id: conflict.id, path },
 					signal,
 				);
-				const texts = await loadSides(server, conflict, path, signal);
+				const texts = await loadSides(server, conflict, next, signal);
+				const text = await draftText(server, next.draft, signal);
 				setFile(next);
 				setSides(texts);
-				setChoices(next.regions.map(() => undefined));
-				if (next.draft?.type === "content")
-					setManual(await fileText(server, next.draft, signal));
+				setChoices(
+					next.draft?.type === "regions" &&
+						next.draft.choices.length === next.regions.length
+						? next.draft.choices
+						: next.regions.map(() => undefined),
+				);
+				if (text !== undefined) setManual(text);
 			} catch (e) {
 				if (!signal.aborted) setError(failure(e));
 			}
 		})();
 		return () => request.abort();
-	}, [server, conflict, path]);
+	}, [server, conflict, path, version]);
 	async function resolve(resolution: () => Promise<KnowledgeResolution>) {
 		setBusy(true);
 		setError("");
@@ -139,6 +150,7 @@ function FileResolution({
 				path,
 				resolution: await resolution(),
 			});
+			setVersion((old) => old + 1);
 			saved();
 		} catch (e) {
 			setError(failure(e));
@@ -159,16 +171,16 @@ function FileResolution({
 		}));
 	if (error) return <Problem message={error} />;
 	if (!file || !sides) return <p role="status">Loading {path}…</p>;
-	const assembled =
-		sides.current !== null && sides.candidate !== null
-			? assembleRegions(sides.current, sides.candidate, file.regions, choices)
-			: undefined;
+	const chosen = choices.every((choice) => choice !== undefined)
+		? (choices as KnowledgeRegionChoice[])
+		: undefined;
 	const draftLabel = file.draft
 		? {
 				current: "Resolved: current published version",
 				candidate: "Resolved: this change",
 				delete: "Resolved: delete the file",
 				content: "Resolved: edited by hand",
+				regions: "Resolved: chosen regions",
 			}[file.draft.type]
 		: undefined;
 	return (
@@ -226,7 +238,7 @@ function FileResolution({
 											["Base", conflict.base, sides.base, region.base],
 											[
 												"Current published",
-												conflict.current,
+												file.current,
 												sides.current,
 												region.current,
 											],
@@ -272,14 +284,12 @@ function FileResolution({
 							</div>
 						</Card>
 					))}
-					{file.regions.length > 0 &&
-						choices.every(Boolean) &&
-						assembled === undefined && (
-							<p className="knowledge-status" data-state="warning">
-								Both sides also changed other lines of this file. Choose a whole
-								side or edit the result by hand.
-							</p>
-						)}
+					{file.regions.length > 0 && (
+						<p className="hint">
+							The server applies your choices and keeps every change outside the
+							conflicts from both sides.
+						</p>
+					)}
 					<div className="settings-actions">
 						<Button
 							variant="outline"
@@ -297,11 +307,17 @@ function FileResolution({
 						>
 							Whole file: this change
 						</Button>
-						{assembled !== undefined && (
+						{file.regions.length > 0 && (
 							<Button
 								type="button"
-								disabled={busy}
-								onClick={() => void saveText(assembled)}
+								disabled={busy || !chosen}
+								onClick={() =>
+									chosen &&
+									void resolve(async () => ({
+										type: "regions",
+										choices: chosen,
+									}))
+								}
 							>
 								Save chosen regions
 							</Button>
@@ -313,9 +329,7 @@ function FileResolution({
 							id={`knowledge-manual-${path}`}
 							className="knowledge-text knowledge-manual"
 							spellCheck={false}
-							value={
-								manual ?? assembled ?? sides.current ?? sides.candidate ?? ""
-							}
+							value={manual ?? sides.current ?? sides.candidate ?? ""}
 							onChange={(event) => setManual(event.target.value)}
 						/>
 					</Label>
@@ -325,9 +339,7 @@ function FileResolution({
 							type="button"
 							disabled={busy}
 							onClick={() =>
-								void saveText(
-									manual ?? assembled ?? sides.current ?? sides.candidate ?? "",
-								)
+								void saveText(manual ?? sides.current ?? sides.candidate ?? "")
 							}
 						>
 							Save draft
@@ -339,7 +351,15 @@ function FileResolution({
 	);
 }
 
-type FinalChange = { path: string; deleted: boolean; lines?: KnowledgeLine[] };
+/** The merge commit publishing would make, with every path it changes on main. */
+type Review = KnowledgeConflictPreview & { changes: KnowledgeChange[] };
+
+const changeLabels: Record<KnowledgeChange["change"], string> = {
+	added: "Added",
+	modified: "Modified",
+	deleted: "Deleted",
+	renamed: "Renamed",
+};
 
 export function ConflictResolver({
 	server,
@@ -356,7 +376,10 @@ export function ConflictResolver({
 }) {
 	const [conflict, setConflict] = useState<KnowledgeConflict>();
 	const [selected, setSelected] = useState<string>();
-	const [preview, setPreview] = useState<FinalChange[]>();
+	const [review, setReview] = useState<Review>();
+	const [reviewed, setReviewed] = useState<string>();
+	const [hunks, setHunks] = useState<KnowledgeHunk[]>();
+	const [renewed, setRenewed] = useState(false);
 	const [moved, setMoved] = useState(false);
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -380,8 +403,10 @@ export function ConflictResolver({
 						next.files.find((f) => !f.resolved)?.path ??
 						next.files[0]?.path,
 				);
+				return next;
 			} catch (e) {
 				if (!signal?.aborted) setError(failure(e));
+				return undefined;
 			}
 		},
 		[server, id],
@@ -391,33 +416,61 @@ export function ConflictResolver({
 		void load(request.signal);
 		return () => request.abort();
 	}, [load]);
-	async function showPreview() {
-		if (!conflict) return;
+	useEffect(() => {
+		if (!review || !reviewed) return;
+		const request = new AbortController();
+		void server
+			.knowledge(
+				"knowledge_diff",
+				{
+					library: review.library,
+					base: review.current,
+					head: review.preview,
+					path: reviewed,
+				},
+				request.signal,
+			)
+			.then(
+				(result) => setHunks(result.hunks),
+				(e) => {
+					if (!request.signal.aborted) setError(failure(e));
+				},
+			);
+		return () => request.abort();
+	}, [server, review, reviewed]);
+	function forgetReview() {
+		setReview(undefined);
+		setReviewed(undefined);
+		setHunks(undefined);
+	}
+	/** Builds the merge commit publishing would make and lists every path it changes. */
+	async function loadReview() {
+		forgetReview();
+		const preview = await server.knowledge("knowledge_conflict_preview", {
+			id,
+		});
+		const changes = await allPages(
+			async (after) =>
+				(
+					await server.knowledge("knowledge_changes", {
+						library: preview.library,
+						base: preview.current,
+						head: preview.preview,
+						...(after && { after }),
+					})
+				).page,
+		);
+		// The preview is built on the newest main; show the conflict at the same commit.
+		if (preview.current !== conflict?.current) await load();
+		setReview({ ...preview, changes });
+		setReviewed(changes[0]?.path);
+	}
+	async function showReview() {
 		setBusy(true);
 		setError("");
+		setRenewed(false);
 		try {
-			const signal = new AbortController().signal;
-			const changes: FinalChange[] = [];
-			for (const { path } of conflict.files) {
-				const file = await server.knowledge(
-					"knowledge_conflict_file",
-					{ id, path },
-					signal,
-				);
-				const sides = await loadSides(server, conflict, path, signal);
-				const text = await resolvedText(server, file, sides, signal);
-				if (text === undefined) continue;
-				changes.push(
-					text === null
-						? { path, deleted: true }
-						: {
-								path,
-								deleted: false,
-								lines: lineDiff(sides.current ?? "", text)?.lines,
-							},
-				);
-			}
-			setPreview(changes);
+			await loadReview();
 		} catch (e) {
 			setError(failure(e));
 		} finally {
@@ -425,21 +478,23 @@ export function ConflictResolver({
 		}
 	}
 	async function publish() {
-		if (!conflict) return;
-		const key = `publish:${conflict.id}:${conflict.current}`;
+		if (!conflict || !review) return;
+		const key = `publish:${conflict.id}:${review.current}:${review.preview}`;
 		setBusy(true);
 		setError("");
 		try {
 			const result = await server.knowledge("knowledge_publish_resolution", {
 				request: requestId(key),
 				id: conflict.id,
-				current: conflict.current,
+				current: review.current,
+				preview: review.preview,
 			});
 			settleRequest(key);
 			changed();
 			if (result.type === "knowledge_needs_resolution") {
 				setConflict(undefined);
 				setSelected(undefined);
+				forgetReview();
 				return open({ name: "conflict", id: result.pending });
 			}
 			setDone(
@@ -450,11 +505,20 @@ export function ConflictResolver({
 		} catch (e) {
 			if (e instanceof NoiseError && e.code !== "storage") settleRequest(key);
 			if (e instanceof NoiseError && e.code === "conflict") {
+				// main or a draft changed: the reviewed result is no longer what would publish.
+				forgetReview();
 				setError(
-					"main changed while you resolved. Your draft is kept; check each file again before you publish.",
+					"main or a resolution changed after your review. Nothing was published. Review the new result, then publish again.",
 				);
-				setPreview(undefined);
-				await load();
+				const next = await load();
+				if (next?.files.every((file) => file.resolved)) {
+					try {
+						await loadReview();
+						setRenewed(true);
+					} catch (again) {
+						setError(failure(again));
+					}
+				}
 			} else setError(failure(e));
 		} finally {
 			setBusy(false);
@@ -475,6 +539,12 @@ export function ConflictResolver({
 	const library = libraries.find((item) => item.id === conflict?.library);
 	const resolved = conflict?.files.filter((file) => file.resolved).length ?? 0;
 	const complete = Boolean(conflict && resolved === conflict.files.length);
+	const conflicted = new Set(conflict?.files.map((file) => file.path));
+	// Only a result built on the main shown here can be published.
+	const shown =
+		review && conflict && review.current === conflict.current
+			? review
+			: undefined;
 	return (
 		<KnowledgePane trail={["Pending", "Conflict"]} title="Resolve conflicts">
 			<Problem message={error} />
@@ -556,7 +626,7 @@ export function ConflictResolver({
 										conflict={conflict}
 										path={selected}
 										saved={() => {
-											setPreview(undefined);
+											forgetReview();
 											void load();
 										}}
 									/>
@@ -564,33 +634,81 @@ export function ConflictResolver({
 							</div>
 						</Card>
 					</div>
-					{preview && (
-						<Card asChild>
-							<section aria-label="Final diff">
-								<h2 className="knowledge-subhead">
-									Final diff against main @ {shortCommit(conflict.current)}
-								</h2>
-								{preview.map((change) => (
-									<div key={change.path}>
-										<p className="eyebrow">{change.path}</p>
-										{change.deleted ? (
-											<p>The file is deleted.</p>
-										) : change.lines ? (
-											<DiffLines lines={change.lines} />
-										) : (
-											<p className="hint">
-												The change is too large to preview.
-											</p>
-										)}
-									</div>
-								))}
-							</section>
-						</Card>
+					{shown && (
+						<div className="knowledge-review">
+							<Card asChild>
+								<section aria-label="Final result">
+									<h2 className="knowledge-subhead">
+										Final result · {shown.changes.length} changed{" "}
+										{shown.changes.length === 1 ? "file" : "files"}
+									</h2>
+									<p className="hint">
+										main @ {shortCommit(shown.current)} → merge{" "}
+										{shortCommit(shown.preview)}
+									</p>
+									<ul className="knowledge-changes">
+										{shown.changes.map((change) => (
+											<li key={change.path}>
+												<button
+													type="button"
+													className="knowledge-tree-item quiet"
+													aria-pressed={reviewed === change.path}
+													onClick={() => {
+														setHunks(undefined);
+														setReviewed(change.path);
+													}}
+												>
+													<StateBadge
+														tone={
+															change.change === "deleted"
+																? "danger"
+																: change.change === "added"
+																	? "success"
+																	: "neutral"
+														}
+													>
+														{changeLabels[change.change]}
+													</StateBadge>
+													<code>
+														{change.previous
+															? `${change.previous} → ${change.path}`
+															: change.path}
+													</code>
+													<small className="knowledge-note">
+														{conflicted.has(change.path) ||
+														(change.previous !== null &&
+															conflicted.has(change.previous))
+															? "Resolved by you"
+															: "Merged automatically"}
+													</small>
+												</button>
+											</li>
+										))}
+									</ul>
+								</section>
+							</Card>
+							<Card asChild>
+								<section aria-label="Final diff">
+									{reviewed && (
+										<p className="eyebrow">
+											{reviewed} · main {shortCommit(shown.current)} → merge{" "}
+											{shortCommit(shown.preview)}
+										</p>
+									)}
+									{hunks ? (
+										<DiffLines lines={hunks.flatMap((hunk) => hunk.lines)} />
+									) : (
+										reviewed && <p role="status">Loading diff…</p>
+									)}
+								</section>
+							</Card>
+						</div>
 					)}
 					<div className="knowledge-import-foot">
 						<p className="hint">
-							Each file you resolve is saved as a draft. Resolve every file to
-							publish one merge commit on main.
+							{shown
+								? "Publishing makes main exactly the result above. If main or a resolution changes first, nothing is published and you review again."
+								: "Each file you resolve is saved as a draft. Resolve every file, then review the final result to publish one merge commit on main."}
 						</p>
 						<div className="settings-actions">
 							{dismissing ? (
@@ -624,17 +742,17 @@ export function ConflictResolver({
 							<Button
 								variant="outline"
 								type="button"
-								disabled={busy}
-								onClick={() => void showPreview()}
+								disabled={busy || !complete}
+								onClick={() => void showReview()}
 							>
-								Preview final diff
+								{shown ? "Review again" : "Review final result"}
 							</Button>
 							<Button
 								type="button"
-								disabled={busy || !complete}
+								disabled={busy || !complete || !shown}
 								onClick={() => void publish()}
 							>
-								Publish
+								{renewed ? "Publish new result" : "Publish"}
 							</Button>
 						</div>
 					</div>
