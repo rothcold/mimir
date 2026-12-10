@@ -30,6 +30,7 @@ __pycache__/
 
 # Local Xcode settings and compiler commands.
 /mobile/ios/Local.xcconfig
+/mobile/ios/Release.local.xcconfig
 .compile
 buildServer.json
 
