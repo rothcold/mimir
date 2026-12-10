@@ -1399,7 +1399,8 @@ fn normal_binary_negotiates_pairing_and_only_reports_connected_after_claim() -> 
             Request::AgentPairDecide {
                 user_code: user_code.clone(),
                 generation,
-                decision: AgentPairDecision::Allow
+                decision: AgentPairDecision::Allow,
+                library: None,
             }
         )?,
         Outcome::Ok
