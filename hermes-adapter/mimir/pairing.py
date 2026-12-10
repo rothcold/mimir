@@ -82,7 +82,7 @@ def retry_after(value):
 
 class PairStore:
     def __init__(self, home: Path):
-        self.root = home / 'rothcold-connect'
+        self.root = home / 'mimir'
         self.settings = self.root / 'release.json'
         self.state = self.root / 'state.json'
 
@@ -262,7 +262,12 @@ class PairStore:
 
     async def next_connection(self, *, handoff=False):
         """Persist the one-time receipt before allowing normal connect; never log credentials."""
-        _, integration = self.origins()
+        try:
+            _, integration = self.origins()
+        except FileNotFoundError:
+            # No pairing request yet. The receive loop retries without writing files or contacting Hosted.
+            await asyncio.sleep(1)
+            return None
         while True:
             try:
                 with self.locked():

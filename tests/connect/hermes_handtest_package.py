@@ -27,7 +27,7 @@ from host_connect_supervisor import displayed_code
 
 SITE = 'https://agent-dev.rothcold.me:8765'
 CONNECTOR = 'https://agent-dev.rothcold.me:8769'
-PIN = 'bdd591f186e5b4c1f79c79a919fdc9e702d89138'
+PIN = '047d528f6f7cc74a32bbd1f4c379decb8cb19f50'
 
 
 def check_existing_profiles():
@@ -99,7 +99,7 @@ model:
   api_mode: chat_completions
   base_url: http://127.0.0.1:8767/v1
 ''')
-    root = PROFILE / 'rothcold-connect'
+    root = PROFILE / 'mimir'
     assert not root.exists()
     with running(https), running(model):
         code, output, error = run_installer([str(CORE / 'venv/bin/hermes'), 'plugins', 'install', repo.as_uri(),

@@ -165,7 +165,7 @@ class PairingSuite(Suite):
         config.write_text(prior.replace('  isolation: in_process', '  isolation: in_process\n  enabled: [mimir]')
                           + '\ntelemetry:\n  shared_metrics: {enabled: false, send: false, offer_version: 2}\n')
         release = json.loads((self.candidate / 'manifest.json').read_bytes())
-        setup = PROFILE / 'rothcold-connect'
+        setup = PROFILE / 'mimir'
         setup.mkdir(mode=0o700)
         (setup / 'release.json').write_text(json.dumps({k: release[k] for k in ('site_origin', 'integration_origin')}))
         before = device.call('agent_connection')

@@ -8,6 +8,10 @@ from hermes_constants import get_hermes_home
 
 from .pairing import PairStartLimited, PairStore, has_manual_config
 
+# Official Mimir Hosted authorities; the local owner asks for them by sending /mimir-connect.
+SITE = 'https://mimir.rothcold.me'
+CONNECTOR = 'https://mimir-connect.rothcold.me'
+
 
 def _instance_name():
     host = ''.join(char for char in socket.gethostname() if char.isascii() and (char.isalnum() or char in '-.'))[:45]
@@ -55,6 +59,17 @@ def _authorized_local_source(source, session_id, session_key):
             and policy.client_env_json is not None and not policy.client_env_remote)
 
 
+def _provision_official_settings(store):
+    """Write the official origins for a profile that has none; never replace settings or bind existing state."""
+    try:
+        store.origins()
+    except FileNotFoundError:
+        if store.state.exists() or store.state.is_symlink() or store.settings.is_symlink():
+            # Never attach an old pending request or grant to new origins.
+            raise ValueError('Cannot bind existing Mimir state to the official origins.') from None
+        store.provision(SITE, CONNECTOR)
+
+
 def connect_command(raw_args, *, source=None, platform=None, session_id=None, session_key=None):
     """Request a fresh code only from the owner's bound, live Gateway LOCAL session."""
     if raw_args.strip() or platform != 'local' or not session_id or not session_key:
@@ -65,6 +80,7 @@ def connect_command(raw_args, *, source=None, platform=None, session_id=None, se
         if has_manual_config():
             return 'Mimir pairing is unavailable while manual adapter configuration is present.'
         store = PairStore(get_hermes_home())
+        _provision_official_settings(store)
         _url, code = asyncio.run(store.begin(_instance_name()))
         if code is None:
             return 'This profile already has a connection or an activation in progress. Check the connection in Mimir.'

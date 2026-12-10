@@ -32,13 +32,13 @@ script/uv build --offline --wheel --no-sources --out-dir "$scratch"
 set --
 if [ -e "$core/.env" ]; then set -- --ro-bind /dev/null "$core/.env"; fi
 set -- --ro-bind "$core" "$core" "$@" --ro-bind "$root" "$root"
-if [ "$driver" = hermes_handtest_package.py ]; then
-    # Use the packaged hostname and real name verification without reaching the LAN.
-    printf '127.0.0.1 localhost agent-dev.rothcold.me\n::1 localhost\n' > "$scratch/hosts"
+if [ "$driver" != hermes_connect.py ]; then
+    # Exercise both native packages with their real hostnames, on isolated loopback.
+    printf '127.0.0.1 localhost agent-dev.rothcold.me mimir-connect.rothcold.me\n::1 localhost\n' > "$scratch/hosts"
     sed 's/^hosts:.*/hosts: files/' /etc/nsswitch.conf > "$scratch/nsswitch.conf"
     set -- "$@" --ro-bind "$scratch/hosts" /etc/hosts --ro-bind "$scratch/nsswitch.conf" /etc/nsswitch.conf
 fi
-bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --tmpfs "$HOME" "$@" \
+set -- --unshare-pid --die-with-parent --ro-bind / / --tmpfs "$HOME" "$@" \
   --tmpfs /tmp --bind "$scratch" "$scratch" --ro-bind "$pm_seed" "$scratch/pm-seed" --dev /dev --proc /proc \
   --chdir "$scratch" --clearenv --setenv PATH /usr/bin:/bin \
   --setenv HOME "$scratch/home" --setenv HERMES_HOME "$scratch/profile" \
@@ -47,3 +47,14 @@ bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --tmpfs "$HOME
   --setenv PYTHONPATH "$core" --setenv PYTHONDONTWRITEBYTECODE 1 --setenv HF_HUB_OFFLINE 1 \
   --setenv UV_OFFLINE 1 --setenv HERMES_DISABLE_LAZY_INSTALLS 1 \
   "$core/venv/bin/python" -B "$root/tests/connect/$driver"
+if [ "$driver" = hermes_native_package.py ]; then
+    # The official connector uses 443. Allow an ordinary user to bind it only inside this new netns.
+    unshare -Urn sh -ec '
+        ip link set lo up
+        echo 0 > /proc/sys/net/ipv4/ip_unprivileged_port_start
+        uid=$1; gid=$2; shift 2
+        exec unshare --user --map-user="$uid" --map-group="$gid" bwrap "$@"
+    ' sh "$(id -u)" "$(id -g)" "$@"
+else
+    bwrap --unshare-net "$@"
+fi

@@ -1,8 +1,8 @@
 """Qualified Hermes release identity and code contract."""
 
-RELEASE_TAG = 'hermes-connect-v1.0.0'
+RELEASE_TAG = 'hermes-connect-v1.0.1'
 PUBLISHER = 'github.com/rothcold/mimir'
-RELEASE_WHEEL = 'hermes_mimir-1.0.0-py3-none-any.whl'
+RELEASE_WHEEL = 'hermes_mimir-1.0.1-py3-none-any.whl'
 # Review and requalify the pinned Hermes integration surfaces before changing these digests.
 HERMES_CONTRACT = {
     'cli.py': 'bd0aa5fbc0764bbdc7f55054d0d65ba76bc8e81acca21886e549461a0252469b',

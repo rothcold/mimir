@@ -111,7 +111,7 @@ if (pairingGuideSha256) {
 	assets.set("/connect.md", { type: "text/markdown; charset=utf-8", body });
 }
 if (handtestSumsSha256) {
-	const prefix = "/downloads/hermes-connect-v1.0.0/";
+	const prefix = "/downloads/hermes-connect-v1.0.1/";
 	const readDownload = (name) =>
 		readFile(new URL(`.${prefix}${name}`, import.meta.url));
 	const addDownload = (name, body) =>
@@ -128,7 +128,7 @@ if (handtestSumsSha256) {
 	let expected = "";
 	for (const name of [
 		"mimir-hermes-connect.pyz",
-		"hermes_mimir-1.0.0-py3-none-any.whl",
+		"hermes_mimir-1.0.1-py3-none-any.whl",
 		"manifest.json",
 	]) {
 		const body = await readDownload(name);

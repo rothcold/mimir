@@ -81,13 +81,13 @@ def main():
                                       **session_store().client_env())['stored_session_id']
                 reply = client.call('slash.exec', session_id=session, command=command + ' other-profile')
                 refused = 'Only a supported local Hermes owner session can start Mimir pairing.'
-                if reply.get('output', '').strip() != refused or (home / 'rothcold-connect/state.json').exists():
+                if reply.get('output', '').strip() != refused or (home / 'mimir/state.json').exists():
                     raise AssertionError('Argument-bearing command did not fail closed')
                 # A request omitting the client-env locality evidence must not inherit the caller's authority.
                 unscoped = client.call('session.create', source='cli', cwd=str(home),
                                        request_id=uuid4().hex)['stored_session_id']
                 reply = client.call('slash.exec', session_id=unscoped, command=command)
-                if reply.get('output', '').strip() != refused or (home / 'rothcold-connect/state.json').exists():
+                if reply.get('output', '').strip() != refused or (home / 'mimir/state.json').exists():
                     raise AssertionError('Unscoped session could start pairing')
             finally:
                 client.close()
