@@ -156,6 +156,11 @@ export function ProposalReview({
 		}
 	}
 	const library = libraries.find((item) => item.id === proposal?.library);
+	// An empty global library has no main yet; every proposed file is then added.
+	const mainLabel = (commit: string) =>
+		commit ? `main @ ${shortCommit(commit)}` : "the empty library";
+	const changedBaseline =
+		Boolean(proposal?.baseline_changed) || moved !== undefined;
 	return (
 		<KnowledgePane
 			trail={["Pending", "Proposal"]}
@@ -181,11 +186,11 @@ export function ProposalReview({
 			)}
 			{proposal && !done && (
 				<>
-					{(proposal.baseline_changed || moved) && (
+					{changedBaseline && (
 						<p className="knowledge-status" data-state="warning" role="alert">
 							Baseline changed.{" "}
-							{moved
-								? `main moved from ${shortCommit(moved)} to ${shortCommit(proposal.current)} after you opened this proposal.`
+							{moved !== undefined
+								? `${mainLabel(moved)} changed to ${mainLabel(proposal.current)} after you opened this proposal.`
 								: `main is now at ${shortCommit(proposal.current)}, not the commit the agent started from.`}{" "}
 							Review the diff below, then decide again. An earlier view no
 							longer counts.
@@ -213,7 +218,13 @@ export function ProposalReview({
 						<div>
 							<dt>Target baseline</dt>
 							<dd>
-								main @ <Commit id={proposal.current} />
+								{proposal.current ? (
+									<>
+										main @ <Commit id={proposal.current} />
+									</>
+								) : (
+									"No main yet (empty library)"
+								)}
 							</dd>
 						</div>
 						<div>
@@ -223,10 +234,9 @@ export function ProposalReview({
 					</dl>
 					{!proposal.result ? (
 						<p className="knowledge-status" data-state="danger" role="alert">
-							This proposal conflicts with main @{" "}
-							{shortCommit(proposal.current)}, so there is no exact result to
-							approve. You can reject it, or ask the agent to propose again from
-							the current version.
+							This proposal conflicts with {mainLabel(proposal.current)}, so
+							there is no exact result to approve. You can reject it, or ask the
+							agent to propose again from the current version.
 						</p>
 					) : (
 						<div className="knowledge-review">
@@ -273,8 +283,11 @@ export function ProposalReview({
 								<section aria-label="Diff">
 									{selected && (
 										<p className="eyebrow">
-											{selected} · main {shortCommit(proposal.current)} → result{" "}
-											{shortCommit(proposal.result)}
+											{selected} ·{" "}
+											{proposal.current
+												? `main ${shortCommit(proposal.current)}`
+												: "empty library"}{" "}
+											→ result {shortCommit(proposal.result)}
 										</p>
 									)}
 									{hunks ? (
@@ -289,7 +302,9 @@ export function ProposalReview({
 					<div className="knowledge-import-foot">
 						<p className="hint">
 							{proposal.result
-								? `Approving merges proposal ${shortCommit(proposal.proposal)} onto main @ ${shortCommit(proposal.current)}, exactly as shown. If either changes, you review again.`
+								? proposal.current
+									? `Approving merges proposal ${shortCommit(proposal.proposal)} onto main @ ${shortCommit(proposal.current)}, exactly as shown. If either changes, you review again.`
+									: `Approving creates main from proposal ${shortCommit(proposal.proposal)}, exactly as shown. If main is created first, you review again.`
 								: "Rejecting leaves main unchanged."}
 						</p>
 						<div className="settings-actions">
@@ -306,9 +321,7 @@ export function ProposalReview({
 								disabled={busy || !proposal.result || changes === undefined}
 								onClick={() => void decide("approve")}
 							>
-								{proposal.baseline_changed || moved
-									? "Approve new diff"
-									: "Approve"}
+								{changedBaseline ? "Approve new diff" : "Approve"}
 							</Button>
 						</div>
 					</div>

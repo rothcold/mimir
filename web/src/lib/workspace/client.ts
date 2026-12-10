@@ -801,7 +801,7 @@ export class WorkspaceClient {
 	/** Stages text, a ZIP import or an attachment for a later knowledge request. */
 	knowledgeUpload(
 		library: string,
-		purpose: "text" | "import",
+		purpose: "text" | "import" | "attachment",
 		file: File,
 		signal?: AbortSignal,
 	) {
@@ -809,7 +809,8 @@ export class WorkspaceClient {
 			return Promise.reject(
 				new Error("The knowledge base is not available on this workspace."),
 			);
-		if (file.size > (purpose === "text" ? 512 * 1024 : 32 * MiB))
+		const limit = { text: 512 * 1024, import: 32 * MiB, attachment: 25 * MiB };
+		if (file.size > limit[purpose])
 			return Promise.reject(new Error("File exceeds the transfer limit."));
 		return this.#upload(
 			{

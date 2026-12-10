@@ -4,6 +4,7 @@ import {
 	PairingManagement,
 } from "../../src/features/agent-pairing/index.ts";
 import { GitKeySettings } from "../../src/features/knowledge/index.ts";
+import { NoiseError } from "../../src/lib/noise/noise-link.ts";
 import type { WorkspaceClient } from "../../src/lib/workspace/client.ts";
 import { KnowledgePage } from "../../src/pages/knowledge-page.tsx";
 import "../../src/assets/app.css";
@@ -38,14 +39,31 @@ const texts: Record<string, string> = {
 		"# Release work\n\nRelease work starts here. Run the\nchecklist before you tag anything.\n\n## Gate\n- Run the regression suite.\n- Staging must pass.\n",
 	"archive/README.md": "# 2025 notes\n\nArchived release notes.\n",
 };
+// An 18-line file: both sides change line 5; only the Agent also changes line 10.
+const debugLines = (line5: string, line10: string) =>
+	`${Array.from({ length: 18 }, (_, index) =>
+		index === 4 ? line5 : index === 9 ? line10 : `Line ${index + 1}`,
+	).join("\n")}\n`;
 const conflictTexts: Record<string, string> = {
-	[c1]: "# Notes\nThe release blocked on a\nstale cache key.\nEnd\n",
-	[c2]: "# Notes\nThe release blocked on a\nstale cache key in staging.\nEnd\n",
-	[c3]: "# Notes\nThe release blocked on a\nstale cache key; version it.\nEnd\n",
+	[c1]: debugLines("Cache key: v1", "Owner: release"),
+	[c2]: debugLines("Cache key: v1 in staging", "Owner: release"),
+	[c3]: debugLines("Cache key: versioned", "Owner: platform team"),
 };
+/** What the server builds from region choices: line 10 is the Agent's clean change. */
+const regionsText = (choice: string) =>
+	debugLines(
+		choice === "current" ? "Cache key: v1 in staging" : "Cache key: versioned",
+		"Owner: platform team",
+	);
+const previewCommits = [
+	"5555555555555555555555555555555555555555",
+	"6666666666666666666666666666666666666666",
+];
 const fixture = {
 	calls: [] as { type: string; fields: object }[],
-	resolved: new Set<string>(),
+	drafts: new Map<string, Record<string, unknown>>(),
+	previews: 0,
+	failPublish: false,
 	keys: [
 		{
 			id: "00000000-0000-4000-8000-0000000000b1",
@@ -96,6 +114,15 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 						origin: { kind: "agent", name: null },
 						paths: 2,
 						created_at: 1800000300,
+					},
+					{
+						id: "proposal-empty",
+						library: global,
+						kind: "proposal",
+						state: "open",
+						origin: { kind: "agent", name: "Hermes · first-notes" },
+						paths: 2,
+						created_at: 1800000400,
 					},
 				]),
 			};
@@ -169,6 +196,21 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 				]),
 			};
 		case "knowledge_diff":
+			if (fields.path === "b.md")
+				return {
+					type,
+					...fields,
+					hunks: [
+						{
+							base: { start: 1, count: 1 },
+							head: { start: 1, count: 1 },
+							lines: [
+								{ kind: "removed", text: "Agent notes" },
+								{ kind: "added", text: "Agent notes, revised by the Agent" },
+							],
+						},
+					],
+				};
 			return {
 				type,
 				...fields,
@@ -185,11 +227,25 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 				],
 			};
 		case "knowledge_changes":
+			if (previewCommits.includes(fields.head as string))
+				return {
+					type,
+					...fields,
+					page: page([
+						{ path: "notes/debug.md", change: "modified", previous: null },
+						{ path: "notes/cache.md", change: "added", previous: null },
+						{ path: "b.md", change: "modified", previous: null },
+					]),
+				};
 			return {
 				type,
 				...fields,
 				page: page([
-					{ path: "work/README.md", change: "modified", previous: null },
+					{
+						path: "work/README.md",
+						change: fields.base === "" ? "added" : "modified",
+						previous: null,
+					},
 					{ path: "runbooks/oncall.md", change: "added", previous: null },
 				]),
 			};
@@ -231,6 +287,18 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 		case "knowledge_import_confirm":
 			return { type: "knowledge_saved", library: global, commit: c2 };
 		case "knowledge_proposal":
+			if (fields.id === "proposal-empty")
+				return {
+					type,
+					id: fields.id,
+					library: global,
+					origin: { kind: "agent", name: "Hermes · first-notes" },
+					proposal: c3,
+					current: "",
+					result: c3,
+					baseline_changed: false,
+					created_at: 1800000400,
+				};
 			return {
 				type,
 				id: fields.id,
@@ -243,7 +311,11 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 				created_at: 1800000200,
 			};
 		case "knowledge_decide_proposal":
-			return { type: "knowledge_saved", library: global, commit: c4 };
+			return {
+				type: "knowledge_saved",
+				library: global,
+				commit: fields.id === "proposal-empty" ? c3 : c4,
+			};
 		case "knowledge_conflict":
 			return {
 				type,
@@ -256,12 +328,12 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 					{
 						path: "notes/debug.md",
 						kind: "content",
-						resolved: fixture.resolved.has("notes/debug.md"),
+						resolved: fixture.drafts.has("notes/debug.md"),
 					},
 					{
 						path: "notes/cache.md",
 						kind: "delete_modify",
-						resolved: fixture.resolved.has("notes/cache.md"),
+						resolved: fixture.drafts.has("notes/cache.md"),
 					},
 				],
 			};
@@ -271,24 +343,55 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 				id: fields.id,
 				path: fields.path,
 				kind: fields.path === "notes/cache.md" ? "delete_modify" : "content",
+				current: c2,
+				// Exact three-way regions: only line 5 conflicts; line 10 merges cleanly.
 				regions:
 					fields.path === "notes/cache.md"
 						? []
 						: [
 								{
-									base: { start: 3, count: 1 },
-									current: { start: 3, count: 1 },
-									candidate: { start: 3, count: 1 },
+									base: { start: 5, count: 1 },
+									current: { start: 5, count: 1 },
+									candidate: { start: 5, count: 1 },
 								},
 							],
-				draft: fixture.resolved.has(fields.path as string)
-					? { type: "candidate" }
-					: null,
+				draft: fixture.drafts.get(fields.path as string) ?? null,
 			};
-		case "knowledge_resolve_file":
-			fixture.resolved.add(fields.path as string);
+		case "knowledge_resolve_file": {
+			const resolution = fields.resolution as {
+				type: string;
+				choices?: string[];
+			};
+			if (resolution.type === "regions") {
+				const text = regionsText(resolution.choices?.[0] ?? "");
+				fixture.drafts.set(fields.path as string, {
+					type: "regions",
+					choices: resolution.choices,
+					size: text.length,
+					text,
+					download: null,
+				});
+			} else
+				fixture.drafts.set(fields.path as string, { type: resolution.type });
 			return { type: "ok" };
+		}
+		case "knowledge_conflict_preview":
+			return {
+				type,
+				id: fields.id,
+				library: old,
+				current: c2,
+				candidate: c3,
+				preview: previewCommits[Math.min(fixture.previews++, 1)],
+			};
 		case "knowledge_publish_resolution":
+			if (fixture.failPublish) {
+				fixture.failPublish = false;
+				throw new NoiseError(
+					"conflict",
+					"The library or a resolution changed; review the result again",
+				);
+			}
 			return { type: "knowledge_saved", library: old, commit: c4 };
 		case "knowledge_keys":
 			return {
@@ -370,10 +473,16 @@ const server = {
 			fields: { library, purpose, filename: file.name, size: file.size },
 		});
 		return {
-			id: `upload-${fixture.calls.length}`,
+			id:
+				purpose === "attachment"
+					? "00000000-0000-4000-8000-0000000000c1"
+					: `upload-${fixture.calls.length}`,
 			filename: file.name,
 			mime: file.type,
-			kind: "file",
+			kind:
+				purpose === "attachment" && file.type.startsWith("image/")
+					? "image"
+					: "file",
 			size: file.size,
 		};
 	},

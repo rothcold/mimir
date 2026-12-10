@@ -1,56 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assembleRegions, regionText } from "./conflict-merge.ts";
+import * as conflictMerge from "./conflict-merge.ts";
+import { regionText } from "./conflict-merge.ts";
 import { lineDiff } from "./line-diff.ts";
 import { groupLibraries } from "./libraries.ts";
 import { pathProblem } from "./paths.ts";
 
-const current =
-	"# Notes\nThe release blocked on a\nstale cache key in staging.\nEnd\n";
-const candidate =
-	"# Notes\nThe release blocked on a\nstale cache key; version it.\nEnd\n";
-const region = {
-	base: { start: 3, count: 1 },
-	current: { start: 3, count: 1 },
-	candidate: { start: 3, count: 1 },
-};
-
-test("each region takes the chosen side; the rest is shared text", () => {
+test("a region shows each side's lines; the client cannot assemble a file", () => {
+	const candidate =
+		"# Notes\nThe release blocked on a\nstale cache key; version it.\nEnd\n";
 	assert.equal(
-		assembleRegions(current, candidate, [region], ["candidate"]),
-		candidate,
-	);
-	assert.equal(
-		assembleRegions(current, candidate, [region], ["current"]),
-		current,
-	);
-	assert.equal(
-		regionText(candidate, region.candidate),
+		regionText(candidate, { start: 3, count: 1 }),
 		"stale cache key; version it.",
 	);
-});
-
-test("unchosen regions or clean changes outside regions need the server or a hand edit", () => {
-	assert.equal(
-		assembleRegions(current, candidate, [region], [undefined]),
-		undefined,
-	);
-	const elsewhere = candidate.replace("# Notes", "# Debug notes");
-	assert.equal(
-		assembleRegions(current, elsewhere, [region], ["candidate"]),
-		undefined,
-	);
-});
-
-test("regions of different sizes keep the surrounding lines aligned", () => {
-	const longer =
-		"# Notes\nThe release blocked on a\nstale key.\nFlushed.\nEnd\n";
-	const grown = { ...region, candidate: { start: 3, count: 2 } };
-	assert.equal(
-		assembleRegions(current, longer, [grown], ["candidate"]),
-		longer,
-	);
-	assert.equal(assembleRegions(current, longer, [grown], ["current"]), current);
+	assert.equal(regionText(candidate, { start: 3, count: 0 }), "");
+	// The server merges every file (D11); only display helpers are exported.
+	assert.deepEqual(Object.keys(conflictMerge).sort(), ["lines", "regionText"]);
 });
 
 test("the display diff marks added and removed lines with context", () => {

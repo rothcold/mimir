@@ -90,6 +90,7 @@ export type KnowledgeProposal = {
 	library: string;
 	origin: KnowledgeOrigin;
 	proposal: string;
+	/** "" while the library has no formal commit; `result` is then the candidate. */
 	current: string;
 	result: string | null;
 	baseline_changed: boolean;
@@ -118,6 +119,7 @@ export type KnowledgeConflictRegion = {
 	current: KnowledgeLines;
 	candidate: KnowledgeLines;
 };
+export type KnowledgeRegionChoice = "current" | "candidate";
 export type KnowledgeDraft =
 	| { type: "current" }
 	| { type: "candidate" }
@@ -127,13 +129,31 @@ export type KnowledgeDraft =
 			size: number;
 			text: string | null;
 			download: string | null;
+	  }
+	| {
+			/** Region choices and the file text the server built from them. */
+			type: "regions";
+			choices: KnowledgeRegionChoice[];
+			size: number;
+			text: string | null;
+			download: string | null;
 	  };
 export type KnowledgeConflictFile = {
 	id: string;
 	path: string;
 	kind: KnowledgeConflictKind;
+	/** The formal commit these regions were computed against. */
+	current: string;
 	regions: KnowledgeConflictRegion[];
 	draft: KnowledgeDraft | null;
+};
+/** An unpublished merge commit (parents `current` and `candidate`) built from the draft. */
+export type KnowledgeConflictPreview = {
+	id: string;
+	library: string;
+	current: string;
+	candidate: string;
+	preview: string;
 };
 export type KnowledgeKey = {
 	id: string;
@@ -162,7 +182,9 @@ export type KnowledgeResolution =
 	| { type: "current" }
 	| { type: "candidate" }
 	| { type: "delete" }
-	| { type: "content"; content: KnowledgeContent };
+	| { type: "content"; content: KnowledgeContent }
+	/** One choice per conflict region, in order; the server merges everything else. */
+	| { type: "regions"; choices: KnowledgeRegionChoice[] };
 export type KnowledgePairChoice =
 	| { type: "new" }
 	| { type: "existing"; id: string; replace: boolean };
@@ -218,6 +240,7 @@ export type KnowledgeCommands = {
 		"knowledge_log",
 		{ library: string; page: KnowledgePage<KnowledgeCommit> },
 	];
+	// A `base` of "" means the empty tree (a library without a formal commit).
 	knowledge_changes: [
 		{ library: string; base: string; head: string } & Cursor,
 		"knowledge_changes",
@@ -288,8 +311,13 @@ export type KnowledgeCommands = {
 		"ok",
 		object,
 	];
+	knowledge_conflict_preview: [
+		{ id: string },
+		"knowledge_conflict_preview",
+		KnowledgeConflictPreview,
+	];
 	knowledge_publish_resolution: [
-		{ request: string; id: string; current: string },
+		{ request: string; id: string; current: string; preview: string },
 		"knowledge_saved" | "knowledge_needs_resolution" | "ok",
 		KnowledgePublished,
 	];
@@ -342,6 +370,7 @@ export const knowledgeOutcomes: {
 	knowledge_conflict: ["knowledge_conflict"],
 	knowledge_conflict_file: ["knowledge_conflict_file"],
 	knowledge_resolve_file: ["ok"],
+	knowledge_conflict_preview: ["knowledge_conflict_preview"],
 	knowledge_publish_resolution: published,
 	knowledge_dismiss: ["ok"],
 	knowledge_keys: ["knowledge_keys"],
@@ -365,6 +394,7 @@ export const knowledgeReads = new Set<keyof KnowledgeCommands>([
 	"knowledge_proposal",
 	"knowledge_conflict",
 	"knowledge_conflict_file",
+	"knowledge_conflict_preview",
 	"knowledge_keys",
 	"knowledge_pair_libraries",
 	"knowledge_agent",
