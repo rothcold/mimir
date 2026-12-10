@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-This project is before v1.0.0. Only the latest commit on `main` and the `release/v1.0.0` branch get security fixes. Earlier tags do not get fixes.
+This project is before v1.0.0. Only the latest commit on `main` gets security fixes. Earlier tags do not get fixes.
 
 ## Report a vulnerability
 
