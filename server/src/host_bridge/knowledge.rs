@@ -353,6 +353,7 @@ impl Agent<'_> {
         let mut context = vec![
             ctx.account.as_uuid().as_bytes().to_vec(),
             ctx.generation.to_be_bytes().to_vec(),
+            ctx.access_epoch.to_be_bytes().to_vec(),
             b"agent".to_vec(),
         ];
         context.extend(parts.iter().map(|p| p.to_vec()));
@@ -646,6 +647,7 @@ impl Agent<'_> {
             return Ok(json!({"status": "forbidden"}));
         }
         let pending = Uuid::new_v4();
+        let candidate_oid = candidate.clone();
         library
             .repo
             .update(&format!("refs/mimir/pending/{pending}"), &candidate, None)
@@ -667,6 +669,13 @@ impl Agent<'_> {
                 )
             })
             .await;
+        if !matches!(stored, Ok(id) if id == pending) {
+            // A retry or a failure: the new copy is not the recorded item's ref.
+            let _ = library
+                .repo
+                .delete(&format!("refs/mimir/pending/{pending}"), &candidate_oid)
+                .await;
+        }
         match stored {
             Ok(id) => Ok(json!({"status": "ok", "pending": id})),
             Err(HostedError::Limit) => Ok(json!({"status": "limit", "rule": "open conflicts"})),

@@ -27,6 +27,8 @@ pub struct AgentContext {
     /// The bound Agent library and the binding ID used as the Agent's ref prefix.
     pub library: Option<(Uuid, Uuid)>,
     pub key: KnowledgeKeyState,
+    /// Changes whenever the owner turns Agent access off or on; cursors bind to it (D6).
+    pub access_epoch: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -193,7 +195,7 @@ fn bound(tx: &mut Transaction<'_>, generation: i64) -> Result<Option<(Uuid, Uuid
 fn context(tx: &mut Transaction<'_>, account: AccountId, generation: i64) -> Result<AgentContext> {
     let global = super::ensure_global(tx)?;
     let row = tx.query_one(
-        "SELECT access,key_state FROM host_knowledge_agent WHERE singleton",
+        "SELECT access,key_state,access_epoch FROM host_knowledge_agent WHERE singleton",
         &[],
     )?;
     let library = bound(tx, generation)?;
@@ -204,6 +206,7 @@ fn context(tx: &mut Transaction<'_>, account: AccountId, generation: i64) -> Res
         global,
         library,
         key: key_state(row.get(1)),
+        access_epoch: row.get(2),
     })
 }
 
@@ -483,6 +486,20 @@ impl Store {
             if let Some(row) = tx.query_opt("SELECT pending FROM host_knowledge_requests WHERE request=$1", &[&request])? {
                 return row.get::<_, Option<Uuid>>(0).ok_or(Error::Conflict("This request ID was already used"));
             }
+            // The same ref and candidate staged again (for example a retried tool call with a
+            // new request ID) is the same item.
+            if let Some(row) = tx.query_opt(
+                "SELECT id FROM host_knowledge_pending WHERE library=$1 AND kind='conflict' AND reference=$2 AND candidate=$3 AND state IN ('open','draft')",
+                &[&library, &reference, &candidate],
+            )? {
+                let existing: Uuid = row.get(0);
+                let input = hash(b"stage-conflict", &[library.as_bytes(), reference.as_bytes(), base.as_bytes(), candidate.as_bytes()]);
+                tx.execute(
+                    "INSERT INTO host_knowledge_requests (request,library,input,pending,created_at) VALUES ($1,$2,$3,$4,$5)",
+                    &[&request, &library, &&input[..], &existing, &now()],
+                )?;
+                return Ok(existing);
+            }
             let open: i64 = tx
                 .query_one("SELECT count(*) FROM host_knowledge_pending WHERE library=$1 AND kind='conflict' AND state IN ('open','draft')", &[&library])?
                 .get(0);
@@ -490,6 +507,12 @@ impl Store {
                 return Err(Error::Limit);
             }
             let time = now();
+            // In the global library the staged conflict replaces the open proposal for the same
+            // candidate; the owner resolves it in the conflict flow.
+            tx.execute(
+                "UPDATE host_knowledge_pending SET state='stale',updated_at=$4 WHERE library=$1 AND kind='proposal' AND reference=$2 AND candidate=$3 AND state IN ('open','draft')",
+                &[&library, &reference, &candidate, &time],
+            )?;
             tx.execute(
                 "INSERT INTO host_knowledge_pending (id,library,kind,origin,binding,reference,base,candidate,created_at,updated_at) VALUES ($1,$2,'conflict','agent',$3,$4,$5,$6,$7,$7)",
                 &[&id, &library, &binding, &reference, &base, &candidate, &time],
@@ -543,7 +566,9 @@ impl Store {
                     "UPDATE host_knowledge_pending SET state='stale',updated_at=$3 WHERE library=$1 AND reference=$2 AND kind='proposal' AND state IN ('open','draft')",
                     &[&library, &update.reference, &time],
                 )?;
-                let (Some(new), Some(head)) = (&update.new, head) else { continue };
+                let Some(new) = &update.new else { continue };
+                // An empty global library still shows the proposal; approving creates main.
+                let head = head.unwrap_or("");
                 let open: i64 = tx
                     .query_one("SELECT count(*) FROM host_knowledge_pending WHERE library=$1 AND kind='proposal' AND state IN ('open','draft')", &[&library])?
                     .get(0);
@@ -551,7 +576,7 @@ impl Store {
                     continue;
                 }
                 tx.execute(
-                    "INSERT INTO host_knowledge_pending (id,library,kind,origin,binding,reference,base,candidate,created_at,updated_at) VALUES ($1,$2,'proposal','agent',$3,$4,$5,$6,$7,$7) ON CONFLICT (library,reference,candidate) WHERE reference IS NOT NULL DO UPDATE SET state='open',updated_at=EXCLUDED.updated_at",
+                    "INSERT INTO host_knowledge_pending (id,library,kind,origin,binding,reference,base,candidate,created_at,updated_at) VALUES ($1,$2,'proposal','agent',$3,$4,$5,$6,$7,$7) ON CONFLICT DO NOTHING",
                     &[&new_id()?, &library, &binding, &update.reference, &head, new, &time],
                 )?;
             }

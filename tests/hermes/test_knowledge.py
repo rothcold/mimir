@@ -56,6 +56,29 @@ class HintAndToolTest(unittest.TestCase):
                      {'operation': 'search', 'query': 1}]:
             self.assertIn('error', json.loads(knowledge.invoke(args)))
 
+    def test_stage_conflict_sends_the_branch_and_base_with_a_request_id(self):
+        import asyncio
+        from unittest import mock
+
+        sent = []
+
+        async def fake(config, body, connection=None):
+            sent.append(body)
+            return {'status': 'ok', 'pending': str(uuid4())}
+
+        args = {'operation': 'stage_conflict', 'library': str(uuid4()),
+                'ref': 'refs/heads/work/x/notes', 'base': 'a' * 40}
+        with mock.patch.object(knowledge, '_credentials', return_value=object()), \
+                mock.patch.object(knowledge, 'request', fake):
+            self.assertEqual(asyncio.run(knowledge.call(args))['status'], 'ok')
+            self.assertIn('error', asyncio.run(knowledge.call({'operation': 'stage_conflict'})))
+        self.assertEqual(len(sent), 1)
+        body = sent[0]
+        self.assertEqual({k: body[k] for k in ('op', 'library', 'ref', 'base')},
+                         {'op': 'stage_conflict', 'library': args['library'], 'ref': args['ref'],
+                          'base': args['base']})
+        self.assertEqual(str(uuid4().__class__(body['request_id'])), body['request_id'])
+
 
 if __name__ == '__main__':
     os.environ.setdefault('PYTHONDONTWRITEBYTECODE', '1')

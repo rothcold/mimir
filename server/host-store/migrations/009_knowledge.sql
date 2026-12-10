@@ -80,7 +80,9 @@ CREATE TABLE host_knowledge_pending (
     CHECK ((origin = 'agent') = (binding IS NOT NULL))
 );
 CREATE INDEX host_knowledge_pending_open ON host_knowledge_pending (library, state);
-CREATE UNIQUE INDEX host_knowledge_pending_ref ON host_knowledge_pending (library, reference, candidate) WHERE reference IS NOT NULL;
+-- One open item per kind, ref and candidate: a proposal and a staged conflict for the same
+-- proposals ref are different items, and a closed item never blocks a new one.
+CREATE UNIQUE INDEX host_knowledge_pending_ref ON host_knowledge_pending (library, kind, reference, candidate) WHERE reference IS NOT NULL AND state IN ('open','draft');
 
 ALTER TABLE host_attachments
     DROP CONSTRAINT host_attachments_purpose_check,

@@ -3,7 +3,7 @@
 use super::{PASSWORD, PIN, TestResult, database, new_database};
 use rothcold_host_store::{
     Error, IntegrationPoll, Store,
-    knowledge::{KeyOwner, LibraryKind, agent::Registered, parse_public_key},
+    knowledge::{KeyOwner, LibraryKind, RefUpdate, agent::Registered, parse_public_key},
     pairing::PairPoll,
     postgres::NoTls,
 };
@@ -321,11 +321,14 @@ fn pairing_binds_a_library_only_on_activation_and_rotation_revokes_agent_keys() 
 
     // Revoking knowledge access keeps the chat grant and closes Git.
     let agent = store.knowledge_agent(&scope)?;
+    let epoch = store.knowledge_agent_context(&token)?.access_epoch;
     store.set_knowledge_access(&scope, &agent.generation, false)?;
     assert!(store.git_access(id, first[0].0)?.is_none());
     assert!(!store.knowledge_agent_context(&token)?.access);
     store.set_knowledge_access(&scope, &agent.generation, true)?;
     assert!(store.git_access(id, first[0].0)?.is_some());
+    // Cursors issued before the revocation bind to the old epoch and no longer resume (D6).
+    assert_ne!(store.knowledge_agent_context(&token)?.access_epoch, epoch);
 
     // A cancelled replacement pairing changes nothing.
     let start = store.start_pair("Gateway B")?;
@@ -534,5 +537,74 @@ fn attachments_are_readable_only_through_links_in_the_current_formal_commit() ->
             .knowledge_agent_attachment(&token, global, "c4", "a.md", other)?
             .is_none()
     );
+    Ok(())
+}
+
+/// Review findings: an Agent proposal to an empty global library must reach the owner, and a
+/// staged conflict for a proposals ref is a separate item that replaces the proposal and is
+/// returned again for a retried call.
+#[test]
+fn global_proposals_and_staged_conflicts_coexist_and_reach_the_owner() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let token = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway A",
+    )?;
+    store.connect_integration(&token, false)?;
+    let ctx = store.knowledge_agent_context(&token)?;
+    let (_, binding) = ctx.library.ok_or("no bound library")?;
+    let reference = format!("refs/heads/proposals/{binding}/notes");
+    let candidate = "1".repeat(40);
+
+    // The global library has no formal commit yet.
+    store.record_agent_proposals(
+        scope.account(),
+        ctx.global,
+        binding,
+        None,
+        &[RefUpdate {
+            reference: reference.clone(),
+            old: None,
+            new: Some(candidate.clone()),
+        }],
+    )?;
+    let open = store.knowledge_pending(&scope, Some(ctx.global), None, 10)?;
+    assert_eq!(open.len(), 1);
+    assert!(open[0].proposal);
+    assert_eq!(open[0].base, "");
+
+    // Staging the same proposals ref and candidate creates a conflict item and closes the
+    // proposal; a retry with a new request ID returns the same item.
+    let base = "2".repeat(40);
+    let stage = |store: &mut Store| {
+        store.stage_agent_conflict(
+            &token,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            ctx.global,
+            &reference,
+            &base,
+            &candidate,
+        )
+    };
+    let first = stage(&mut store)?;
+    assert_eq!(stage(&mut store)?, first);
+    let open = store.knowledge_pending(&scope, Some(ctx.global), None, 10)?;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, first);
+    assert!(!open[0].proposal);
+
+    // Once dismissed, the same candidate can be staged again as a new item.
+    store.close_knowledge_pending(&scope, first, "dismissed", None, None)?;
+    assert_ne!(stage(&mut store)?, first);
     Ok(())
 }
