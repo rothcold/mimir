@@ -239,9 +239,6 @@ For GitHub sign-in as well, do the steps above, then:
 
 To change a secret later, create it again with `podman secret create --replace` and restart `rothcold-host`. The container reads secrets only when it starts.
 
-<<<<<<< HEAD
-=======
-
 ## 10. Agent pairing (Connect Hermes)
 
 Pairing lets each user connect a Hermes agent from Settings, section 04 (Connect agent). It needs the published connector release [`hermes-connect-v1.0.1`](https://github.com/rothcold/mimir/releases/tag/hermes-connect-v1.0.1). That release is built for `https://mimir.rothcold.me` and `https://mimir-connect.rothcold.me`. If you change one of these names, publish a new connector release first.
@@ -346,6 +343,5 @@ On a new server, also copy `host.env`, `web.env` and `web.json` from `~/rothcold
 
 ## Not in this guide
 
-- Agent pairing and the Hermes connector release. Pairing stays off; see the [pairing contract](../docs/host-agent-pairing-contract.md) and the [connector release](../hermes-adapter/connector-release.md).
 - The iPhone app configuration. In `ios-official.json` (see [iPhone wiring](../docs/noise-ios.md)), use `"endpoint": "mimir.rothcold.me:8768"` and the pin from section 6. The native listener is IPv4 only; the app falls back to IPv4 when the AAAA address refuses the connection.
 - Monitoring and alerts for health, disk space and backup age.

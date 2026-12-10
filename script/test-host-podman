@@ -146,8 +146,6 @@ case $upgrade in *' 101'*) ;; *) echo "Browser Noise upgrade failed: $upgrade" >
 [ "$(web --output /dev/null --write-out '%{http_code}' --request POST https://mimir-connect.rothcold.me/integration/v1/connect)" = 401 ]
 [ "$(web --output /dev/null --write-out '%{http_code}' https://mimir-connect.rothcold.me/connect.md)" = 404 ]
 
-<<<<<<< HEAD
-=======
 # Agent pairing (README "Agent pairing"): the README commands, then the routes through Caddy.
 as 'sh -eu' <<'EOF'
 guide=$(sha256sum ~/rothcold/releases/current/web/connect.md | cut -d' ' -f1)
