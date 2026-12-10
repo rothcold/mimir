@@ -2,7 +2,7 @@
 
 依据 [知识库 PRD](knowledge-base-prd.md) 和 [开发计划](knowledge-base-plan.md)。以下未勾项是验收条件，不是已实现功能或工期承诺。只适用于官方 Hosted；自托管不提供此功能。勾选时在条目后补提交号、复现命令和脱敏证据。「已合并」「模拟器通过」「已部署」分开记录，不能代替真机通过。
 
-2026-12-10 的外部评审（范围 db300a0...4404ac5）发现冲突解决丢修改、预览不完整、审批竞争、暂存未接通、附件缺入口、撤权后旧游标可续用和 Git 容器默认启动等问题。修复记录在各条目内；评审时三个阶段都不应标完成，现在仍未完成。同日第二次复审（范围至 ca4d2df）复现共享协议向量测试失败（移动端测试临时补字段掩盖），并指出逐区选择未绑定所见版本、草稿保存和 Agent 写入不在库锁内、新配对 Agent 不知道推送分支、大草稿只能内联、iPhone 无冲突文件时不能预览。修复提交：4901673、31b1d59、6341c56、ad86b84、ce0591d、bc245c9、a22d90a、9a940cd。另：`tests/host/host_runtime.rs` 原先在 Linux 上不能编译（`AgentPairDecide` 缺 `library`），此前「运行时目标可编译」的说法不成立；现用 `cargo check --target aarch64-unknown-linux-gnu --workspace --all-targets` 和严格 clippy 确认可编译，仍未运行。
+2026-12-10 的外部评审（范围 db300a0...4404ac5）发现冲突解决丢修改、预览不完整、审批竞争、暂存未接通、附件缺入口、撤权后旧游标可续用和 Git 容器默认启动等问题。修复记录在各条目内；评审时三个阶段都不应标完成，现在仍未完成。同日第二次复审（范围至 ca4d2df）复现共享协议向量测试失败（移动端测试临时补字段掩盖），并指出逐区选择未绑定所见版本、草稿保存和 Agent 写入不在库锁内、新配对 Agent 不知道推送分支、大草稿只能内联、iPhone 无冲突文件时不能预览。修复提交：4901673、31b1d59、6341c56、ad86b84、ce0591d、bc245c9、a22d90a、404228e。第三次复审（在 Linux 上运行）：正式分支被 Git 推送移动后，发布旧预览先读取已作废的草稿而返回 `invalid`，客户端不会重新读取；预览也一样。现发布先比对正式提交，预览遇作废草稿返回 `conflict`，Web 和 iPhone 在预览被拒后重新读取冲突。运行时用例 `stale_preview_is_refused`（逐区草稿、预览、Git 推送 main、发布旧预览得 `conflict` 且正式分支不动、再预览得 `conflict`）已写入，未运行。测试夹具修复：知识库 PG 用例原先在同一数据库调用两次 `create_account`（只允许一个账户），改用 `seed_password_account`；该函数补装迁移 009；`script/test-host-knowledge` 的临时目录前缀改为 `/tmp/rothcold-runtime.`；运行时用例的 `GIT_SSH_VARIANT` 改为 `ssh`。另：`tests/host/host_runtime.rs` 原先在 Linux 上不能编译（`AgentPairDecide` 缺 `library`），此前「运行时目标可编译」的说法不成立；现用 `cargo check --target aarch64-unknown-linux-gnu --workspace --all-targets` 和严格 clippy 确认可编译，仍未运行。
 
 ## 阶段 0：设计与契约
 

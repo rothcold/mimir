@@ -132,7 +132,7 @@ B 的实测没有运行：本机没有 Docker 和 PostgreSQL，下载的 Postgre
   - 所见版本（2026-12-10 第二次复审）：`knowledge_resolve_file` 必须带用户解决时看到的 `knowledge_conflict_file` 的 `current`。正式分支已变时服务端拒绝保存（`conflict`），客户端重新读取冲突区。否则冲突区数目不变时，旧选择会套到另一处冲突上，并被标为已解决。
   - 整文件选择（当前版、本次修改、删除）不随正式提交作废。手工全文编辑与逐区草稿相同，正式提交变了以后作废，因为全文基于用户当时看到的当前版。
   - 发布前预览：`knowledge_conflict_preview` 按当前草稿生成发布时将使用的合并提交（父提交为正式提交和候选提交），返回其 ID `preview`，不移动正式分支。客户端用 `knowledge_changes` 和 `knowledge_diff`（以 `current` 为基线）显示整棵树的差异，包括没有冲突、由服务端自动合入的文件。
-  - 发布：`knowledge_publish_resolution` 必须带用户看过的 `preview`。服务端在库锁内按草稿重新生成树；正式提交、候选提交或树与预览不同（例如另一台设备改了草稿）都拒绝，提示重新预览。没有 `preview` 的请求无效，不退回到客户端拼接的全文。
+  - 发布：`knowledge_publish_resolution` 必须带用户看过的 `preview`。服务端在库锁内按草稿重新生成树；正式提交、候选提交或树与预览不同（例如另一台设备改了草稿）都拒绝，提示重新预览。没有 `preview` 的请求无效，不退回到客户端拼接的全文。正式分支已变时，发布先以 `conflict` 拒绝，不读取已作废的草稿；预览遇到在旧正式提交上保存、已作废的草稿也返回 `conflict`（未解决的文件仍返回 `invalid`），客户端据此重新读取冲突。
   - 修订原因：原方案由客户端从当前版加冲突区拼全文，冲突区又按三行上下文推算，会丢掉冲突区附近 Agent 的无冲突修改；预览也只含冲突文件，发布却含整棵合并树；发布只绑定正式提交，不绑定草稿。
   - 客户端提交手工编辑的全文：整条请求编码后放得进一条 Noise 记录时内联（`{"type":"inline"}`）；否则先用 `knowledge_upload`（用途 `text`）暂存，再按 ID 引用（`{"type":"staged"}`）。原因是一条 Noise 请求的密文不超过 65,535 字节，JSON 转义会使文本变长。
   - 读取同理：`knowledge_file` 的编码结果不超过 512 KiB 时带 `text`；否则只带 `download`，客户端用现有 `Download` 分块读取。保存和编辑器保存使用相同规则。`knowledge_conflict_file` 里的草稿全文也一样：放不进一条结果时只带 `download`。
