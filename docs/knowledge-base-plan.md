@@ -1,6 +1,6 @@
 # Mimir 知识库开发计划
 
-目标：按 [知识库 PRD](knowledge-base-prd.md) 交付用户全局库、Agent 库、独立 Git 身份、全局提议审批和双端冲突解决。依据：[发布清单](knowledge-base-checklist.md)。基线：`feature/knowledge-base@8fafdab`（仅含 PRD）。以下全部是待开发工作，不是已实现能力，也不授权部署。
+目标：按 [知识库 PRD](knowledge-base-prd.md) 交付用户全局库、Agent 库、独立 Git 身份、全局提议审批和双端冲突解决。依据：[发布清单](knowledge-base-checklist.md)。基线：`feature/knowledge-base@493c6eb`（仅含 PRD）。以下全部是待开发工作，不是已实现能力，也不授权部署。
 
 ## 已决定的边界
 
@@ -40,7 +40,9 @@
 | C 可审计写入     | B       | Agent 用独立 Git 身份直写自己的库；全局库只能提议；双端解冲突；轮换、换钥和首次升级第 3 步完成 | KB-05 写部分、06–09、13–16、18  |
 | R 发布门         | A、B、C | 配额压测、一致备份恢复、删号覆盖、日志审查和真机人工验收均有记录                               | KB-12 及全部复测                |
 
-进度（2026-12-10）：阶段 0 除「能力默认关闭」的运行时验证外完成。阶段 A、B、C 的服务端、Git 入口和 adapter 已实现（提交 26b30e8 至 6d209ed），本机验证了 Git 入口、推送钩子、导入预览和 ref 规则（真实 git 和 OpenSSH）；PostgreSQL、运行时和真实 Gateway 测试已写好，须在 Linux 上运行。Web 和 iPhone 客户端已合入（592b539、0293cbf），只在模拟服务端、合成夹具和模拟器上验证；2026-12-10 外部评审发现的冲突丢修改、预览不完整、审批竞争、暂存未接通、附件缺入口、旧游标和 Git 容器默认启动已修复（服务端 9df05de、26a6560、c62e0a7，Web 合入 3d6fac6，iPhone 合入 2105ca1；契约 D11 已修订），对应的 PostgreSQL、运行时和 Gateway 场景仍待在 Linux 上运行或补写。各项证据和阻塞见[发布清单](knowledge-base-checklist.md)。阶段 R 未开始。
+2026-12-11：分支已 rebase 到 `main`（原末端 d4fafd2）。本文和[发布清单](knowledge-base-checklist.md)中的提交号已换成 rebase 后的提交；内容不变，只有 c62e0a7 的对应提交另把知识库一节改为 Podman 指南第 11 节。
+
+进度（2026-12-10）：阶段 0 除「能力默认关闭」的运行时验证外完成。阶段 A、B、C 的服务端、Git 入口和 adapter 已实现（提交 5ad30d4 至 5dd2dc4），本机验证了 Git 入口、推送钩子、导入预览和 ref 规则（真实 git 和 OpenSSH）；PostgreSQL、运行时和真实 Gateway 测试已写好，须在 Linux 上运行。Web 和 iPhone 客户端已合入（2183734、1d91321），只在模拟服务端、合成夹具和模拟器上验证；2026-12-10 外部评审发现的冲突丢修改、预览不完整、审批竞争、暂存未接通、附件缺入口、旧游标和 Git 容器默认启动已修复（服务端 5bf5715、bd31200、a0c4e5c，Web 合入 1a2c049，iPhone 合入 ace214d；契约 D11 已修订），对应的 PostgreSQL、运行时和 Gateway 场景仍待在 Linux 上运行或补写。各项证据和阻塞见[发布清单](knowledge-base-checklist.md)。阶段 R 未开始。
 
 A 和 B 可以分别验收。C 未通过前，不宣布本功能完成。每个工作包单独提交；验收后在清单中补提交号、复现命令、脱敏证据和未通过项。
 
