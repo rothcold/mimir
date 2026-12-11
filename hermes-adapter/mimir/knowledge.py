@@ -1,7 +1,7 @@
 """Mimir knowledge base for Hosted Agents (contract D6-D9).
 
 Reads use the integration token only, so background and cron workers can read without a live
-chat. The private Git key stays in `$HERMES_HOME/rothcold-connect/knowledge/`; only its path
+chat. The private Git key stays in `$HERMES_HOME/mimir/knowledge/`; only its path
 ever reaches the model, never its contents.
 """
 
@@ -99,7 +99,7 @@ class KeyStore:
     """The Agent's Ed25519 Git key for this Mimir binding (D8)."""
 
     def __init__(self, home: Path):
-        self.root = home / 'rothcold-connect' / 'knowledge'
+        self.root = home / 'mimir' / 'knowledge'
         self.private = self.root / 'id_ed25519'
         self.public = self.root / 'id_ed25519.pub'
         self.known_hosts = self.root / 'known_hosts'
@@ -107,10 +107,12 @@ class KeyStore:
         self.enabled = self.root / 'enabled'
 
     def _prepare(self):
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = self.root.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError('Mimir knowledge key directory is not private')
+        # The pairing store refuses a `mimir/` that is not private, so create it the same way.
+        for directory in (self.root.parent, self.root):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                raise ValueError('Mimir knowledge key directory is not private')
 
     def _write(self, path, data: bytes):
         fd, name = tempfile.mkstemp(prefix='.key-', dir=self.root)

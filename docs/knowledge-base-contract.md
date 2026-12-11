@@ -84,7 +84,7 @@ B 的实测没有运行：本机没有 Docker 和 PostgreSQL，下载的 Postgre
 ## D8：Agent 密钥的本机保存和使用
 
 - 算法：Ed25519。adapter 用 `cryptography` 生成密钥。`cryptography==50.0.2` 是固定 Hermes 的核心直接依赖（Hermes `pyproject.toml` 第 117 行），adapter 不需要新依赖，wheel 声明的依赖不变。
-- 文件：`$HERMES_HOME/rothcold-connect/knowledge/` 目录权限 0700，沿用配对存储的属主和权限检查。其中有 `id_ed25519`（0600，OpenSSH 格式私钥）、`id_ed25519.pub`、`known_hosts`（服务端主机公钥，来自已认证的 `hello`）和 `request.json`（`request_id` 与公钥指纹）。私钥只写这个文件。
+- 文件：`$HERMES_HOME/mimir/knowledge/` 目录权限 0700，沿用配对存储的属主和权限检查。其中有 `id_ed25519`（0600，OpenSSH 格式私钥）、`id_ed25519.pub`、`known_hosts`（服务端主机公钥，来自已认证的 `hello`）和 `request.json`（`request_id` 与公钥指纹）。私钥只写这个文件。
 - Agent 使用：工具的 `hello` 结果给出 clone 命令，例如：
 
   `git clone -c core.sshCommand='ssh -F /dev/null -i <私钥路径> -o IdentitiesOnly=yes -o UserKnownHostsFile=<known_hosts 路径> -o StrictHostKeyChecking=yes' ssh://git@<主机>:<端口>/<库 UUID>.git`
