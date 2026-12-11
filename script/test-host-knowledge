@@ -43,5 +43,6 @@ export ROTHCOLD_HOST_RUNTIME_TEST_PG_SOCKET="$scratch/socket"
 export ROTHCOLD_HOST_RUNTIME_TEST_NETNS="$(readlink /proc/self/ns/net)"
 timeout 300 unshare -Urn sh -ec '
     ip link set lo up
+    cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 -- host_runtime::release:: --ignored
     exec cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 -- host_runtime::knowledge:: --ignored
 '

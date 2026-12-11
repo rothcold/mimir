@@ -298,23 +298,27 @@ impl HostedStore {
         Ok(())
     }
 
-    /// Best effort after commit; the ledger repeats it on the next start.
+    /// Best effort after commit; the ledger repeats it on the next start. The migrated owner's
+    /// knowledge repositories are under `workspaces/` like every other account's.
     fn remove_account_files(&mut self, account: Uuid) {
-        let dir = if self.legacy_file_account.map(AccountId::as_uuid) == Some(account) {
-            self.legacy_file_account = None;
-            self.data_dir.join("attachments")
-        } else {
+        let mut dirs = vec![
             self.data_dir
                 .join("workspaces")
-                .join(account.simple().to_string())
-        };
-        match fs::remove_dir_all(&dir) {
-            Ok(()) => (),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
-            Err(_) => eprintln!(
-                "Could not remove files of deleted account {}; they are removed again on the next start",
-                account.simple()
-            ),
+                .join(account.simple().to_string()),
+        ];
+        if self.legacy_file_account.map(AccountId::as_uuid) == Some(account) {
+            self.legacy_file_account = None;
+            dirs.push(self.data_dir.join("attachments"));
+        }
+        for dir in dirs {
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => (),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => eprintln!(
+                    "Could not remove files of deleted account {}; they are removed again on the next start",
+                    account.simple()
+                ),
+            }
         }
     }
 

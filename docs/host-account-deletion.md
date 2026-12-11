@@ -39,9 +39,9 @@ The account must have a password. A GitHub-only account sets one first with `set
 
 ## What the Host deletes
 
-In one PostgreSQL transaction, the Host deletes the account row, its device and Hermes grant routes, its workspace schema (threads, turns, Inbox, devices, grant, profiles, attachment records and push handles), its onboarding identities (email and GitHub ID) and its agent pairing state. The transaction rechecks the device and the account epoch after the password check. Every connected device and the Hermes connector fail their next operation, because each operation first resolves the account.
+In one PostgreSQL transaction, the Host deletes the account row, its device and Hermes grant routes, its workspace schema (threads, turns, Inbox, devices, grant, profiles, attachment records, push handles and the knowledge base records: libraries, proposals, conflicts, attachment links and push records), its onboarding identities (email and GitHub ID), its agent pairing state and all its knowledge Git keys (user keys, Agent keys and revoked Agent keys). The transaction rechecks the device and the account epoch after the password check. Every connected device, the Hermes connector and every Git session fail their next operation, because each operation first resolves the account or the key.
 
-After the commit, the Host removes the account's private file directory. If that fails, it logs the account ID and removes the directory again at the next start.
+After the commit, the Host removes the account's private file directory `workspaces/<account>/`, which also holds its knowledge repositories. For the owner migrated from a single-account Host, it also removes `attachments/`. If that fails, it logs the account ID and removes the directories again at the next start.
 
 ## Deletion ledger
 
