@@ -1,17 +1,24 @@
 //! Knowledge base records on PostgreSQL: migration 009, upgrade step 1, the site-wide Git key
 //! registry and Git access resolution. Synthetic accounts and keys only.
 use super::{
-    PASSWORD, PIN, TestResult, database, host_pg_schema::seed_password_account, new_database,
+    PASSWORD, PIN, TestResult, database,
+    host_pg_schema::{install_legacy, seed_password_account},
+    new_database,
 };
 use rothcold_host_store::{
-    Error, IntegrationPoll, Store,
-    knowledge::{KeyOwner, LibraryKind, RefUpdate, agent::Registered, parse_public_key},
-    pairing::PairPoll,
-    postgres::{Config, NoTls},
+    Enqueue, Error, IntegrationPoll, Store, Upload,
+    knowledge::{
+        GitAccess, KeyOwner, LibraryKind, RefUpdate,
+        agent::{KEY_RESEND, Registered},
+        parse_public_key,
+    },
+    pairing::{PairPoll, PairStart},
+    postgres::{Client, Config, NoTls},
 };
 use rothcold_noise_protocol::v1::{
     AgentPairDecision as Decision, KnowledgeKeyState, KnowledgePairChoice,
 };
+use std::sync::{Arc, Barrier};
 use uuid::Uuid;
 
 /// More accounts with the first account's password: `create_account` makes only the first.
@@ -27,6 +34,63 @@ fn seed_accounts(config: &Config, usernames: &[&str]) -> TestResult {
 }
 
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFFfA0OACR+mi0OznVXPok57YjiINlBKfyEjvGkSP2cX synthetic@example";
+
+fn workspace(account: Uuid) -> String {
+    format!("rothcold_ws_{}", account.simple())
+}
+
+fn versions(db: &mut Client) -> TestResult<Vec<i32>> {
+    Ok(db
+        .query(
+            "SELECT version FROM rothcold_host.schema_version ORDER BY version",
+            &[],
+        )?
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// One workspace's knowledge rows as text, or only those of one library: what a rerun must
+/// leave as it was.
+fn knowledge_rows(
+    db: &mut Client,
+    account: Uuid,
+    library: Option<Uuid>,
+) -> TestResult<Vec<Option<String>>> {
+    let schema = workspace(account);
+    let tables = [
+        ("host_knowledge_libraries", "id"),
+        ("host_knowledge_pushes", "library"),
+        ("host_knowledge_pending", "library"),
+        ("host_knowledge_requests", "library"),
+        ("host_knowledge_links", "library"),
+        ("host_knowledge_link_state", "library"),
+        ("host_attachments", "library"),
+    ]
+    .map(|(table, column)| {
+        format!("(SELECT string_agg(r::text, ';' ORDER BY r::text) FROM {schema}.{table} r WHERE $1::uuid IS NULL OR r.{column}=$1)")
+    })
+    .join(",");
+    let row = db.query_one(&format!("SELECT {tables}"), &[&library])?;
+    Ok((0..row.len()).map(|i| row.get(i)).collect())
+}
+
+/// Stops the next upgrade step when it reaches this workspace, as a crash there would.
+fn interrupt_at(db: &mut Client, account: Uuid) -> TestResult {
+    db.batch_execute(&format!(
+        "ALTER TABLE {}.host_knowledge_libraries RENAME TO interrupted",
+        workspace(account)
+    ))?;
+    Ok(())
+}
+
+fn resume_at(db: &mut Client, account: Uuid) -> TestResult {
+    db.batch_execute(&format!(
+        "ALTER TABLE {}.interrupted RENAME TO host_knowledge_libraries",
+        workspace(account)
+    ))?;
+    Ok(())
+}
 
 #[test]
 fn migration_009_adds_knowledge_tables_to_every_workspace_once() -> TestResult {
@@ -64,6 +128,166 @@ fn migration_009_adds_knowledge_tables_to_every_workspace_once() -> TestResult {
     Ok(())
 }
 
+/// Migration 009 taken out of one workspace schema again: its layout under version 8.
+const UNDO_009: &str = "
+    DROP TABLE host_knowledge_link_state, host_knowledge_links, host_knowledge_pending,
+        host_knowledge_pushes, host_knowledge_requests, host_knowledge_pair_choices,
+        host_knowledge_agent;
+    ALTER TABLE host_attachments
+        DROP COLUMN library, DROP COLUMN created_at, DROP COLUMN unlinked_at,
+        DROP CONSTRAINT host_attachments_purpose_check,
+        ADD CONSTRAINT host_attachments_purpose_check CHECK (purpose IN ('turn','avatar','backend_avatar'));
+    DROP TABLE host_knowledge_libraries;";
+
+/// Table columns and attachment checks that differ between schema $1 and `v8_reference`.
+const LAYOUT_DIFFERENCES: &str = "
+    WITH layout AS (
+        SELECT n.nspname::text AS schema, c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) AS item
+          FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+         WHERE c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped
+        UNION ALL
+        SELECT n.nspname::text, c.relname || ' ' || pg_get_constraintdef(k.oid)
+          FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+         WHERE k.contype='c' AND c.relname='host_attachments')
+    SELECT count(*) FROM (
+        (SELECT item FROM layout WHERE schema=$1 EXCEPT SELECT item FROM layout WHERE schema='v8_reference')
+        UNION ALL
+        (SELECT item FROM layout WHERE schema='v8_reference' EXCEPT SELECT item FROM layout WHERE schema=$1)) d";
+
+#[test]
+fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> TestResult {
+    // Data written by the current code, then version 9 taken out again (as the M2 isolation
+    // test does for 006): a v8 database whose two workspaces already hold devices, chats, a
+    // chat file and a grant.
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    seed_accounts(&config, &["fixture-b"])?;
+    let a = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let b = store
+        .login_native(&[14; 32], "fixture-b", PASSWORD, "owner")?
+        .scope;
+    let file = Uuid::new_v4();
+    store.stage_attachment(
+        &a,
+        false,
+        Upload {
+            id: file,
+            filename: "notes.txt",
+            mime: "application/octet-stream",
+            kind: "file",
+            size: 8,
+        },
+        || Ok(()),
+    )?;
+    let start = Enqueue::Start { channel: "general" };
+    let chat = store
+        .enqueue(&a, start, Uuid::new_v4(), "v8 fixture text", &[file])?
+        .chat;
+    let start = Enqueue::Start { channel: "general" };
+    store.enqueue(&b, start, Uuid::new_v4(), "second workspace", &[])?;
+    let token = store.issue_integration(&a)?;
+    let connection = store.connect_integration(&token, false)?;
+    let accounts = [a.account().as_uuid(), b.account().as_uuid()];
+    let mut db = config.connect(NoTls)?;
+    let mut tx = db.transaction()?;
+    for account in accounts {
+        tx.batch_execute(&format!(
+            "SET LOCAL search_path TO {}, pg_temp; {UNDO_009}",
+            workspace(account)
+        ))?;
+    }
+    tx.batch_execute("DELETE FROM rothcold_host.schema_version WHERE version=9")?;
+    // The fixture has the layout that migrations 001 to 006 and the account column give.
+    tx.batch_execute("CREATE SCHEMA v8_reference; SET LOCAL search_path TO v8_reference, pg_temp")?;
+    install_legacy(&mut tx, 6)?;
+    tx.batch_execute(
+        "DROP TABLE host_schema; ALTER TABLE host_workspace ADD COLUMN account_id uuid",
+    )?;
+    tx.commit()?;
+    for account in accounts {
+        let differences: i64 = db
+            .query_one(LAYOUT_DIFFERENCES, &[&workspace(account)])?
+            .get(0);
+        assert_eq!(differences, 0);
+    }
+    db.batch_execute("DROP SCHEMA v8_reference CASCADE")?;
+    assert_eq!(versions(&mut db)?, [7, 8]);
+
+    // The new binary starts: version 9 reaches both populated workspaces.
+    let mut store = Store::new(config.connect(NoTls)?);
+    store.migrate()?;
+    assert_eq!(versions(&mut db)?, [7, 8, 9]);
+    let schemas: i64 = db
+        .query_one(
+            "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relname='host_knowledge_libraries' AND n.nspname LIKE 'rothcold_ws_%'",
+            &[],
+        )?
+        .get(0);
+    assert_eq!(schemas, 2);
+    // Devices, the chat with its file and the grant still work.
+    store.check_device(&a)?;
+    store.check_device(&b)?;
+    let history = store.history(&a, chat, 0)?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].1.text, "v8 fixture text");
+    assert_eq!(history[0].1.attachments.len(), 1);
+    store.authenticate_integration(&token, &connection)?;
+    // The upgraded workspaces take the first-upgrade steps and knowledge uploads.
+    store.install_knowledge_schema()?;
+    assert_eq!(store.ensure_global_libraries()?.len(), 2);
+    let agents = store.ensure_agent_libraries()?;
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].0, a.account());
+    let global = store.knowledge_libraries(&a)?[0].id;
+    store.stage_knowledge_attachment(
+        &a,
+        global,
+        Upload {
+            id: Uuid::new_v4(),
+            filename: "diagram.png",
+            mime: "image/png",
+            kind: "image",
+            size: 10,
+        },
+        || Ok(()),
+    )?;
+    let mut snapshot = || -> TestResult<Vec<Vec<Option<String>>>> {
+        accounts
+            .iter()
+            .map(|account| knowledge_rows(&mut db, *account, None))
+            .collect()
+    };
+    let rows = snapshot()?;
+
+    // Starting again does not apply version 9 a second time and changes nothing.
+    Store::new(config.connect(NoTls)?).migrate()?;
+    assert_eq!(snapshot()?, rows);
+    // A version combination this binary does not know refuses to start and changes nothing.
+    for (change, undo) in [
+        (
+            "DELETE FROM rothcold_host.schema_version WHERE version=8",
+            "INSERT INTO rothcold_host.schema_version VALUES (8)",
+        ),
+        (
+            "INSERT INTO rothcold_host.schema_version VALUES (10)",
+            "DELETE FROM rothcold_host.schema_version WHERE version=10",
+        ),
+    ] {
+        config.connect(NoTls)?.batch_execute(change)?;
+        assert_eq!(
+            Store::new(config.connect(NoTls)?).migrate(),
+            Err(Error::Conflict("Unsupported hosted database schema"))
+        );
+        config.connect(NoTls)?.batch_execute(undo)?;
+        assert_eq!(snapshot()?, rows);
+    }
+    assert_eq!(versions(&mut config.connect(NoTls)?)?, [7, 8, 9]);
+    assert_eq!(store.history(&a, chat, 0)?.len(), 1);
+    Ok(())
+}
+
 #[test]
 fn upgrade_step_one_creates_exactly_one_global_library_per_workspace_and_reruns() -> TestResult {
     let (config, mut store) = database()?;
@@ -96,6 +320,118 @@ fn upgrade_step_one_creates_exactly_one_global_library_per_workspace_and_reruns(
     assert_eq!(
         store.knowledge_library(&scope, other).err(),
         Some(Error::Missing)
+    );
+    Ok(())
+}
+
+#[test]
+fn upgrade_step_one_reruns_after_an_interruption_and_keeps_existing_libraries() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    seed_accounts(&config, &["fixture-b", "fixture-c"])?;
+    store.install_knowledge_schema()?;
+    let mut db = config.connect(NoTls)?;
+    let accounts: Vec<Uuid> = db
+        .query("SELECT id FROM rothcold_host.accounts ORDER BY id", &[])?
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    let globals = |db: &mut Client| -> TestResult<Vec<Vec<Uuid>>> {
+        accounts
+            .iter()
+            .map(|account| {
+                Ok(db
+                    .query(
+                        &format!(
+                            "SELECT id FROM {}.host_knowledge_libraries WHERE kind='global'",
+                            workspace(*account)
+                        ),
+                        &[],
+                    )?
+                    .into_iter()
+                    .map(|r| r.get(0))
+                    .collect())
+            })
+            .collect()
+    };
+
+    // Step 1 stops at the second workspace in its order; the first keeps what it created.
+    interrupt_at(&mut db, accounts[1])?;
+    assert_eq!(store.ensure_global_libraries().err(), Some(Error::Storage));
+    resume_at(&mut db, accounts[1])?;
+    let partial = globals(&mut db)?;
+    assert_eq!(partial.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0, 0]);
+    // The rerun reuses that library and completes the others, one each.
+    let rerun = store.ensure_global_libraries()?;
+    let complete = globals(&mut db)?;
+    assert_eq!(complete.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 1]);
+    assert_eq!(complete[0], partial[0]);
+    assert_eq!(
+        rerun
+            .iter()
+            .map(|(account, id)| (account.as_uuid(), *id))
+            .collect::<Vec<_>>(),
+        accounts
+            .iter()
+            .zip(&complete)
+            .map(|(account, ids)| (*account, ids[0]))
+            .collect::<Vec<_>>()
+    );
+
+    // Later the global library has content: an Agent library beside it, a push, an open
+    // item and a linked attachment.
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    store.issue_integration(&scope)?;
+    let global = store.knowledge_libraries(&scope)?[0].id;
+    let commit = "1".repeat(40);
+    store.record_git_push(
+        &GitAccess {
+            account: scope.account(),
+            library: global,
+            kind: LibraryKind::Global,
+            owner: KeyOwner::User,
+            prefix: "user".into(),
+        },
+        &[RefUpdate {
+            reference: "refs/heads/main".into(),
+            old: None,
+            new: Some(commit.clone()),
+        }],
+    )?;
+    store.create_knowledge_conflict(&scope, Uuid::new_v4(), global, &commit, &"2".repeat(40))?;
+    let attachment = Uuid::new_v4();
+    store.stage_knowledge_attachment(
+        &scope,
+        global,
+        Upload {
+            id: attachment,
+            filename: "diagram.png",
+            mime: "image/png",
+            kind: "image",
+            size: 10,
+        },
+        || Ok(()),
+    )?;
+    store.rebuild_knowledge_links(
+        scope.account(),
+        global,
+        Some(&commit),
+        &[("a.md".into(), attachment)],
+    )?;
+    let account = scope.account().as_uuid();
+    let before = knowledge_rows(&mut db, account, None)?;
+    assert_eq!(bound(&mut store, &scope)?.len(), 1);
+    // The next start reruns step 1: the same libraries, nothing cleared.
+    assert_eq!(store.ensure_global_libraries()?, rerun);
+    assert_eq!(knowledge_rows(&mut db, account, None)?, before);
+    assert_eq!(globals(&mut db)?, complete);
+    assert_eq!(
+        store
+            .knowledge_references(&scope, global, &commit, "a.md")?
+            .map(|files| files.len()),
+        Some(1)
     );
     Ok(())
 }
@@ -220,13 +556,13 @@ fn git_access_resolves_only_the_keys_own_account_and_follows_removal() -> TestRe
     Ok(())
 }
 
-fn pair(
+/// A pairing the owner approved, not yet polled by the Agent.
+fn approve(
     store: &mut Store,
     scope: &rothcold_host_store::DeviceScope,
-    config: &rothcold_host_store::postgres::Config,
     choice: Option<KnowledgePairChoice>,
     name: &str,
-) -> TestResult<String> {
+) -> TestResult<PairStart> {
     let start = store.start_pair(name)?;
     let preview = store.pair_preview(scope, &start.user_code)?;
     store.pair_decide_with_library(
@@ -236,6 +572,11 @@ fn pair(
         Decision::Allow,
         choice.as_ref(),
     )?;
+    Ok(start)
+}
+
+/// The Agent's poll that claims the approved pairing's candidate token.
+fn claim(store: &mut Store, config: &Config, start: &PairStart) -> TestResult<String> {
     config
         .connect(NoTls)?
         .batch_execute("UPDATE rothcold_host.agent_pairs SET next_poll=0")?;
@@ -243,6 +584,17 @@ fn pair(
         PairPoll::Approved(token) => Ok(token),
         _ => Err("expected a candidate".into()),
     }
+}
+
+fn pair(
+    store: &mut Store,
+    scope: &rothcold_host_store::DeviceScope,
+    config: &Config,
+    choice: Option<KnowledgePairChoice>,
+    name: &str,
+) -> TestResult<String> {
+    let start = approve(store, scope, choice, name)?;
+    claim(store, config, &start)
 }
 
 fn bound(
@@ -407,6 +759,325 @@ fn pairing_binds_a_library_only_on_activation_and_rotation_revokes_agent_keys() 
 }
 
 #[test]
+fn expired_or_failed_activations_leave_the_old_binding_unchanged() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    // The current Agent: a bound library, a registered key and a live connection.
+    let old = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway A",
+    )?;
+    let connection = store.connect_integration(&old, false)?;
+    let lease = store.authenticate_integration(&old, &connection)?;
+    store.knowledge_hello(&old, Some(&connection))?;
+    let IntegrationPoll::KnowledgeKey(request) = store.poll_integration(&lease)? else {
+        return Err("expected a key request".into());
+    };
+    let key = parse_public_key(KEY, KeyOwner::Agent)?;
+    store.register_agent_key(&old, request.request, &key)?;
+    let id = store.git_key(&key)?.ok_or("agent key not found")?;
+    let libraries = bound(&mut store, &scope)?;
+    let (library, old_binding) = store
+        .knowledge_agent_context(&old)?
+        .library
+        .ok_or("no bound library")?;
+    let unchanged = |store: &mut Store| -> TestResult {
+        assert_eq!(bound(store, &scope)?, libraries);
+        let ctx = store.knowledge_agent_context(&old)?;
+        assert_eq!(ctx.library, Some((library, old_binding)));
+        assert_eq!(ctx.key, KnowledgeKeyState::Registered);
+        store.check_integration(&lease)?;
+        assert_eq!(store.git_key(&key)?, Some(id));
+        assert!(store.git_access(id, library)?.is_some());
+        Ok(())
+    };
+    let replace = || {
+        Some(KnowledgePairChoice::Existing {
+            id: library.to_string(),
+            replace: true,
+        })
+    };
+    let expire = || -> TestResult {
+        config.connect(NoTls)?.batch_execute(
+            "UPDATE rothcold_host.agent_pairs SET expires_at=1 WHERE status<>'activated'",
+        )?;
+        Ok(())
+    };
+
+    // A replacement for the bound library times out before the Agent polls it.
+    let start = approve(&mut store, &scope, replace(), "Gateway B")?;
+    expire()?;
+    assert!(matches!(
+        store.poll_pair(&start.device_code)?,
+        PairPoll::Expired
+    ));
+    unchanged(&mut store)?;
+    // It times out after the Agent claimed it, before the first connection activates it.
+    let start = approve(&mut store, &scope, replace(), "Gateway B")?;
+    let candidate = claim(&mut store, &config, &start)?;
+    expire()?;
+    assert_eq!(
+        store.connect_integration(&candidate, false).err(),
+        Some(Error::Unauthorized)
+    );
+    unchanged(&mut store)?;
+    // Activation fails because the approving device signed out.
+    let approver = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "approver")?
+        .scope;
+    let start = approve(&mut store, &approver, replace(), "Gateway B")?;
+    let candidate = claim(&mut store, &config, &start)?;
+    store.logout(&approver)?;
+    assert_eq!(
+        store.connect_integration(&candidate, false).err(),
+        Some(Error::Unauthorized)
+    );
+    unchanged(&mut store)?;
+    // Activation fails after the grant changed inside its transaction (forced here by
+    // pointing every recorded choice at the global library): all of it rolls back.
+    let start = approve(&mut store, &scope, replace(), "Gateway B")?;
+    let candidate = claim(&mut store, &config, &start)?;
+    let global = store.knowledge_agent_context(&old)?.global;
+    let choices = format!(
+        "UPDATE {}.host_knowledge_pair_choices SET library=$1",
+        workspace(scope.account().as_uuid())
+    );
+    let mut db = config.connect(NoTls)?;
+    db.execute(&choices, &[&global])?;
+    assert_eq!(
+        store.connect_integration(&candidate, false).err(),
+        Some(Error::Conflict("The chosen library no longer exists"))
+    );
+    unchanged(&mut store)?;
+    // With the choice restored the same candidate activates: the binding moves and the old
+    // Agent's grant and key end in that one transaction.
+    db.execute(&choices, &[&library])?;
+    store.connect_integration(&candidate, false)?;
+    let (moved, binding) = store
+        .knowledge_agent_context(&candidate)?
+        .library
+        .ok_or("no bound library")?;
+    assert_eq!(moved, library);
+    assert_ne!(binding, old_binding);
+    assert_eq!(
+        store.knowledge_agent_context(&old).err(),
+        Some(Error::Unauthorized)
+    );
+    assert_eq!(store.git_key(&key)?, None);
+    Ok(())
+}
+
+/// Each token's first connection, on its own database connection, at the same moment.
+fn connect_at_once(config: &Config, tokens: &[&str]) -> TestResult<Vec<Result<String, Error>>> {
+    let barrier = Arc::new(Barrier::new(tokens.len()));
+    let mut threads = Vec::new();
+    for token in tokens {
+        let mut store = Store::new(config.connect(NoTls)?);
+        store.install_pairing_schema()?;
+        store.install_knowledge_schema()?;
+        let (barrier, token) = (barrier.clone(), token.to_string());
+        threads.push(std::thread::spawn(move || {
+            barrier.wait();
+            store.connect_integration(&token, false)
+        }));
+    }
+    threads
+        .into_iter()
+        .map(|thread| thread.join().map_err(|_| "thread panicked".into()))
+        .collect()
+}
+
+#[test]
+fn concurrent_activations_leave_at_most_one_valid_binding() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let old = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway A",
+    )?;
+    store.connect_integration(&old, false)?;
+    let library = bound(&mut store, &scope)?[0].0;
+    let current = |store: &mut Store| -> TestResult<Vec<Uuid>> {
+        Ok(bound(store, &scope)?
+            .into_iter()
+            .filter(|(_, b)| *b)
+            .map(|(l, _)| l)
+            .collect())
+    };
+
+    // Two replacements approved at the same grant generation, one linking the bound library
+    // and one with a new library, connect for the first time at the same moment.
+    let linking = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::Existing {
+            id: library.to_string(),
+            replace: true,
+        }),
+        "Gateway B",
+    )?;
+    let fresh = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway C",
+    )?;
+    let results = connect_at_once(&config, &[&linking, &fresh])?;
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(
+        results
+            .iter()
+            .any(|r| r.as_ref().err() == Some(&Error::Unauthorized))
+    );
+    let (winner, loser) = if results[0].is_ok() {
+        (&linking, &fresh)
+    } else {
+        (&fresh, &linking)
+    };
+    let one = current(&mut store)?;
+    assert_eq!(one.len(), 1);
+    assert_eq!(
+        store
+            .knowledge_agent_context(winner)?
+            .library
+            .map(|(l, _)| l),
+        Some(one[0])
+    );
+    for token in [loser, &old] {
+        assert_eq!(
+            store.knowledge_agent_context(token).err(),
+            Some(Error::Unauthorized)
+        );
+    }
+    // The losing candidate cannot activate later either.
+    assert_eq!(
+        store.connect_integration(loser, false).err(),
+        Some(Error::Unauthorized)
+    );
+
+    // The same token's first connection twice at once: one activation and one new library.
+    let again = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway D",
+    )?;
+    let before = bound(&mut store, &scope)?.len();
+    for result in connect_at_once(&config, &[&again, &again])? {
+        result?;
+    }
+    assert_eq!(bound(&mut store, &scope)?.len(), before + 1);
+    let one = current(&mut store)?;
+    assert_eq!(one.len(), 1);
+    assert_eq!(
+        store
+            .knowledge_agent_context(&again)?
+            .library
+            .map(|(l, _)| l),
+        Some(one[0])
+    );
+    Ok(())
+}
+
+#[test]
+fn agent_keys_are_refused_until_activation_and_binding_are_complete() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let key = parse_public_key(KEY, KeyOwner::Agent)?;
+
+    // Approved and claimed, not yet activated: the candidate token cannot report a key.
+    let start = approve(
+        &mut store,
+        &scope,
+        Some(KnowledgePairChoice::New),
+        "Gateway",
+    )?;
+    let candidate = claim(&mut store, &config, &start)?;
+    assert_eq!(
+        store.register_agent_key(&candidate, Uuid::new_v4(), &key),
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        store.knowledge_hello(&candidate, None).err(),
+        Some(Error::Unauthorized)
+    );
+    // Cancelled before activation: it never activates and still cannot report a key.
+    store.pair_cancel(&scope, &start.user_code)?;
+    assert_eq!(
+        store.connect_integration(&candidate, false).err(),
+        Some(Error::Unauthorized)
+    );
+    assert_eq!(
+        store.register_agent_key(&candidate, Uuid::new_v4(), &key),
+        Err(Error::Unauthorized)
+    );
+    assert!(bound(&mut store, &scope)?.is_empty());
+    assert_eq!(store.git_key(&key)?, None);
+
+    // An active grant made while the knowledge base was off has no library yet: a report is
+    // stale, before step 2 and after it, until step 3 asks for the key.
+    let token = Store::new(config.connect(NoTls)?).issue_integration(&scope)?;
+    let connection = store.connect_integration(&token, false)?;
+    let lease = store.authenticate_integration(&token, &connection)?;
+    store.knowledge_hello(&token, Some(&connection))?;
+    assert_eq!(store.knowledge_agent_context(&token)?.library, None);
+    assert_eq!(
+        store.register_agent_key(&token, Uuid::new_v4(), &key)?,
+        Registered::Stale
+    );
+    store.ensure_agent_libraries()?;
+    let (library, _) = store
+        .knowledge_agent_context(&token)?
+        .library
+        .ok_or("step 2 bound no library")?;
+    assert_eq!(
+        store.register_agent_key(&token, Uuid::new_v4(), &key)?,
+        Registered::Stale
+    );
+    assert_eq!(store.git_key(&key)?, None);
+    assert_eq!(store.request_initial_agent_keys()?, 1);
+    let IntegrationPoll::KnowledgeKey(request) = store.poll_integration(&lease)? else {
+        return Err("expected a key request".into());
+    };
+    assert_eq!(
+        store.register_agent_key(&token, Uuid::new_v4(), &key)?,
+        Registered::Stale
+    );
+    assert_eq!(store.git_key(&key)?, None);
+    assert!(matches!(
+        store.register_agent_key(&token, request.request, &key)?,
+        Registered::Fingerprint(_)
+    ));
+    let id = store.git_key(&key)?.ok_or("agent key not found")?;
+    assert!(store.git_access(id, library)?.is_some());
+    Ok(())
+}
+
+#[test]
 fn upgrade_steps_two_and_three_follow_valid_grants_and_rerun() -> TestResult {
     let (config, mut store) = database()?;
     store.create_account("fixture-none", PASSWORD)?;
@@ -478,6 +1149,267 @@ fn grants_made_while_the_service_runs_get_an_agent_library_at_once() -> TestResu
     // A disconnect binds nothing.
     store.revoke_integration(&scope)?;
     assert!(bound(&mut store, &scope)?.iter().all(|(_, b)| !b));
+    Ok(())
+}
+
+#[test]
+fn upgrade_step_two_leaves_an_unbound_old_agent_library_untouched() -> TestResult {
+    // A grant from before the knowledge base; the first upgrade bound a library to it.
+    let (config, mut off) = database()?;
+    off.create_account("fixture-a", PASSWORD)?;
+    let scope = off
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    off.issue_integration(&scope)?;
+    let mut store = Store::new(config.connect(NoTls)?);
+    store.install_knowledge_schema()?;
+    store.ensure_global_libraries()?;
+    let first = store.ensure_agent_libraries()?;
+    assert_eq!(first.len(), 1);
+    let old = first[0].1;
+    // It has content: a push and an open conflict.
+    let commit = "1".repeat(40);
+    store.record_git_push(
+        &GitAccess {
+            account: scope.account(),
+            library: old,
+            kind: LibraryKind::Agent,
+            owner: KeyOwner::User,
+            prefix: "user".into(),
+        },
+        &[RefUpdate {
+            reference: "refs/heads/main".into(),
+            old: None,
+            new: Some(commit.clone()),
+        }],
+    )?;
+    store.create_knowledge_conflict(&scope, Uuid::new_v4(), old, &commit, &"2".repeat(40))?;
+    // With the knowledge base off again, the owner issues a new grant by hand: the old
+    // library is unbound and nothing else is bound.
+    off.issue_integration(&scope)?;
+    assert_eq!(bound(&mut store, &scope)?, [(old, false)]);
+    let mut db = config.connect(NoTls)?;
+    let account = scope.account().as_uuid();
+    let untouched = knowledge_rows(&mut db, account, Some(old))?;
+
+    // The next start runs step 2 for the new grant: a new library, the old one as it was.
+    let created = store.ensure_agent_libraries()?;
+    assert_eq!(created.len(), 1);
+    assert_ne!(created[0].1, old);
+    assert_eq!(store.ensure_agent_libraries()?, created);
+    assert_eq!(store.request_initial_agent_keys()?, 1);
+    assert_eq!(knowledge_rows(&mut db, account, Some(old))?, untouched);
+    let libraries = bound(&mut store, &scope)?;
+    assert_eq!(libraries.len(), 2);
+    assert!(libraries.contains(&(old, false)));
+    assert!(libraries.contains(&(created[0].1, true)));
+    Ok(())
+}
+
+/// KB-15: four kinds of workspace through the first upgrade, with interruptions, a lost
+/// delivery and a lost registration reply.
+#[test]
+fn first_upgrade_reaches_each_workspace_kind_once_and_survives_interruptions() -> TestResult {
+    // Before the upgrade, with the knowledge base off: one workspace never had an Agent,
+    // two have a valid grant and were connected, one disconnected its Agent.
+    let (config, mut off) = database()?;
+    off.create_account("fixture-none", PASSWORD)?;
+    seed_accounts(
+        &config,
+        &["fixture-online", "fixture-offline", "fixture-gone"],
+    )?;
+    let none = off
+        .login_native(&PIN, "fixture-none", PASSWORD, "owner")?
+        .scope;
+    let online = off
+        .login_native(&[31; 32], "fixture-online", PASSWORD, "owner")?
+        .scope;
+    let offline = off
+        .login_native(&[32; 32], "fixture-offline", PASSWORD, "owner")?
+        .scope;
+    let gone = off
+        .login_native(&[33; 32], "fixture-gone", PASSWORD, "owner")?
+        .scope;
+    let online_token = off.issue_integration(&online)?;
+    let offline_token = off.issue_integration(&offline)?;
+    let gone_token = off.issue_integration(&gone)?;
+    for token in [&online_token, &offline_token, &gone_token] {
+        off.connect_integration(token, false)?;
+    }
+    off.revoke_integration(&gone)?;
+    let mut db = config.connect(NoTls)?;
+    let agent_libraries = |db: &mut Client| -> TestResult<Vec<i64>> {
+        [&none, &online, &offline, &gone]
+            .iter()
+            .map(|scope| {
+                Ok(db
+                    .query_one(
+                        &format!(
+                            "SELECT count(*) FROM {}.host_knowledge_libraries WHERE kind='agent'",
+                            workspace(scope.account().as_uuid())
+                        ),
+                        &[],
+                    )?
+                    .get(0))
+            })
+            .collect()
+    };
+
+    // The first start with the knowledge base on; connections from before are gone.
+    let mut store = Store::new(config.connect(NoTls)?);
+    store.recover_after_restart()?;
+    store.install_knowledge_schema()?;
+    // Step 1: one global library each, and nothing else yet.
+    assert_eq!(store.ensure_global_libraries()?.len(), 4);
+    for scope in [&none, &online, &offline, &gone] {
+        let libraries = store.knowledge_libraries(scope)?;
+        assert_eq!(libraries.len(), 1);
+        assert_eq!(libraries[0].kind, LibraryKind::Global);
+        assert_eq!(store.knowledge_agent(scope)?.key, KnowledgeKeyState::None);
+    }
+    // Step 2 stops partway: of the two valid grants, the one it reaches first keeps its new
+    // library, the other has none yet.
+    let mut valid = [online.account().as_uuid(), offline.account().as_uuid()];
+    valid.sort();
+    interrupt_at(&mut db, valid[1])?;
+    assert_eq!(store.ensure_agent_libraries().err(), Some(Error::Storage));
+    resume_at(&mut db, valid[1])?;
+    let reached: Vec<i64> = [&none, &online, &offline, &gone]
+        .iter()
+        .map(|scope| i64::from(scope.account().as_uuid() == valid[0]))
+        .collect();
+    assert_eq!(agent_libraries(&mut db)?, reached);
+    let kept: Uuid = db
+        .query_one(
+            &format!(
+                "SELECT id FROM {}.host_knowledge_libraries WHERE kind='agent'",
+                workspace(valid[0])
+            ),
+            &[],
+        )?
+        .get(0);
+    // The rerun completes step 2 and reuses the first library; so does the next start
+    // after an interruption between steps 2 and 3, which reruns steps 1 and 2.
+    let created = store.ensure_agent_libraries()?;
+    assert_eq!(created.len(), 2);
+    assert!(
+        created
+            .iter()
+            .any(|(account, id)| account.as_uuid() == valid[0] && *id == kept)
+    );
+    assert_eq!(agent_libraries(&mut db)?, [0, 1, 1, 0]);
+    assert_eq!(store.ensure_global_libraries()?.len(), 4);
+    assert_eq!(store.ensure_agent_libraries()?, created);
+    assert_eq!(agent_libraries(&mut db)?, [0, 1, 1, 0]);
+    let library = |scope: &rothcold_host_store::DeviceScope| -> TestResult<Uuid> {
+        Ok(created
+            .iter()
+            .find(|(account, _)| *account == scope.account())
+            .ok_or("no Agent library")?
+            .1)
+    };
+
+    // The online Agent is back before step 3: it said hello, but there is no request yet.
+    let connection = store.connect_integration(&online_token, false)?;
+    let lease = store.authenticate_integration(&online_token, &connection)?;
+    store.knowledge_hello(&online_token, Some(&connection))?;
+    assert!(matches!(
+        store.poll_integration(&lease)?,
+        IntegrationPoll::Turn(None)
+    ));
+    // Step 3 asks both valid grants once, never the other two.
+    assert_eq!(store.request_initial_agent_keys()?, 2);
+    assert_eq!(store.request_initial_agent_keys()?, 0);
+    // When the online Agent sees its request, its library exists and is bound to it.
+    let IntegrationPoll::KnowledgeKey(request) = store.poll_integration(&lease)? else {
+        return Err("expected a key request".into());
+    };
+    assert!(!request.regenerate);
+    let (seen, binding) = store
+        .knowledge_agent_context(&online_token)?
+        .library
+        .ok_or("no bound library at the request")?;
+    assert_eq!(seen, library(&online)?);
+    assert!(
+        store
+            .knowledge_libraries(&online)?
+            .iter()
+            .any(|l| l.id == seen && l.binding == Some(binding))
+    );
+    // Within the resend interval nothing is delivered twice; after it, the same request
+    // again, not a new one.
+    assert!(matches!(
+        store.poll_integration(&lease)?,
+        IntegrationPoll::Turn(None)
+    ));
+    let resend = format!(
+        "UPDATE {}.host_knowledge_agent SET key_sent_at=key_sent_at-$1",
+        workspace(online.account().as_uuid())
+    );
+    db.execute(&resend, &[&KEY_RESEND])?;
+    let IntegrationPoll::KnowledgeKey(again) = store.poll_integration(&lease)? else {
+        return Err("expected the request again".into());
+    };
+    assert_eq!(again.request, request.request);
+
+    // The offline Agent's request waits; it arrives on its next connection.
+    assert_eq!(
+        store.knowledge_agent(&offline)?.key,
+        KnowledgeKeyState::Waiting
+    );
+    let connection = store.connect_integration(&offline_token, false)?;
+    let offline_lease = store.authenticate_integration(&offline_token, &connection)?;
+    store.knowledge_hello(&offline_token, Some(&connection))?;
+    let IntegrationPoll::KnowledgeKey(_) = store.poll_integration(&offline_lease)? else {
+        return Err("expected the waiting key request".into());
+    };
+    assert_eq!(
+        store
+            .knowledge_agent_context(&offline_token)?
+            .library
+            .map(|(l, _)| l),
+        Some(library(&offline)?)
+    );
+    // No Agent, and a disconnected Agent: no library, no request, no access.
+    for scope in [&none, &gone] {
+        assert_eq!(store.knowledge_agent(scope)?.key, KnowledgeKeyState::None);
+        assert!(bound(&mut store, scope)?.is_empty());
+    }
+    assert_eq!(
+        store.knowledge_agent_context(&gone_token).err(),
+        Some(Error::Unauthorized)
+    );
+
+    // The online Agent registers, the reply is lost, and it retries the same request: the
+    // same result, one key, no new library or request, even after later starts.
+    let key = parse_public_key(KEY, KeyOwner::Agent)?;
+    let registered = store.register_agent_key(&online_token, request.request, &key)?;
+    assert_eq!(
+        store.register_agent_key(&online_token, request.request, &key)?,
+        registered
+    );
+    let keys: i64 = db
+        .query_one(
+            "SELECT count(*) FROM rothcold_host.knowledge_keys WHERE account=$1",
+            &[&online.account().as_uuid()],
+        )?
+        .get(0);
+    assert_eq!(keys, 1);
+    assert_eq!(
+        store.knowledge_agent(&online)?.key,
+        KnowledgeKeyState::Registered
+    );
+    db.execute(&resend, &[&KEY_RESEND])?;
+    assert!(matches!(
+        store.poll_integration(&lease)?,
+        IntegrationPoll::Turn(None)
+    ));
+    assert_eq!(store.ensure_global_libraries()?.len(), 4);
+    assert_eq!(store.ensure_agent_libraries()?, created);
+    assert_eq!(store.request_initial_agent_keys()?, 0);
+    assert_eq!(agent_libraries(&mut db)?, [0, 1, 1, 0]);
+    let id = store.git_key(&key)?.ok_or("agent key not found")?;
+    assert!(store.git_access(id, seen)?.is_some());
     Ok(())
 }
 
@@ -663,5 +1595,65 @@ fn global_proposals_and_staged_conflicts_coexist_and_reach_the_owner() -> TestRe
     // Once dismissed, the same candidate can be staged again as a new item.
     store.close_knowledge_pending(&scope, first, "dismissed", None, None)?;
     assert_ne!(stage(&mut store)?, first);
+    Ok(())
+}
+
+#[test]
+fn a_global_proposal_waits_for_an_offline_owner() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let owner = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let token = pair(
+        &mut store,
+        &owner,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway",
+    )?;
+    store.connect_integration(&token, false)?;
+    let ctx = store.knowledge_agent_context(&token)?;
+    let (_, binding) = ctx.library.ok_or("no bound library")?;
+    // The owner signs out of the only device and the service restarts: no device session
+    // and no Agent connection is left.
+    store.logout(&owner)?;
+    store.recover_after_restart()?;
+
+    // The Agent pushes a proposal from a background task; the Git entry records it.
+    let (head, candidate) = ("1".repeat(40), "2".repeat(40));
+    store.record_agent_proposals(
+        ctx.account,
+        ctx.global,
+        binding,
+        Some(&head),
+        &[RefUpdate {
+            reference: format!("refs/heads/proposals/{binding}/release"),
+            old: None,
+            new: Some(candidate.clone()),
+        }],
+    )?;
+    assert_eq!(
+        store.knowledge_pending(&owner, None, None, 10).err(),
+        Some(Error::Unauthorized)
+    );
+    store.recover_after_restart()?;
+
+    // The owner comes back on a new device: the proposal is open, as it was pushed.
+    let back = store
+        .login_native(&[14; 32], "fixture-a", PASSWORD, "back")?
+        .scope;
+    let open = store.knowledge_pending(&back, Some(ctx.global), None, 10)?;
+    assert_eq!(open.len(), 1);
+    assert!(open[0].proposal);
+    assert_eq!(open[0].origin, KeyOwner::Agent);
+    assert_eq!(
+        (open[0].base.as_str(), open[0].candidate.as_str()),
+        (head.as_str(), candidate.as_str())
+    );
+    let (_, state, _) = store.knowledge_pending_item(&back, open[0].id)?;
+    assert_eq!(state, "open");
     Ok(())
 }
