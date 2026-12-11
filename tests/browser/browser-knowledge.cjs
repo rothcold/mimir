@@ -110,7 +110,9 @@ test('an explicit save sends one request; a lost receipt retries the same reques
 test('text that does not fit one Noise record is staged first', async (t) => {
   const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
   await openReadme(page);
-  const text = '发布规范\n'.repeat(6000);
+  // More UTF-8 bytes than one record holds, but fewer UTF-16 units. Keep the lines few and long:
+  // fill uses Chromium's insertText, which edits once per line, so 6000 lines take about 30 s.
+  const text = `${'发布规范'.repeat(100)}\n`.repeat(60);
   await page.locator('#knowledge-text').fill(text);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.getByText('Published · commit 2222222').waitFor();
