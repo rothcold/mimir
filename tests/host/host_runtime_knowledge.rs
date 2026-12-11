@@ -307,6 +307,7 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
         .head
         .clone()
         .ok_or_else(|| io::Error::other("no head"))?;
+    let c2 = publish_in_order(addr, pin, &mut owner, &library, &c2)?;
     let c2 = stale_preview_is_refused(&git, &copy, &mut owner, &library, &c2)?;
 
     // An invalid push is rejected whole and leaves the formal branch unchanged.
@@ -616,6 +617,51 @@ fn agent_proposal_races(
     assert_eq!(head(owner)?.as_deref(), Some(expected.as_str()));
     assert!(proposals(owner)?.is_empty());
 
+    // The update and approval race below, one step at a time so that both orders run every
+    // time. The owner approves first: main is the reviewed merge, and the Agent's later update
+    // waits as one new proposal for the new commit.
+    let proposed = commit("agent-ordered.md")?;
+    assert!(push("ordered")?.status.success());
+    let [id] = &proposals(owner)?[..] else {
+        return Err(io::Error::other("expected one proposal"));
+    };
+    let Outcome::KnowledgeProposal {
+        proposal,
+        current,
+        result: Some(result),
+        ..
+    } = request(owner, Request::KnowledgeProposal { id: id.clone() })?
+    else {
+        return Err(io::Error::other("expected a proposal that merges"));
+    };
+    assert_eq!(proposal, proposed);
+    let approved = saved(request(owner, decide(id, &(proposal, current), true))?)?;
+    assert_eq!(approved, result);
+    let update = commit("agent-after-approval.md")?;
+    assert!(push("ordered")?.status.success());
+    assert_eq!(head(owner)?.as_deref(), Some(result.as_str()));
+    let [id] = &proposals(owner)?[..] else {
+        return Err(io::Error::other("expected the updated proposal"));
+    };
+    let reviewed = review(owner, id)?;
+    assert_eq!(reviewed.0, update);
+    // The Agent updates first, after the owner's review: approving the reviewed pair is
+    // refused, main does not move, and one open proposal shows the new commit.
+    let update = commit("agent-after-review.md")?;
+    assert!(push("ordered")?.status.success());
+    denied(owner, decide(id, &reviewed, true), ErrorCode::Conflict)?;
+    assert_eq!(head(owner)?.as_deref(), Some(result.as_str()));
+    let [id] = &proposals(owner)?[..] else {
+        return Err(io::Error::other("expected the updated proposal"));
+    };
+    let reviewed = review(owner, id)?;
+    assert_eq!(reviewed.0, update);
+    // The race below starts with no open proposal.
+    assert!(matches!(
+        request(owner, decide(id, &reviewed, false))?,
+        Outcome::Ok
+    ));
+
     // The Agent updates its proposal while the owner approves the reviewed commit.
     let second = commit("agent-two.md")?;
     assert!(push("two")?.status.success());
@@ -796,4 +842,85 @@ fn resolve_publish_and_race(
     let expected = if published { third.as_str() } else { current };
     assert_eq!(head(owner)?.as_deref(), Some(expected));
     Ok(())
+}
+
+/// The publish races of `resolve_publish_and_race`, one step at a time so that every order runs
+/// every time (a draft save before the publish is checked there). A dismissal from another
+/// device before the publish, and a draft save or a dismissal after it, are refused with
+/// `conflict`; main moves only to the reviewed preview. Returns the new formal commit.
+fn publish_in_order(
+    addr: std::net::SocketAddr,
+    pin: super::Key,
+    owner: &mut super::Client,
+    library: &str,
+    base: &str,
+) -> io::Result<String> {
+    // The owner saves a new main; two edits made on the older main conflict with it.
+    let current = saved(request(
+        owner,
+        save(Some(base), library, "版本一\n所有者\n").1,
+    )?)?;
+    let conflict = |owner: &mut super::Client, text: &str| -> io::Result<String> {
+        match request(owner, save(Some(base), library, text).1)? {
+            Outcome::KnowledgeNeedsResolution { pending, .. } => Ok(pending),
+            _ => Err(io::Error::other("expected a pending conflict")),
+        }
+    };
+    let dismissed = conflict(owner, "版本一\n先忽略\n")?;
+    let published = conflict(owner, "版本一\n先发布\n")?;
+    let publish = |id: &str, preview: &str| Request::KnowledgePublishResolution {
+        request: Uuid::new_v4().to_string(),
+        id: id.into(),
+        current: current.clone(),
+        preview: preview.into(),
+    };
+    let head = |owner: &mut super::Client| -> io::Result<Option<String>> {
+        let Outcome::KnowledgeLibraries { libraries } =
+            request(owner, Request::KnowledgeLibraries {})?
+        else {
+            return Err(io::Error::other("expected libraries"));
+        };
+        Ok(libraries[0].head.clone())
+    };
+    let (mut other, _, _) = login(addr, pin, PASSWORD)?;
+
+    // Another device dismisses first: the publish is refused and main stays.
+    assert!(matches!(
+        request(
+            owner,
+            regions(KnowledgeRegionChoice::Candidate, &dismissed, &current)
+        )?,
+        Outcome::Ok
+    ));
+    let reviewed = preview(owner, &dismissed)?;
+    let dismiss = |id: &str| Request::KnowledgeDismiss { id: id.into() };
+    assert!(matches!(
+        request(&mut other, dismiss(&dismissed))?,
+        Outcome::Ok
+    ));
+    denied(owner, publish(&dismissed, &reviewed), ErrorCode::Conflict)?;
+    assert_eq!(head(owner)?.as_deref(), Some(current.as_str()));
+
+    // The owner publishes first: another device's draft save and dismissal are refused, and
+    // main stays at the reviewed preview.
+    assert!(matches!(
+        request(
+            owner,
+            regions(KnowledgeRegionChoice::Candidate, &published, &current)
+        )?,
+        Outcome::Ok
+    ));
+    let reviewed = preview(owner, &published)?;
+    assert_eq!(
+        saved(request(owner, publish(&published, &reviewed))?)?,
+        reviewed
+    );
+    denied(
+        &mut other,
+        regions(KnowledgeRegionChoice::Current, &published, &current),
+        ErrorCode::Conflict,
+    )?;
+    denied(&mut other, dismiss(&published), ErrorCode::Conflict)?;
+    assert_eq!(head(owner)?.as_deref(), Some(reviewed.as_str()));
+    Ok(reviewed)
 }
