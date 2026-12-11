@@ -137,22 +137,28 @@ pub(crate) fn grant_changed(
 
 /// In the activation transaction, after the grant changed: binds the chosen library (or a
 /// new empty one) to the new generation and asks the Agent for its first Git key. Without a
-/// recorded choice (knowledge off, or a manual grant) nothing is bound.
+/// recorded choice nothing is bound when the knowledge base is off; when it is on (the pairing
+/// was approved before it was turned on) the grant gets a new empty library at once.
 pub(crate) fn apply_pair_choice(
     tx: &mut Transaction<'_>,
     pair: Uuid,
     generation: i64,
     instance: &str,
+    knowledge: bool,
 ) -> Result<()> {
-    let Some(row) = tx.query_opt(
-        "DELETE FROM host_knowledge_pair_choices WHERE pair=$1 RETURNING library",
-        &[&pair],
-    )?
-    else {
-        return Ok(());
+    let choice = tx
+        .query_opt(
+            "DELETE FROM host_knowledge_pair_choices WHERE pair=$1 RETURNING library",
+            &[&pair],
+        )?
+        .map(|row| row.get::<_, Option<Uuid>>(0));
+    let choice = match choice {
+        Some(choice) => choice,
+        None if knowledge => None,
+        None => return Ok(()),
     };
     let binding = new_id()?;
-    match row.get::<_, Option<Uuid>>(0) {
+    match choice {
         Some(library) => {
             if tx.execute(
                 "UPDATE host_knowledge_libraries SET binding=$2,bound_generation=$3 WHERE id=$1 AND kind='agent'",
@@ -171,6 +177,25 @@ pub(crate) fn apply_pair_choice(
             )?;
         }
     }
+    tx.execute(
+        "UPDATE host_knowledge_agent SET access=true,access_epoch=access_epoch+1 WHERE singleton",
+        &[],
+    )?;
+    request_key(tx, generation, false)
+}
+
+/// In the transaction that issues a grant by hand, with the knowledge base on: a manual grant
+/// has no library choice, so it gets a new empty Agent library and a first key request at
+/// once, as a pairing does. Nothing waits for the next start.
+pub(crate) fn bind_manual_grant(tx: &mut Transaction<'_>) -> Result<()> {
+    let (generation, active) = generation(tx)?;
+    if !active || bound(tx, generation)?.is_some() {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO host_knowledge_libraries (id,kind,name,created_at,binding,bound_generation) VALUES ($1,'agent','Agent',$2,$3,$4)",
+        &[&new_id()?, &now(), &new_id()?, &generation],
+    )?;
     tx.execute(
         "UPDATE host_knowledge_agent SET access=true,access_epoch=access_epoch+1 WHERE singleton",
         &[],

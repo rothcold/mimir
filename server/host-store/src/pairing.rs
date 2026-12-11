@@ -417,6 +417,7 @@ pub(crate) fn activate_candidate(
     tx: &mut Transaction<'_>,
     account: AccountId,
     token: &Key,
+    knowledge: bool,
 ) -> Result<()> {
     let time = now();
     let account_uuid = account.as_uuid();
@@ -428,7 +429,7 @@ pub(crate) fn activate_candidate(
     let generation = grant_state(tx)?.0;
     tx.execute("UPDATE rothcold_host.agent_pairs SET status='activated',observed_generation=$2 WHERE id=$1", &[&id, &generation])?;
     tx.execute("INSERT INTO rothcold_host.agent_pair_connections (account,generation,instance_name) VALUES ($1,$2,$3)", &[&account_uuid, &generation, &name])?;
-    crate::knowledge::agent::apply_pair_choice(tx, id, generation, name)?;
+    crate::knowledge::agent::apply_pair_choice(tx, id, generation, name, knowledge)?;
     Ok(())
 }
 

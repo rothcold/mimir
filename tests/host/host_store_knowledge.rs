@@ -438,6 +438,50 @@ fn upgrade_steps_two_and_three_follow_valid_grants_and_rerun() -> TestResult {
 }
 
 #[test]
+fn grants_made_while_the_service_runs_get_an_agent_library_at_once() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    // Approved while the knowledge base was off, activated after it was turned on.
+    let token = pair(&mut store, &scope, &config, None, "Gateway")?;
+    store.install_knowledge_schema()?;
+    store.connect_integration(&token, false)?;
+    let paired = bound(&mut store, &scope)?;
+    assert_eq!(paired.len(), 1);
+    assert!(paired[0].1);
+    assert_eq!(
+        store.knowledge_agent_context(&token)?.key,
+        KnowledgeKeyState::Waiting
+    );
+
+    // A grant issued by hand: a new empty library is bound and the first key is requested
+    // in the same transaction. The library bound before stays, unbound.
+    let token = store.issue_integration(&scope)?;
+    let ctx = store.knowledge_agent_context(&token)?;
+    let manual = ctx.library.ok_or("the manual grant has no library")?.0;
+    assert_ne!(manual, paired[0].0);
+    assert_eq!(ctx.key, KnowledgeKeyState::Waiting);
+    let libraries = bound(&mut store, &scope)?;
+    assert_eq!(libraries.len(), 2);
+    assert!(libraries.contains(&(paired[0].0, false)));
+    assert!(libraries.contains(&(manual, true)));
+    // The start-up steps find nothing left to do.
+    assert_eq!(
+        store.ensure_agent_libraries()?,
+        vec![(scope.account(), manual)]
+    );
+    assert_eq!(store.request_initial_agent_keys()?, 0);
+
+    // A disconnect binds nothing.
+    store.revoke_integration(&scope)?;
+    assert!(bound(&mut store, &scope)?.iter().all(|(_, b)| !b));
+    Ok(())
+}
+
+#[test]
 fn attachments_are_readable_only_through_links_in_the_current_formal_commit() -> TestResult {
     let (config, mut store) = database()?;
     store.create_account("fixture-a", PASSWORD)?;
