@@ -42,6 +42,8 @@
 
 2026-12-11：分支已 rebase 到 `main`（原末端 d4fafd2）。本文和[发布清单](knowledge-base-checklist.md)中的提交号已换成 rebase 后的提交；内容不变，只有 c62e0a7 的对应提交另把知识库一节改为 Podman 指南第 11 节。
 
+进度（2026-12-11）：PostgreSQL、运行时、Git 和 Web 测试已在 Linux 上运行通过（`script/test-host-knowledge`、`script/test-host-store`、`script/test-host-runtime`、`SCREENSHOTS=1 script/test`、`script/test-gateway`）。新增 `script/test-host-e2e --knowledge`，用配对的真实 Gateway 跑提示、前台和后台读取、撤权、附件、Agent 推送、提议、冲突暂存、重连、拒绝替换和换钥；它发现了新配对不上报公钥的问题，已修复（dc79507）。仍未验证的部分逐条记在[发布清单](knowledge-base-checklist.md)中，主要是客户端真机、旧版 adapter、Hermes 调度的后台任务和回执丢失。阶段 R 未开始。
+
 进度（2026-12-10）：阶段 0 除「能力默认关闭」的运行时验证外完成。阶段 A、B、C 的服务端、Git 入口和 adapter 已实现（提交 5ad30d4 至 5dd2dc4），本机验证了 Git 入口、推送钩子、导入预览和 ref 规则（真实 git 和 OpenSSH）；PostgreSQL、运行时和真实 Gateway 测试已写好，须在 Linux 上运行。Web 和 iPhone 客户端已合入（2183734、1d91321），只在模拟服务端、合成夹具和模拟器上验证；2026-12-10 外部评审发现的冲突丢修改、预览不完整、审批竞争、暂存未接通、附件缺入口、旧游标和 Git 容器默认启动已修复（服务端 5bf5715、bd31200、a0c4e5c，Web 合入 1a2c049，iPhone 合入 ace214d；契约 D11 已修订），对应的 PostgreSQL、运行时和 Gateway 场景仍待在 Linux 上运行或补写。各项证据和阻塞见[发布清单](knowledge-base-checklist.md)。阶段 R 未开始。
 
 A 和 B 可以分别验收。C 未通过前，不宣布本功能完成。每个工作包单独提交；验收后在清单中补提交号、复现命令、脱敏证据和未通过项。
