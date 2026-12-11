@@ -84,20 +84,26 @@ impl Workspace {
     ) -> io::Result<(Server, SocketAddr, SocketAddr, SocketAddr)> {
         let mut child = Server(command.stdout(Stdio::piped()).spawn()?);
         let mut stdout = BufReader::new(child.0.stdout.take().expect("piped stdout"));
+        // The v6 fixture binary predates the Mimir name.
+        let name = if self.binary == Path::new(BINARY) {
+            "Mimir"
+        } else {
+            "Rothcold Agent"
+        };
         let mut native = String::new();
         let mut integration = String::new();
         stdout.read_line(&mut native)?;
         stdout.read_line(&mut integration)?;
         let integration = integration
             .trim_end()
-            .strip_prefix("Mimir hosted integration listening on ")
+            .strip_prefix(format!("{name} hosted integration listening on ").as_str())
             .expect("hosted integration ready")
             .parse::<SocketAddr>()
             .map_err(io::Error::other)?;
         assert!(integration.ip().is_loopback());
         let addr = native
             .trim_end()
-            .strip_prefix("Mimir hosted native Noise listening on ")
+            .strip_prefix(format!("{name} hosted native Noise listening on ").as_str())
             .expect("normal hosted runtime ready")
             .parse()
             .map_err(io::Error::other)?;
@@ -105,7 +111,7 @@ impl Workspace {
         stdout.read_line(&mut browser)?;
         let browser = browser
             .trim_end()
-            .strip_prefix("Mimir hosted browser Noise listening on ")
+            .strip_prefix(format!("{name} hosted browser Noise listening on ").as_str())
             .expect("hosted browser ready")
             .parse::<SocketAddr>()
             .map_err(io::Error::other)?;
