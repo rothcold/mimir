@@ -6,8 +6,9 @@ use rothcold_noise_protocol::v1::{
     KnowledgeRegionChoice, KnowledgeResolution,
 };
 use rothcold_noise_protocol::v1::{
-    Capability, ErrorCode, KnowledgeContent, KnowledgeEdit, KnowledgeIdentity,
-    KnowledgeLibraryKind, Outcome, Request,
+    Capability, ErrorCode, KnowledgeCommit, KnowledgeContent, KnowledgeEdit, KnowledgeEntryKind,
+    KnowledgeIdentity, KnowledgeImportAction, KnowledgeLibrary, KnowledgeLibraryKind,
+    KnowledgeRule, KnowledgeUploadPurpose, Outcome, Reply, Request,
 };
 use serde_json::json;
 use std::{
@@ -419,11 +420,26 @@ fn stale_preview_is_refused(
 
 /// The forced-command stand-in for OpenSSH, with `key` as the authenticated public key.
 fn ssh_wrapper(path: &Path, git_socket: &Path, key: &str) -> io::Result<()> {
+    forced_command(path, git_socket, key, "exec $cmd")
+}
+
+/// Like `ssh_wrapper`, but the connection drops after the server's ref advertisement, as when
+/// a push reaches the server and its reply is lost on the way back.
+fn reply_losing_ssh_wrapper(path: &Path, git_socket: &Path, key: &str) -> io::Result<()> {
+    forced_command(
+        path,
+        git_socket,
+        key,
+        "cut_reply() {\n    while len=$(dd bs=1 count=4 2>/dev/null) && [ ${#len} -eq 4 ]; do\n        printf %s \"$len\"\n        [ \"$len\" = 0000 ] && return\n        dd bs=1 count=$((0x$len - 4)) 2>/dev/null\n    done\n}\n$cmd | cut_reply",
+    )
+}
+
+fn forced_command(path: &Path, git_socket: &Path, key: &str, run: &str) -> io::Result<()> {
     let algorithm_and_key: Vec<&str> = key.split(' ').collect();
     std::fs::write(
         path,
         format!(
-            "#!/bin/sh\nfor last; do :; done\nline=$(\"{binary}\" git-auth \"{socket}\" {alg} {key})\n[ -n \"$line\" ] || {{ echo 'Permission denied (publickey).' >&2; exit 255; }}\ncmd=${{line#*command=\\\"}}\ncmd=${{cmd%%\\\"*}}\nSSH_ORIGINAL_COMMAND=\"$last\" exec $cmd\n",
+            "#!/bin/sh\nfor last; do :; done\nline=$(\"{binary}\" git-auth \"{socket}\" {alg} {key})\n[ -n \"$line\" ] || {{ echo 'Permission denied (publickey).' >&2; exit 255; }}\ncmd=${{line#*command=\\\"}}\ncmd=${{cmd%%\\\"*}}\nexport SSH_ORIGINAL_COMMAND=\"$last\"\n{run}\n",
             binary = BINARY,
             socket = git_socket.display(),
             alg = algorithm_and_key[0],
@@ -431,6 +447,182 @@ fn ssh_wrapper(path: &Path, git_socket: &Path, key: &str) -> io::Result<()> {
         ),
     )?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
+/// A synthetic `ssh-ed25519` public key of 32 random bytes. No private key exists: the
+/// forced-command stand-in replaces OpenSSH's signature check.
+fn synthetic_key(comment: &str) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let point = [Uuid::new_v4().into_bytes(), Uuid::new_v4().into_bytes()].concat();
+    let mut blob = Vec::new();
+    for part in [&b"ssh-ed25519"[..], &point] {
+        blob.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        blob.extend_from_slice(part);
+    }
+    format!("ssh-ed25519 {} {comment}", STANDARD.encode(blob))
+}
+
+/// The normal Hosted binary with the knowledge base and Agent pairing on, over its own
+/// disposable database, with one owner account.
+struct KnowledgeHost {
+    temp: tempfile::TempDir,
+    workspace: Workspace,
+    git_socket: std::path::PathBuf,
+    pin: super::Key,
+}
+
+impl KnowledgeHost {
+    fn new() -> io::Result<Self> {
+        use rothcold_host_store::postgres::{Client as PgClient, NoTls};
+
+        let socket = disposable_pg_socket()?;
+        let name = format!("runtime_knowledge_{}", Uuid::new_v4().simple());
+        PgClient::connect(
+            &format!("host={socket} user=postgres dbname=postgres sslmode=disable"),
+            NoTls,
+        )
+        .and_then(|mut root| root.batch_execute(&format!("CREATE DATABASE {name}")))
+        .map_err(io::Error::other)?;
+        let temp = tempfile::tempdir()?;
+        let workspace = Workspace {
+            binary: BINARY.into(),
+            dir: temp.path().join("workspace"),
+            dsn: format!("host={socket} user=postgres dbname={name} sslmode=disable"),
+        };
+        std::fs::write(temp.path().join("host_keys.pub"), format!("{HOST_KEY}\n"))?;
+        let pin = workspace.pin()?;
+        workspace.administer(&["create-account", USERNAME], PASSWORD)?;
+        Ok(Self {
+            git_socket: temp.path().join("git.sock"),
+            temp,
+            workspace,
+            pin,
+        })
+    }
+
+    /// Starts the server, or starts it again over the same database and data directory.
+    /// Returns the native Noise and integration addresses.
+    fn serve(&self) -> io::Result<(super::Server, std::net::SocketAddr, std::net::SocketAddr)> {
+        let mut command = self.workspace.command();
+        command
+            .env(KNOWLEDGE, "1")
+            .env("ROTHCOLD_HOST_AGENT_PAIRING", "1")
+            .env("ROTHCOLD_HOST_GIT_SOCKET", &self.git_socket)
+            .env("ROTHCOLD_HOST_GIT_URL", GIT_URL)
+            .env(
+                "ROTHCOLD_HOST_GIT_HOST_KEYS",
+                self.temp.path().join("host_keys.pub"),
+            );
+        let (server, addr, ingress, _) = self.workspace.serve_with(command)?;
+        Ok((server, addr, ingress))
+    }
+
+    /// A Git client that authenticates with `key` through `git-auth` and the forced command.
+    fn git(&self, name: &str, key: &str) -> io::Result<Git<'_>> {
+        let ssh = self.temp.path().join(name);
+        ssh_wrapper(&ssh, &self.git_socket, key)?;
+        Ok(Git {
+            root: self.temp.path(),
+            ssh,
+        })
+    }
+
+    fn clone_url(library: &str) -> String {
+        format!("{GIT_URL}/{library}.git")
+    }
+}
+
+impl Git<'_> {
+    /// Runs a command that must succeed and returns its trimmed standard output.
+    fn ok(&self, cwd: &Path, args: &[&str]) -> io::Result<String> {
+        let out = self.run(cwd, args)?;
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+}
+
+fn libraries(owner: &mut super::Client) -> io::Result<Vec<KnowledgeLibrary>> {
+    match request(owner, Request::KnowledgeLibraries {})? {
+        Outcome::KnowledgeLibraries { libraries } => Ok(libraries),
+        _ => Err(io::Error::other("expected libraries")),
+    }
+}
+
+fn global_library(owner: &mut super::Client) -> io::Result<String> {
+    libraries(owner)?
+        .into_iter()
+        .find(|l| l.kind == KnowledgeLibraryKind::Global)
+        .map(|l| l.id)
+        .ok_or_else(|| io::Error::other("no global library"))
+}
+
+fn library_head(owner: &mut super::Client, library: &str) -> io::Result<Option<String>> {
+    libraries(owner)?
+        .into_iter()
+        .find(|l| l.id == library)
+        .map(|l| l.head)
+        .ok_or_else(|| io::Error::other("no such library"))
+}
+
+fn write(path: &str, text: &str) -> KnowledgeEdit {
+    KnowledgeEdit::Write {
+        path: path.into(),
+        content: KnowledgeContent::Inline { text: text.into() },
+    }
+}
+
+fn edit(library: &str, base: Option<&str>, changes: Vec<KnowledgeEdit>) -> Request {
+    Request::KnowledgeSave {
+        request: Uuid::new_v4().to_string(),
+        library: library.into(),
+        base: base.map(Into::into),
+        changes,
+    }
+}
+
+fn read(library: &str, path: &str, commit: Option<&str>) -> Request {
+    Request::KnowledgeRead {
+        library: library.into(),
+        path: path.into(),
+        commit: commit.map(Into::into),
+    }
+}
+
+fn log(owner: &mut super::Client, library: &str) -> io::Result<Vec<KnowledgeCommit>> {
+    let query = Request::KnowledgeLog {
+        library: library.into(),
+        path: None,
+        after: None,
+    };
+    match request(owner, query)? {
+        Outcome::KnowledgeLog { page, .. } => Ok(page.items),
+        _ => Err(io::Error::other("expected log")),
+    }
+}
+
+/// Uploads `data` for `library` and returns the staged upload or attachment ID.
+fn upload(
+    owner: &mut super::Client,
+    library: &str,
+    purpose: KnowledgeUploadPurpose,
+    filename: &str,
+    data: &[u8],
+) -> io::Result<String> {
+    let start = Request::KnowledgeUpload {
+        library: library.into(),
+        purpose,
+        filename: filename.into(),
+        size: data.len() as u64,
+        mime: None,
+    };
+    match owner.upload_request(&start, data)? {
+        Reply::UploadComplete { attachment } => Ok(attachment.id),
+        _ => Err(io::Error::other("expected a completed upload")),
+    }
 }
 
 fn field(value: &serde_json::Value, name: &str) -> io::Result<String> {
@@ -448,6 +640,48 @@ fn paired_agent(
     owner: &mut super::Client,
     dsn: &str,
 ) -> io::Result<String> {
+    let agent = pair_agent(ingress, owner, dsn, AGENT_KEY)?;
+    let libraries = json!({"op":"libraries"});
+    let (_, libraries) = super::integration(ingress, "knowledge", &agent.token, None, libraries)?;
+    let global = libraries["libraries"]
+        .as_array()
+        .and_then(|all| all.iter().find(|l| l["kind"] == "global"))
+        .ok_or_else(|| io::Error::other(format!("no global library: {libraries}")))?;
+    let prefix = field(global, "branch_prefix")?;
+    assert!(prefix.starts_with("refs/heads/proposals/") && prefix.ends_with('/'));
+    Ok(prefix)
+}
+
+/// A paired Agent's integration token and its current consumer connection.
+struct Paired {
+    token: String,
+    connection: String,
+}
+
+/// The next key request row on this connection's polls: `(request_id, reason)`.
+fn key_request(
+    ingress: std::net::SocketAddr,
+    token: &str,
+    connection: &str,
+) -> io::Result<Option<(String, String)>> {
+    // The key request arrives on a poll, possibly after a profile sync.
+    for _ in 0..5 {
+        let claim = json!({"backend":"hermes"});
+        let (_, poll) = super::integration(ingress, "claim", token, Some(connection), claim)?;
+        if poll["knowledge_key"] == json!(true) {
+            return Ok(Some((field(&poll, "request_id")?, field(&poll, "reason")?)));
+        }
+    }
+    Ok(None)
+}
+
+/// Pairs a new Agent with a new Agent library and registers `key` as its Git key.
+fn pair_agent(
+    ingress: std::net::SocketAddr,
+    owner: &mut super::Client,
+    dsn: &str,
+    key: &str,
+) -> io::Result<Paired> {
     use rothcold_host_store::postgres::{Client as PgClient, NoTls};
 
     let start = json!({"platform":"hermes","instance_name":"Knowledge Gateway"});
@@ -483,29 +717,12 @@ fn paired_agent(
     let hello = json!({"op":"hello","features":["knowledge_v1"]});
     let (code, hello) = super::integration(ingress, "knowledge", &token, Some(&connection), hello)?;
     assert_eq!((code, &hello["enabled"]), (200, &json!(true)), "{hello}");
-    // The key request arrives on a poll, possibly after a profile sync.
-    let mut key_request = None;
-    for _ in 0..5 {
-        let claim = json!({"backend":"hermes"});
-        let (_, poll) = super::integration(ingress, "claim", &token, Some(&connection), claim)?;
-        if poll["knowledge_key"] == json!(true) {
-            key_request = Some(field(&poll, "request_id")?);
-            break;
-        }
-    }
-    let key_request = key_request.ok_or_else(|| io::Error::other("no key request"))?;
-    let register = json!({"op":"register_key","request_id":key_request,"public_key":AGENT_KEY});
+    let (key_request, _) = key_request(ingress, &token, &connection)?
+        .ok_or_else(|| io::Error::other("no key request"))?;
+    let register = json!({"op":"register_key","request_id":key_request,"public_key":key});
     let (_, registered) = super::integration(ingress, "knowledge", &token, None, register)?;
     assert_eq!(registered["status"], "ok", "{registered}");
-    let libraries = json!({"op":"libraries"});
-    let (_, libraries) = super::integration(ingress, "knowledge", &token, None, libraries)?;
-    let global = libraries["libraries"]
-        .as_array()
-        .and_then(|all| all.iter().find(|l| l["kind"] == "global"))
-        .ok_or_else(|| io::Error::other(format!("no global library: {libraries}")))?;
-    let prefix = field(global, "branch_prefix")?;
-    assert!(prefix.starts_with("refs/heads/proposals/") && prefix.ends_with('/'));
-    Ok(prefix)
+    Ok(Paired { token, connection })
 }
 
 /// Review findings: two devices deciding one proposal, and the Agent updating its proposal
@@ -923,4 +1140,350 @@ fn publish_in_order(
     denied(&mut other, dismiss(&published), ErrorCode::Conflict)?;
     assert_eq!(head(owner)?.as_deref(), Some(reviewed.as_str()));
     Ok(reviewed)
+}
+
+/// Browse, full-text search, open, move and delete through the normal binary. Every result
+/// names its library, path and version; same-named files in two folders stay apart, and a move
+/// onto an existing file is refused rather than overwriting it.
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn noise_browses_searches_opens_moves_and_deletes_by_library_path_and_version() -> io::Result<()> {
+    let host = KnowledgeHost::new()?;
+    let (_server, addr, _) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    let c1 = saved(request(
+        &mut owner,
+        edit(
+            &library,
+            None,
+            vec![
+                write("work/README.md", "发布规范：先跑回归测试\n"),
+                write("archive/README.md", "旧的发布规范\n"),
+                write("notes/a.md", "排查记录\n"),
+            ],
+        ),
+    )?)?;
+    type Listed = (Option<String>, Vec<(String, KnowledgeEntryKind)>);
+    let list = |owner: &mut super::Client, path: &str| -> io::Result<Listed> {
+        let query = Request::KnowledgeList {
+            library: library.clone(),
+            path: path.into(),
+            commit: None,
+            after: None,
+        };
+        match request(owner, query)? {
+            Outcome::KnowledgeEntries {
+                library: named,
+                commit,
+                path: listed,
+                page,
+            } => {
+                assert_eq!((named.as_str(), listed.as_str()), (library.as_str(), path));
+                let entries = page.items.into_iter().map(|e| (e.path, e.kind)).collect();
+                Ok((commit, entries))
+            }
+            _ => Err(io::Error::other("expected entries")),
+        }
+    };
+    type Hit = (String, String, Option<u32>, Option<String>);
+    let search = |owner: &mut super::Client, query: &str| -> io::Result<Vec<Hit>> {
+        let query = Request::KnowledgeSearch {
+            library: None,
+            query: query.into(),
+            after: None,
+        };
+        let Outcome::KnowledgeSearch { page } = request(owner, query)? else {
+            return Err(io::Error::other("expected search results"));
+        };
+        assert!(page.next.is_none());
+        Ok(page
+            .items
+            .into_iter()
+            .map(|h| {
+                assert_eq!(h.library, library);
+                (h.path, h.commit, h.line, h.snippet)
+            })
+            .collect())
+    };
+    let open = |owner: &mut super::Client, path: &str, commit: Option<&str>| match request(
+        owner,
+        read(&library, path, commit),
+    )? {
+        Outcome::KnowledgeFile {
+            library: named,
+            path: opened,
+            commit: opened_at,
+            text,
+            references,
+            ..
+        } => {
+            assert_eq!((named.as_str(), opened.as_str()), (library.as_str(), path));
+            // Links are derived for the formal commit only.
+            if commit.is_none() {
+                assert!(references.is_some_and(|r| r.is_empty()));
+            }
+            Ok((opened_at, text))
+        }
+        _ => Err(io::Error::other("expected a file")),
+    };
+    let file = KnowledgeEntryKind::File;
+    let directory = KnowledgeEntryKind::Directory;
+
+    // Browse: folders first, every entry by its full path, at the named formal commit.
+    let (commit, entries) = list(&mut owner, "")?;
+    assert_eq!(commit.as_deref(), Some(c1.as_str()));
+    let expected = [
+        ("archive", directory),
+        ("notes", directory),
+        ("work", directory),
+    ];
+    assert_eq!(entries, expected.map(|(p, k)| (p.to_owned(), k)));
+    let (_, entries) = list(&mut owner, "work")?;
+    assert_eq!(entries, [("work/README.md".to_owned(), file)]);
+    // Search: path matches first, then text matches with line and snippet, each at its commit.
+    let hits = search(&mut owner, "readme")?;
+    assert_eq!(
+        hits,
+        [
+            ("archive/README.md".into(), c1.clone(), None, None),
+            ("work/README.md".into(), c1.clone(), None, None),
+        ]
+    );
+    let hits = search(&mut owner, "发布规范")?;
+    assert_eq!(
+        hits,
+        [
+            (
+                "archive/README.md".into(),
+                c1.clone(),
+                Some(1),
+                Some("旧的发布规范".into())
+            ),
+            (
+                "work/README.md".into(),
+                c1.clone(),
+                Some(1),
+                Some("发布规范：先跑回归测试".into())
+            ),
+        ]
+    );
+    // Open.
+    let (commit, text) = open(&mut owner, "work/README.md", None)?;
+    assert_eq!(commit, c1);
+    assert_eq!(text.as_deref(), Some("发布规范：先跑回归测试\n"));
+
+    // Move: one commit; the old path is gone from the new version and stays in the old one.
+    let moved = KnowledgeEdit::Move {
+        from: "notes/a.md".into(),
+        to: "notes/b.md".into(),
+    };
+    let c2 = saved(request(&mut owner, edit(&library, Some(&c1), vec![moved]))?)?;
+    assert_eq!(
+        list(&mut owner, "notes")?,
+        (Some(c2.clone()), vec![("notes/b.md".to_owned(), file)])
+    );
+    denied(
+        &mut owner,
+        read(&library, "notes/a.md", None),
+        ErrorCode::Missing,
+    )?;
+    let old = open(&mut owner, "notes/a.md", Some(&c1))?;
+    assert_eq!(old, (c1.clone(), Some("排查记录\n".to_owned())));
+    let new = open(&mut owner, "notes/b.md", None)?;
+    assert_eq!(new, (c2.clone(), Some("排查记录\n".to_owned())));
+    // A move onto an existing file is refused and changes nothing.
+    let onto = KnowledgeEdit::Move {
+        from: "work/README.md".into(),
+        to: "archive/README.md".into(),
+    };
+    denied(
+        &mut owner,
+        edit(&library, Some(&c2), vec![onto]),
+        ErrorCode::Invalid,
+    )?;
+    assert_eq!(
+        library_head(&mut owner, &library)?.as_deref(),
+        Some(c2.as_str())
+    );
+    let kept = open(&mut owner, "archive/README.md", None)?;
+    assert_eq!(kept, (c2.clone(), Some("旧的发布规范\n".to_owned())));
+
+    // Delete: one commit; search and open no longer find the file in the new version.
+    let deleted = KnowledgeEdit::Delete {
+        path: "archive/README.md".into(),
+    };
+    let c3 = saved(request(
+        &mut owner,
+        edit(&library, Some(&c2), vec![deleted]),
+    )?)?;
+    let hits = search(&mut owner, "README")?;
+    assert_eq!(hits, [("work/README.md".into(), c3.clone(), None, None)]);
+    denied(
+        &mut owner,
+        read(&library, "archive/README.md", None),
+        ErrorCode::Missing,
+    )?;
+    let history: Vec<(String, String)> = log(&mut owner, &library)?
+        .into_iter()
+        .map(|c| (c.id, c.message.trim().to_owned()))
+        .collect();
+    assert_eq!(
+        history,
+        [
+            (c3, "Delete archive/README.md".to_owned()),
+            (c2, "Move notes/a.md to notes/b.md".to_owned()),
+            (c1, "Update 3 files".to_owned()),
+        ]
+    );
+    Ok(())
+}
+
+/// KB-01: the import preview keeps same-named files apart and skips binary content. Cancelling
+/// writes nothing, a preview of an older formal commit is refused whole, and confirming makes
+/// exactly one commit, also when the confirmation is retried after a lost receipt.
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn an_import_preview_writes_nothing_and_its_confirmation_is_one_commit() -> io::Result<()> {
+    use std::io::Write as _;
+    use zip::{CompressionMethod, write::SimpleFileOptions};
+
+    let host = KnowledgeHost::new()?;
+    let (_server, addr, _) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    let c1 = saved(request(
+        &mut owner,
+        edit(&library, None, vec![write("existing.md", "已有\n")]),
+    )?)?;
+    let mut archive = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut archive);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (name, bytes) in [
+        (
+            "work/README.md",
+            "见[归档](../archive/README.md)\n".as_bytes(),
+        ),
+        ("archive/README.md", "旧版\n".as_bytes()),
+        ("images/logo.png", b"\x89PNG\r\n\x1a\n\0\0\0".as_slice()),
+    ] {
+        zip.start_file(name, options).map_err(io::Error::other)?;
+        zip.write_all(bytes)?;
+    }
+    zip.finish().map_err(io::Error::other)?;
+    let staged = upload(
+        &mut owner,
+        &library,
+        KnowledgeUploadPurpose::Import,
+        "notes.zip",
+        archive.get_ref(),
+    )?;
+    // Every preview of this archive: two texts with their folders, the binary file skipped.
+    let preview = |owner: &mut super::Client| -> io::Result<(String, Option<String>)> {
+        let query = Request::KnowledgeImportPreview {
+            library: library.clone(),
+            upload: staged.clone(),
+        };
+        let Outcome::KnowledgeImportPreview {
+            preview,
+            library: named,
+            base,
+            files,
+            skipped,
+            page,
+        } = request(owner, query)?
+        else {
+            return Err(io::Error::other("expected an import preview"));
+        };
+        assert_eq!((named.as_str(), files, skipped), (library.as_str(), 2, 1));
+        let entries: Vec<_> = page
+            .items
+            .into_iter()
+            .map(|e| (e.path, e.action, e.rule))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("archive/README.md".into(), KnowledgeImportAction::Add, None),
+                (
+                    "images/logo.png".into(),
+                    KnowledgeImportAction::Skip,
+                    Some(KnowledgeRule::Encoding)
+                ),
+                ("work/README.md".into(), KnowledgeImportAction::Add, None),
+            ]
+        );
+        Ok((preview, base))
+    };
+    let confirm = |preview: &str, id: &str| Request::KnowledgeImportConfirm {
+        request: id.into(),
+        preview: preview.into(),
+    };
+
+    // Cancel: nothing is written, and the cancelled preview cannot be confirmed later.
+    let (cancelled, base) = preview(&mut owner)?;
+    assert_eq!(base.as_deref(), Some(c1.as_str()));
+    let cancel = Request::KnowledgeImportCancel {
+        preview: cancelled.clone(),
+    };
+    assert!(matches!(request(&mut owner, cancel)?, Outcome::Ok));
+    let retry = Uuid::new_v4().to_string();
+    denied(&mut owner, confirm(&cancelled, &retry), ErrorCode::Missing)?;
+    assert_eq!(
+        library_head(&mut owner, &library)?.as_deref(),
+        Some(c1.as_str())
+    );
+    // A preview of an older formal commit is refused whole: no half import.
+    let (older, _) = preview(&mut owner)?;
+    let c2 = saved(request(
+        &mut owner,
+        edit(&library, Some(&c1), vec![write("other.md", "另一处修改\n")]),
+    )?)?;
+    let retry = Uuid::new_v4().to_string();
+    denied(&mut owner, confirm(&older, &retry), ErrorCode::Conflict)?;
+    assert_eq!(
+        library_head(&mut owner, &library)?.as_deref(),
+        Some(c2.as_str())
+    );
+    denied(
+        &mut owner,
+        read(&library, "work/README.md", None),
+        ErrorCode::Missing,
+    )?;
+
+    // Confirm: exactly one commit, on top of the formal commit the preview showed.
+    let (confirmed, base) = preview(&mut owner)?;
+    assert_eq!(base.as_deref(), Some(c2.as_str()));
+    let id = Uuid::new_v4().to_string();
+    let c3 = saved(request(&mut owner, confirm(&confirmed, &id))?)?;
+    let history = log(&mut owner, &library)?;
+    let ids: Vec<&str> = history.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, [c3.as_str(), c2.as_str(), c1.as_str()]);
+    assert_eq!(history[0].parents, [c2.clone()]);
+    assert_eq!(
+        changed(&mut owner, &library, &c2, &c3)?,
+        ["archive/README.md", "work/README.md"]
+    );
+    let Outcome::KnowledgeFile { commit, text, .. } =
+        request(&mut owner, read(&library, "work/README.md", None))?
+    else {
+        return Err(io::Error::other("expected a file"));
+    };
+    assert_eq!(commit, c3);
+    assert_eq!(text.as_deref(), Some("见[归档](../archive/README.md)\n"));
+    denied(
+        &mut owner,
+        read(&library, "images/logo.png", None),
+        ErrorCode::Missing,
+    )?;
+    // A retry after a lost receipt returns the same commit; the used preview makes no other.
+    assert_eq!(saved(request(&mut owner, confirm(&confirmed, &id))?)?, c3);
+    let retry = Uuid::new_v4().to_string();
+    denied(&mut owner, confirm(&confirmed, &retry), ErrorCode::Missing)?;
+    assert_eq!(log(&mut owner, &library)?.len(), 3);
+    assert_eq!(
+        library_head(&mut owner, &library)?.as_deref(),
+        Some(c3.as_str())
+    );
+    Ok(())
 }
