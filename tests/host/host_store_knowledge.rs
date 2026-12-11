@@ -34,6 +34,9 @@ fn seed_accounts(config: &Config, usernames: &[&str]) -> TestResult {
 }
 
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFFfA0OACR+mi0OznVXPok57YjiINlBKfyEjvGkSP2cX synthetic@example";
+const KEY2: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOUy9nEeNQ6xmnNY5dXLCkZuPvFABo23AjPGbSyMRZIA synthetic2@example";
+const KEY3: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHXjVFSz2Ow9ser4SBLoH4tdEKGTHoHvDUW67InY1izh synthetic3@example";
+const DUPLICATE: Error = Error::Conflict("This key is already registered");
 
 fn workspace(account: Uuid) -> String {
     format!("rothcold_ws_{}", account.simple())
@@ -1655,5 +1658,114 @@ fn a_global_proposal_waits_for_an_offline_owner() -> TestResult {
     );
     let (_, state, _) = store.knowledge_pending_item(&back, open[0].id)?;
     assert_eq!(state, "open");
+    Ok(())
+}
+
+/// KB-18: the user registered a key first, then the Agent reports the same key.
+#[test]
+fn an_agent_reporting_a_user_key_is_refused_without_disclosure_or_global_write() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    seed_accounts(&config, &["fixture-b"])?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let a = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let b = store
+        .login_native(&[14; 32], "fixture-b", PASSWORD, "owner")?
+        .scope;
+    // The owner of A registered KEY for personal Git; another account registered KEY2.
+    let own =
+        store.add_knowledge_key(&a, Uuid::new_v4(), &parse_public_key(KEY, KeyOwner::User)?)?;
+    let theirs =
+        store.add_knowledge_key(&b, Uuid::new_v4(), &parse_public_key(KEY2, KeyOwner::User)?)?;
+    let token = pair(
+        &mut store,
+        &a,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway",
+    )?;
+    let connection = store.connect_integration(&token, false)?;
+    let lease = store.authenticate_integration(&token, &connection)?;
+    store.knowledge_hello(&token, Some(&connection))?;
+    let ctx = store.knowledge_agent_context(&token)?;
+    let (_, binding) = ctx.library.ok_or("no bound library")?;
+
+    // A's Agent reports either key: the same refusal as any duplicate, which names no
+    // holder, also for a retry. The owner sees the failure and asks for a new key.
+    for line in [KEY, KEY2] {
+        let IntegrationPoll::KnowledgeKey(request) = store.poll_integration(&lease)? else {
+            return Err("expected a key request".into());
+        };
+        let key = parse_public_key(line, KeyOwner::Agent)?;
+        for _ in 0..2 {
+            assert_eq!(
+                store.register_agent_key(&token, request.request, &key),
+                Err(DUPLICATE)
+            );
+        }
+        let agent = store.knowledge_agent(&a)?;
+        assert_eq!(agent.key, KnowledgeKeyState::Failed);
+        store.regenerate_agent_key(&a, &agent.generation)?;
+    }
+    // Both user keys are unchanged and still their users' own; the Agent has no key at all.
+    assert_eq!(
+        store
+            .knowledge_keys(&a)?
+            .iter()
+            .map(|k| (k.id, k.comment.as_str()))
+            .collect::<Vec<_>>(),
+        [(own.id, "synthetic@example")]
+    );
+    assert_eq!(
+        store
+            .knowledge_keys(&b)?
+            .iter()
+            .map(|k| k.id)
+            .collect::<Vec<_>>(),
+        [theirs.id]
+    );
+    assert_eq!(
+        store.git_key(&parse_public_key(KEY, KeyOwner::User)?)?,
+        Some(own.id)
+    );
+    let access = store.git_access(own.id, ctx.global)?.ok_or("no access")?;
+    assert_eq!(
+        (access.owner, access.prefix.as_str()),
+        (KeyOwner::User, "user")
+    );
+    let agent_keys: i64 = config
+        .connect(NoTls)?
+        .query_one(
+            "SELECT count(*) FROM rothcold_host.knowledge_keys WHERE owner='agent'",
+            &[],
+        )?
+        .get(0);
+    assert_eq!(agent_keys, 0);
+
+    // The Agent's own key registers as an Agent key: in the global library it may push only
+    // its proposals refs. The owner cannot add that key as a user key, which would give
+    // whoever holds it direct writes to the formal branch.
+    let IntegrationPoll::KnowledgeKey(request) = store.poll_integration(&lease)? else {
+        return Err("expected a key request".into());
+    };
+    let agent_key = parse_public_key(KEY3, KeyOwner::Agent)?;
+    store.register_agent_key(&token, request.request, &agent_key)?;
+    let id = store.git_key(&agent_key)?.ok_or("agent key not found")?;
+    assert_eq!(
+        store
+            .add_knowledge_key(&a, Uuid::new_v4(), &parse_public_key(KEY3, KeyOwner::User)?)
+            .map(|k| k.id),
+        Err(DUPLICATE)
+    );
+    let access = store.git_access(id, ctx.global)?.ok_or("no access")?;
+    assert_eq!(
+        (access.kind, access.owner, access.prefix),
+        (LibraryKind::Global, KeyOwner::Agent, binding.to_string())
+    );
+    assert_eq!(store.git_key(&agent_key)?, Some(id));
+    assert_eq!(store.knowledge_keys(&a)?.len(), 1);
     Ok(())
 }

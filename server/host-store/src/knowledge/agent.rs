@@ -452,7 +452,8 @@ impl Store {
     }
 
     /// `register_key`: accepts only the current request of the current grant, only an Ed25519
-    /// key, and returns the original result on a retry. Late reports are `Stale`.
+    /// key, and returns the original result on a retry. Late reports are `Stale`. A key that is
+    /// already registered is refused, and the refusal stays visible as the `failed` state.
     pub fn register_agent_key(
         &mut self,
         token: &str,
@@ -462,16 +463,16 @@ impl Store {
         self.agent_transaction(token, |tx, account, generation| {
             let row = tx.query_one("SELECT key_request,key_generation FROM host_knowledge_agent WHERE singleton", &[])?;
             if row.get::<_, Option<Uuid>>(0) != Some(request) || row.get::<_, Option<i64>>(1) != Some(generation) {
-                return Ok(Registered::Stale);
+                return Ok(Ok(Registered::Stale));
             }
-            let Some((_, binding)) = bound(tx, generation)? else { return Ok(Registered::Stale) };
+            let Some((_, binding)) = bound(tx, generation)? else { return Ok(Ok(Registered::Stale)) };
             if let Some(existing) = tx.query_opt(
                 "SELECT fingerprint FROM rothcold_host.knowledge_keys WHERE account=$1 AND request=$2 AND owner='agent'",
                 &[&account.as_uuid(), &request],
             )? {
                 let fingerprint: &[u8] = existing.get(0);
                 return if fingerprint == key.fingerprint {
-                    Ok(Registered::Fingerprint(key.fingerprint))
+                    Ok(Ok(Registered::Fingerprint(key.fingerprint)))
                 } else {
                     Err(Error::Conflict("A different key was already reported for this request"))
                 };
@@ -482,11 +483,12 @@ impl Store {
             )?;
             if inserted == 0 {
                 tx.execute("UPDATE host_knowledge_agent SET key_state='failed',key_updated_at=$1 WHERE singleton", &[&now()])?;
-                return Err(Error::Conflict("This key is already registered"));
+                // Commit the failed state; an error here would roll it back.
+                return Ok(Err(Error::Conflict("This key is already registered")));
             }
             tx.execute("UPDATE host_knowledge_agent SET key_state='registered',key_updated_at=$1 WHERE singleton", &[&now()])?;
-            Ok(Registered::Fingerprint(key.fingerprint))
-        })
+            Ok(Ok(Registered::Fingerprint(key.fingerprint)))
+        })?
     }
 
     #[allow(clippy::too_many_arguments)]
