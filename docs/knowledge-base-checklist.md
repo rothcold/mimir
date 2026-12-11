@@ -69,6 +69,6 @@
 - [ ] 删号在同一事务中删除库记录、提议、冲突、关联、索引和公钥登记，仓库目录一并删除；已连接的 Git 会话和 adapter 立即失效。
 - [ ] KB-12 一致备份恢复：文本和合法引用恢复；已删账号、仓库访问和已撤销公钥不复活；无法证明撤销记录较新时全部 Agent 公钥失效。
 - [ ] 日志审查：无正文、文件内容或私钥。
-- [ ] Linux：`SCREENSHOTS=1 script/test`、`script/test-gateway`、`script/test-host-store`、`script/test-host-bridge`、`script/test-host-runtime`、`script/test-host-e2e` 及新增的 `script/test-host-knowledge` 在同一候选提交上通过。
+- [ ] Linux：`SCREENSHOTS=1 script/test`、`script/test-gateway`、`script/test-host-store`、`script/test-host-bridge`、`script/test-host-runtime`、`script/test-host-e2e` 及新增的 `script/test-host-knowledge` 在同一候选提交上通过。（2026-12-11，5a38d3a，Arch Linux，PostgreSQL 17，固定 Hermes caafe53：`cargo fmt --check`、严格 clippy、`script/test-host-knowledge`、`script/test-host-runtime`、`script/test-gateway`、`script/test-host-e2e`、`node --test tests/browser/browser-knowledge.cjs` 退出码 0；`script/test-host-e2e --knowledge` 连续 2 次退出码 0；`script/test-host-store` 重跑后退出码 0。未通过：`script/test-host-bridge` 12 项全部通过，但两次都因收尾时 `rm` 删不掉 PostgreSQL 容器留下的套接字文件而退出码 1（main 上相同的脚本问题，`script/test-host-store` 也偶发）；`SCREENSHOTS=1 script/test` 3 次中 2 次在 `tests/browser/browser-archive.cjs:159` 失败（归档后立即断言焦点回到 Thread controls，与知识库无关），第 3 次退出码 0。`script/test-hermes-connect --native-package` 和 `--handtest-package` 在本机因 Hermes 包管理器在离线沙箱中访问 PyPI 而失败，main 上同样失败）
 - [ ] Mac：`script/test-ios`、`script/ios-build`，`python3 -B tests/ios/ios_design.py` 通过。
 - [ ] 人工：Web 和 iPhone 真机、两个真实 Git 工作副本、真实 Gateway，按 KB-01 至 KB-18 复测并记录。
