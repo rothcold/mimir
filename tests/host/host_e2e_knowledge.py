@@ -312,17 +312,27 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         staged = self.worker('worker-stage', {'operation': 'stage_conflict', 'library': agent['id'], 'ref': ref,
                                               'base': base})[0]
         fail_unless(staged.get('status') == 'ok', f'stage_conflict failed: {staged}')
+        # The server copied the Agent's commit to a private ref before it answered.
+        repo, = (SCRATCH / 'host-data' / 'workspaces').glob(f'*/knowledge/{agent["id"]}.git')
+        kept = self.git('--git-dir', str(repo), 'rev-parse', f'refs/mimir/pending/{staged["pending"]}').stdout.strip()
+        fail_unless(kept == self.git('rev-parse', 'HEAD', cwd=work).stdout.strip(), 'The server did not keep the staged commit')
+        self.staged = staged['pending']
         pending = device.call('knowledge_pending', library=agent['id'])['page']['items']
         fail_unless([(item['id'], item['kind']) for item in pending] == [(staged['pending'], 'conflict')],
                     f'The staged conflict is not waiting for the owner: {pending}')
         print('KB-06: with its registered key the Agent pushed to its own library and the owner saw the commit; '
               'a direct push to the global library was refused; a proposal branch reached the owner; a push that '
-              'lost to an owner edit was refused and stage_conflict put it in front of the owner.', flush=True)
+              'lost to an owner edit was refused; stage_conflict kept it in a private ref and put it in front of the owner.',
+              flush=True)
 
     def reconnect_and_deny(self, device, public):
         names = ('id_ed25519', 'id_ed25519.pub', 'request.json')
         before = {name: (self.store / name).read_bytes() for name in names}
         state = self.agent_state(device)
+        # With the Gateway stopped, the owner still has the staged conflict.
+        offline = device.call('knowledge_conflict_file', id=self.staged, path=KNOWLEDGE_AGENT)
+        fail_unless(offline['type'] == 'knowledge_conflict_file' and offline['regions'],
+                    f'The staged conflict needs the Agent online: {offline}')
         with self.gateway_process(self.hermes, 'gateway-again', extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'}):
             chat, _ = self.chat_turn(device, None, 'After reconnect ' + self.word)
             fail_unless({name: (self.store / name).read_bytes() for name in names} == before
@@ -338,8 +348,8 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
             fail_unless(denied['type'] == 'ok' and self.agent_state(device) == state and self.git_auth(public),
                         'A denied pairing changed the binding or the key')
             self.chat_turn(device, chat, 'Still connected ' + self.word)
-            print('KB-14: reconnect kept the key, the key request and the binding; a denied pairing changed nothing.',
-                  flush=True)
+            print('KB-14: reconnect kept the key, the key request and the binding; a denied pairing changed nothing. '
+                  'The owner opened the staged conflict while the Gateway was stopped.', flush=True)
             self.regenerate(device, public, state)
 
     def regenerate(self, device, public, state):
