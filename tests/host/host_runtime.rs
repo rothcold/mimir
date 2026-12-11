@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 #[path = "host_runtime_knowledge.rs"]
 mod knowledge;
+#[path = "host_runtime_release.rs"]
+mod release;
 
 const USERNAME: &str = "fixture-owner";
 const PASSWORD: &str = "a synthetic fixture password (before reset)";
