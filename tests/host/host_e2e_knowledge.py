@@ -1,0 +1,398 @@
+"""Knowledge base with a real paired Hermes Gateway. Run only via script/test-host-e2e --knowledge.
+
+Covers the Gateway side of KB-04, KB-05 (read), KB-06 (Agent Git identity) and KB-14. Git runs
+through `git-auth` and its forced command on the Host's private socket, the same path sshd takes;
+real OpenSSH is covered by tests/host/knowledge_git.rs.
+"""
+import base64
+import json
+import os
+import secrets
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from contextlib import closing
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / g) for g in ('hermes', 'host')]
+
+from fixture_model import ANSWER, KNOWLEDGE_AGENT, KNOWLEDGE_BODY, KNOWLEDGE_GLOBAL, KNOWLEDGE_HINT  # noqa: E402
+from host_e2e import (  # noqa: E402
+    CORE,
+    PROFILE,
+    ROOT,
+    SCRATCH,
+    SERVER,
+    FixtureHTTPS,
+    Suite,
+    fail_unless,
+    process,
+    require_isolation,
+    run,
+    tls_certificate,
+    wait_for,
+)
+
+GIT_AUTHORITY = 'git.rothcold.test:2222'
+CAPABILITY = 'knowledge_base_v1'
+ATTACHMENT = b'Synthetic knowledge attachment bytes.\n'
+# Hermes caches a tool's check_fn verdict for 30 seconds (tools/registry.py).
+CHECK_FN_TTL = 31
+
+
+class KnowledgeSuite(Suite):
+    def __init__(self):
+        super().__init__(pairing=True)
+        self.git_dir = SCRATCH / 'git'
+        self.word = 'kb' + secrets.token_hex(6)
+        self.hermes = [str(CORE / 'venv' / 'bin' / 'hermes'), 'gateway', 'run']
+        self.store = PROFILE / 'mimir' / 'knowledge'
+
+    def host_environment(self):
+        # Pairing needs the browser Origin; no Web process runs in this suite.
+        return super().host_environment() | {
+            'ROTHCOLD_NOISE_WS_BIND': f'127.0.0.1:{self.ws_port}',
+            'ROTHCOLD_NOISE_WS_HOST': f'127.0.0.1:{self.ws_port}',
+            'ROTHCOLD_NOISE_WS_ORIGIN': self.web_origin,
+            'ROTHCOLD_HOST_AGENT_PAIRING': '1', 'ROTHCOLD_HOST_TRUST_CONNECTOR_IP': '1',
+            'ROTHCOLD_HOST_KNOWLEDGE': '1', 'ROTHCOLD_HOST_GIT_SOCKET': str(self.git_dir / 'git.sock'),
+            'ROTHCOLD_HOST_GIT_URL': f'ssh://git@{GIT_AUTHORITY}',
+            'ROTHCOLD_HOST_GIT_HOST_KEYS': str(self.git_dir / 'host_keys.pub'),
+        }
+
+    def prepare(self):
+        self.git_dir.mkdir(mode=0o700)
+        run('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', '', '-f', self.git_dir / 'host_key')
+        (self.git_dir / 'host_keys.pub').write_text((self.git_dir / 'host_key.pub').read_text())
+        # The plugin is installed and enabled with the reviewed origins only; there is no grant.
+        setup = PROFILE / 'mimir'
+        setup.mkdir(mode=0o700)
+        settings = json.dumps({'site_origin': self.web_origin, 'integration_origin': f'https://{self.authority}'})
+        fd = os.open(setup / 'release.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(settings)
+        self.release.touch()
+
+    def helper(self, name, code, *args):
+        """Runs Python with the installed plugin inside the Hermes sandbox; returns its RESULT line."""
+        program = ('import json, sys\nfrom pathlib import Path\n'
+                   'sys.path.insert(0, str(Path("profile/plugins").resolve()))\n' + code)
+        with self.gateway_process([sys.executable, '-B', '-c', program, *args], name) as child:
+            status = child.wait(30)
+        log = (SCRATCH / f'{name}.log').read_text()
+        fail_unless(status == 0, f'{name} failed:\n{log}')
+        lines = [line for line in log.splitlines() if line.startswith('RESULT ')]
+        fail_unless(len(lines) == 1, f'{name} printed no result:\n{log}')
+        return json.loads(lines[0].removeprefix('RESULT '))
+
+    def worker(self, name, *calls):
+        """A background worker: the plugin's tool handler with no chat, claim or connection."""
+        code = ('from mimir import knowledge\n'
+                'print("RESULT " + json.dumps([json.loads(knowledge.invoke(c)) for c in json.loads(sys.argv[1])]))')
+        return self.helper(name, code, json.dumps(list(calls)))
+
+    def model_lines(self, prefix):
+        return [line for line in (SCRATCH / 'model.log').read_text().splitlines() if line.startswith(prefix)]
+
+    def chat_turn(self, device, chat, text, answer=ANSWER):
+        turn = self.turn(text)
+        if chat is None:
+            _, thread = device.start(turn)
+            chat = thread['id']
+        else:
+            fail_unless(device.send(chat, turn), 'Turn was not accepted')
+
+        def answered():
+            row = next((r for r in device.history(chat) if r['id'] == turn['id']), None)
+            return row if row is not None and row['state'] == 'answered' else None
+
+        row = wait_for(answered, 'real Gateway answered the turn', 60)
+        fail_unless(row['text'] == text, 'The owner text was not stored verbatim')
+        fail_unless(answer is None or row['answer'] == answer, 'Unexpected Gateway answer')
+        return chat, row
+
+    def libraries(self, device):
+        rows = device.call('knowledge_libraries')['libraries']
+        glob = [row for row in rows if row['kind'] == 'global']
+        agent = [row for row in rows if row['kind'] == 'agent' and row['bound']]
+        fail_unless(len(glob) == 1 and len(agent) <= 1, f'Unexpected library list: {rows}')
+        return glob[0], agent[0] if agent else None
+
+    def save(self, device, library, path, text, base=None):
+        body = {'request': str(uuid.uuid4()), 'library': library,
+                'changes': [{'op': 'write', 'path': path, 'content': {'type': 'inline', 'text': text}}]}
+        if base:
+            body['base'] = base
+        saved = device.call('knowledge_save', **body)
+        fail_unless(saved['type'] == 'knowledge_saved' and saved['library'] == library, f'Owner save failed: {saved}')
+        return saved['commit']
+
+    def agent_state(self, device):
+        state = device.call('knowledge_agent')
+        fail_unless(state['type'] == 'knowledge_agent', 'No Agent knowledge state')
+        return state
+
+    def set_access(self, device, enabled):
+        state = self.agent_state(device)
+        result = device.call('knowledge_set_agent_access', generation=state['generation'], enabled=enabled)
+        fail_unless(result['type'] == 'ok', f'Owner could not set knowledge access to {enabled}')
+
+    def git_auth(self, public):
+        algorithm, blob = public.split()[:2]
+        return run(SERVER, 'git-auth', self.git_dir / 'git.sock', algorithm, blob, text=True,
+                   stdout=subprocess.PIPE).stdout.strip()
+
+    def git(self, *args, cwd=None, check=True):
+        env = {'PATH': os.environ['PATH'], 'HOME': str(SCRATCH / 'home'), 'GIT_CONFIG_NOSYSTEM': '1',
+               'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_SSH_COMMAND': str(self.git_dir / 'ssh'),
+               'GIT_SSH_VARIANT': 'ssh', 'GIT_AUTHOR_NAME': 'Synthetic Agent',
+               'GIT_AUTHOR_EMAIL': 'agent@example.invalid', 'GIT_COMMITTER_NAME': 'Synthetic Agent',
+               'GIT_COMMITTER_EMAIL': 'agent@example.invalid'}
+        result = subprocess.run(['git', *args], cwd=cwd or self.git_dir, env=env, capture_output=True, text=True,
+                                timeout=30, check=False)
+        fail_unless(not check or result.returncode == 0, f'git {args[0]} failed: {result.stderr}')
+        return result
+
+    def agent_transport(self, public):
+        # What sshd does for this key: ask git-auth, then run its forced command.
+        algorithm, blob = public.split()[:2]
+        wrapper = self.git_dir / 'ssh'
+        wrapper.write_text(f'''#!/bin/sh
+for last; do :; done
+line=$("{SERVER}" git-auth "{self.git_dir / 'git.sock'}" {algorithm} {blob})
+[ -n "$line" ] || {{ echo 'Permission denied (publickey).' >&2; exit 255; }}
+cmd=${{line#*command=\\"}}
+cmd=${{cmd%%\\"*}}
+SSH_ORIGINAL_COMMAND="$last" exec $cmd
+''')
+        wrapper.chmod(0o700)
+
+    def first_pairing(self, device):
+        fail_unless(CAPABILITY in device.call('status')['capabilities'], 'Host did not advertise the knowledge base')
+        glob, agent = self.libraries(device)
+        fail_unless(agent is None and glob['head'] is None, 'Expected only the empty global library before pairing')
+        self.global_commit = self.save(device, glob['id'], KNOWLEDGE_GLOBAL,
+                                       f'# Release\n\n{KNOWLEDGE_BODY} run the regression suite before {self.word}.\n')
+        code = self.helper('pair-begin', 'import asyncio\nfrom mimir.pairing import PairStore\n'
+                           '_, code = asyncio.run(PairStore(Path(sys.argv[1])).begin("Knowledge fixture"))\n'
+                           'print("RESULT " + json.dumps(code))', str(PROFILE))
+        fail_unless(not device.call('agent_connection')['bound'], 'A code alone granted access')
+        preview = device.call('agent_pair_preview', user_code=code)
+        choices = device.call('knowledge_pair_libraries', user_code=code)
+        fail_unless(choices['libraries'] == [], 'A first pairing offered an existing Agent library')
+        fail_unless(not self.store.exists(), 'The Agent made a Git key before approval')
+        decided = device.call('agent_pair_decide', user_code=code, generation=preview['generation'],
+                              decision='allow', library={'type': 'new'})
+        fail_unless(decided['type'] == 'ok', f'Approval with a new Agent library failed: {decided}')
+        wait_for(lambda: self.agent_state(device)['key'] == 'registered', 'the Agent reported its Git public key', 90)
+        self.registered = time.monotonic()
+        state = self.agent_state(device)
+        _, agent = self.libraries(device)
+        fail_unless(state['access'] and agent is not None and state['library'] == agent['id'],
+                    'The approved pairing did not bind the new Agent library')
+        public = (self.store / 'id_ed25519.pub').read_text().strip()
+        fail_unless(public.startswith('ssh-ed25519 ') and self.git_auth(public), 'The registered key is not the profile key')
+        stranger = (self.git_dir / 'host_key.pub').read_text().strip()  # A valid key that no one registered.
+        fail_unless(self.git_auth(stranger) == '', 'An unregistered key was authorized')
+        fail_unless(not (PROFILE / 'rothcold-connect').exists(), 'The plugin wrote the legacy state directory')
+        self.agent_commit = self.save(device, agent['id'], KNOWLEDGE_AGENT, f'{KNOWLEDGE_BODY} agent notes {self.word}.\n')
+        print('KB-14: the code alone granted nothing; approval bound a new Agent library and the Gateway '
+              'registered its profile key; an unregistered key is refused.', flush=True)
+        return public, agent
+
+    def hint_only(self, device):
+        hints, calls = len(self.model_lines('knowledge hints')), len(self.model_lines('completion requested'))
+        chat, _ = self.chat_turn(device, None, 'Plain owner message ' + self.word)
+        self.chat_turn(device, chat, 'Second plain owner message, 中文原话 ' + self.word)
+        fail_unless(self.model_lines('knowledge hints')[hints:] == ['knowledge hints 1'] * 2,
+                    f'Expected one usage hint per delivery: {self.model_lines("knowledge hints")}')
+        fail_unless(len(self.model_lines('completion requested')) == calls + 2, 'A turn was replayed')
+        fail_unless(not self.model_lines('knowledge body outside'), 'Library content reached the model without a tool call')
+        # The hint is ephemeral system context, never a stored message. (Hermes keeps the session's
+        # channel prompt as a prompt pin in state.db for prompt-cache continuity.)
+        with closing(sqlite3.connect(f'file:{PROFILE / "state.db"}?mode=ro', uri=True)) as db:
+            rows = db.execute('SELECT count(*), sum(instr(content, ?) > 0) FROM messages',
+                              (KNOWLEDGE_HINT,)).fetchone()
+        fail_unless(rows[0] >= 4 and not rows[1], f'The usage hint was stored as a message: {rows}')
+        print('KB-04: each delivery carried exactly one usage hint and no library content; the hint was not stored '
+              'as a session message; the owner text stayed verbatim; no turn was replayed.', flush=True)
+        return chat
+
+    def foreground_reads(self, device):
+        # A fresh session after the check_fn cache expired, so the tool list includes mimir_knowledge.
+        time.sleep(max(0, self.registered + CHECK_FN_TTL - time.monotonic()))
+        text = 'KNOWLEDGE_FIXTURE read the release guide and the notes about ' + self.word
+        _, row = self.chat_turn(device, None, text, answer=None)
+        fail_unless(not row['answer'].startswith('knowledge tool missing'), row['answer'])
+        report = json.loads(row['answer'])
+        glob, agent = report['global'], report['agent']
+        fail_unless(glob['status'] == 'ok' and self.word in glob['text'] and glob['commit'] == self.global_commit
+                    and glob['path'] == KNOWLEDGE_GLOBAL, f'Foreground read of the global library failed: {glob}')
+        fail_unless(agent['status'] == 'ok' and self.word in agent['text'] and agent['commit'] == self.agent_commit,
+                    f'Foreground read of the Agent library failed: {agent}')
+        fail_unless(any(hit['path'] == KNOWLEDGE_GLOBAL for hit in report['search']['results']),
+                    'Search did not find the seeded file')
+        kinds = sorted(lib['kind'] for lib in report['libraries']['libraries'])
+        fail_unless(kinds == ['agent', 'global'], 'The Agent saw libraries other than its two')
+        print('KB-05: a real Gateway turn listed, read and searched both libraries through mimir_knowledge.', flush=True)
+
+    def background(self, device, chat, agent):
+        glob, _ = self.libraries(device)
+        upload = device.call('fixture_upload_request', bytes=list(ATTACHMENT), request={
+            'type': 'knowledge_upload', 'library': glob['id'], 'purpose': 'attachment',
+            'filename': 'evidence.txt', 'size': len(ATTACHMENT)})
+        fail_unless(upload['type'] == 'upload_complete', f'Knowledge attachment upload failed: {upload}')
+        attachment = upload['attachment']['id']
+        linked = f'Evidence: [evidence](mimir://attachment/{attachment})\n'
+        self.global_commit = self.save(device, glob['id'], 'guides/evidence.md', linked, base=self.global_commit)
+        calls = [{'operation': 'read', 'library': glob['id'], 'path': KNOWLEDGE_GLOBAL},
+                 {'operation': 'read', 'library': agent['id'], 'path': KNOWLEDGE_AGENT},
+                 {'operation': 'attachment', 'library': glob['id'], 'path': 'guides/evidence.md', 'id': attachment}]
+
+        def read_all():
+            results = self.worker('worker-read', *calls)
+            return results if results[2].get('status') == 'ok' else None
+
+        first, second, saved = wait_for(read_all, 'background worker read a linked attachment', 30)
+        fail_unless(self.word in first['text'] and self.word in second['text'], 'Background reads failed')
+        cached = Path(saved['path'])
+        fail_unless(cached.is_relative_to(PROFILE) and cached.read_bytes() == ATTACHMENT, 'Attachment bytes differ')
+        self.set_access(device, False)
+        refused = self.worker('worker-revoked', *calls)
+        fail_unless(all(r.get('status') == 'disabled' for r in refused), f'Revoked reads were served: {refused}')
+        hints = len(self.model_lines('knowledge hints'))
+        self.chat_turn(device, chat, 'Chat continues without knowledge ' + self.word)
+        fail_unless(len(self.model_lines('knowledge hints')) == hints, 'A turn without knowledge access carried the hint')
+        self.set_access(device, True)
+        restored = self.worker('worker-restored', *calls)
+        fail_unless(all(r.get('status') == 'ok' for r in restored), f'Restored access did not read: {restored}')
+        print('KB-05: a background worker with no chat read both libraries and a linked attachment; revoking '
+              'knowledge access refused every read while chat continued without the hint; restoring it read again.',
+              flush=True)
+
+    def agent_git(self, device, public, agent):
+        self.agent_transport(public)
+        listing = self.worker('worker-libraries', {'operation': 'libraries'})[0]
+        rows = {row['kind']: row for row in listing['libraries']}
+        fail_unless(rows['agent']['clone_url'] == f'ssh://git@{GIT_AUTHORITY}/{agent["id"]}.git'
+                    and 'core.sshCommand=' in rows['agent']['clone_command'], f'Unexpected clone command: {rows}')
+        self.git('clone', '--quiet', rows['agent']['clone_url'], 'agent')
+        work = self.git_dir / 'agent'
+        (work / KNOWLEDGE_AGENT).write_text((work / KNOWLEDGE_AGENT).read_text() + f'Written by the Agent {self.word}.\n')
+        self.git('commit', '--quiet', '-am', 'Agent note', cwd=work)
+        self.git('push', '--quiet', 'origin', 'HEAD:main', cwd=work)
+        head = self.git('rev-parse', 'HEAD', cwd=work).stdout.strip()
+        _, owner_view = self.libraries(device)
+        fail_unless(owner_view['head'] == head, 'The owner does not see the Agent push')
+        read = self.worker('worker-after-push', {'operation': 'read', 'library': agent['id'], 'path': KNOWLEDGE_AGENT})[0]
+        fail_unless(read['commit'] == head and 'Written by the Agent' in read['text'], 'The Agent cannot read its push')
+        self.git('clone', '--quiet', rows['global']['clone_url'], 'global')
+        work = self.git_dir / 'global'
+        (work / KNOWLEDGE_GLOBAL).write_text((work / KNOWLEDGE_GLOBAL).read_text() + 'Agent suggestion.\n')
+        self.git('commit', '--quiet', '-am', 'Agent suggestion', cwd=work)
+        direct = self.git('push', 'origin', 'HEAD:main', cwd=work, check=False)
+        glob, _ = self.libraries(device)
+        fail_unless(direct.returncode != 0 and glob['head'] == self.global_commit, 'The Agent changed the global library')
+        self.git('push', '--quiet', 'origin', f'HEAD:{rows["global"]["branch_prefix"]}e2e', cwd=work)
+        pending = device.call('knowledge_pending', library=glob['id'])['page']['items']
+        fail_unless([item['kind'] for item in pending] == ['proposal'], f'The proposal is not waiting: {pending}')
+        # The owner edits the same line first: the Agent's push cannot apply, so it stages the conflict.
+        work, base = self.git_dir / 'agent', head
+        self.agent_commit = self.save(device, agent['id'], KNOWLEDGE_AGENT, f'{KNOWLEDGE_BODY} owner edit {self.word}.\n',
+                                      base=base)
+        (work / KNOWLEDGE_AGENT).write_text(f'{KNOWLEDGE_BODY} agent edit {self.word}.\n')
+        self.git('commit', '--quiet', '-am', 'Agent edit', cwd=work)
+        late = self.git('push', 'origin', 'HEAD:main', cwd=work, check=False)
+        _, owner_view = self.libraries(device)
+        fail_unless(late.returncode != 0 and owner_view['head'] == self.agent_commit, 'A stale Agent push replaced the owner edit')
+        ref = rows['agent']['branch_prefix'] + 'conflict'
+        self.git('push', '--quiet', 'origin', f'HEAD:{ref}', cwd=work)
+        staged = self.worker('worker-stage', {'operation': 'stage_conflict', 'library': agent['id'], 'ref': ref,
+                                              'base': base})[0]
+        fail_unless(staged.get('status') == 'ok', f'stage_conflict failed: {staged}')
+        pending = device.call('knowledge_pending', library=agent['id'])['page']['items']
+        fail_unless([(item['id'], item['kind']) for item in pending] == [(staged['pending'], 'conflict')],
+                    f'The staged conflict is not waiting for the owner: {pending}')
+        print('KB-06: with its registered key the Agent pushed to its own library and the owner saw the commit; '
+              'a direct push to the global library was refused; a proposal branch reached the owner; a push that '
+              'lost to an owner edit was refused and stage_conflict put it in front of the owner.', flush=True)
+
+    def reconnect_and_deny(self, device, public):
+        names = ('id_ed25519', 'id_ed25519.pub', 'request.json')
+        before = {name: (self.store / name).read_bytes() for name in names}
+        state = self.agent_state(device)
+        with self.gateway_process(self.hermes, 'gateway-again', extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'}):
+            chat, _ = self.chat_turn(device, None, 'After reconnect ' + self.word)
+            fail_unless({name: (self.store / name).read_bytes() for name in names} == before
+                        and self.agent_state(device) == state, 'Reconnect changed the Agent key')
+            with closing(FixtureHTTPS(self.tls_port)) as client:
+                client.request('POST', '/pair/v1/start', json.dumps({'platform': 'hermes', 'instance_name': 'Denied'}),
+                               {'Content-Type': 'application/json'})
+                attempt = json.loads(client.getresponse().read(4096))
+            preview = device.call('agent_pair_preview', user_code=attempt['user_code'])
+            fail_unless(preview['replacing'], 'The second pairing did not say that it replaces the Agent')
+            denied = device.call('agent_pair_decide', user_code=attempt['user_code'],
+                                 generation=preview['generation'], decision='deny')
+            fail_unless(denied['type'] == 'ok' and self.agent_state(device) == state and self.git_auth(public),
+                        'A denied pairing changed the binding or the key')
+            self.chat_turn(device, chat, 'Still connected ' + self.word)
+            print('KB-14: reconnect kept the key, the key request and the binding; a denied pairing changed nothing.',
+                  flush=True)
+            self.regenerate(device, public, state)
+
+    def regenerate(self, device, public, state):
+        fail_unless(device.call('knowledge_regenerate_agent_key', generation=state['generation'])['type'] == 'ok',
+                    'Owner could not regenerate the Agent key')
+        fail_unless(self.git_auth(public) == '', 'The old Agent key still authenticates')
+
+        def renewed():
+            current = (self.store / 'id_ed25519.pub').read_text().strip()
+            return current if current != public and self.agent_state(device)['key'] == 'registered' else None
+
+        new = wait_for(renewed, 'the connected Gateway reported a new key', 60)
+        after = self.agent_state(device)
+        fail_unless(self.git_auth(new) and after['library'] == state['library'] and after['access'],
+                    'Regeneration changed the library or access, or the new key does not authenticate')
+        print('Key regeneration: the old key stopped at once; the connected Gateway reported a new key for the same '
+              'library without a restart.', flush=True)
+
+    def private_key_stays_in_profile(self):
+        from cryptography.hazmat.primitives import serialization
+
+        key = serialization.load_ssh_private_key((self.store / 'id_ed25519').read_bytes(), None)
+        seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                 serialization.NoEncryption())
+        needles = (seed, seed.hex().encode(), base64.b64encode(seed).rstrip(b'='))
+        files = [p for root in (SCRATCH / 'host-data', self.git_dir) for p in root.rglob('*')
+                 if p.is_file() and not p.is_symlink()] + list(SCRATCH.glob('*.log'))
+        leaked = [str(p) for p in files if any(n in p.read_bytes() for n in needles)]
+        fail_unless(not leaked, f'The Agent private key left the profile: {leaked}')
+        print('The Agent private key stayed in the profile: not in Host data, Git storage or any log.', flush=True)
+
+    def exercise(self):
+        tls_certificate()
+        self.prepare()
+        model = [sys.executable, '-B', str(ROOT / 'tests' / 'hermes' / 'fixture_model.py')]
+        with process(['unshare', '-n', 'sleep', '560'], 'hermes-netns') as keeper:
+            self.network(keeper)
+            env = self.host_environment()
+            pin = self.account(env)
+            with (process([SERVER], 'host', env=env), self.tls(), self.gateway_process(model, 'model'),
+                  self.device(pin) as device):
+                with self.gateway_process(self.hermes, 'gateway', extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'}):
+                    public, agent = self.first_pairing(device)
+                    chat = self.hint_only(device)
+                    self.foreground_reads(device)
+                    self.background(device, chat, agent)
+                    self.agent_git(device, public, agent)
+                self.reconnect_and_deny(device, public)
+            self.private_key_stays_in_profile()
+
+
+if __name__ == '__main__':
+    require_isolation()
+    KnowledgeSuite().exercise()
+    print('Host knowledge E2E passed: PostgreSQL 17, paired real Hermes Gateway, mimir_knowledge reads, '
+          'background worker, revocation, Agent Git identity and reconnect.')

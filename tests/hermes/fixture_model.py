@@ -1,12 +1,19 @@
 """Manual offline Gateway check only. Not imported or started by the plugin."""
 import json
 import os
+import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MODEL = 'local-fixture'
 ANSWER = 'Local fixture reply.'
+# The fixed knowledge usage hint (D7) and the files tests/host/host_e2e_knowledge.py seeds.
+KNOWLEDGE_HINT = 'Mimir knowledge base: the owner keeps reference material'
+KNOWLEDGE_GLOBAL = 'guides/release.md'
+KNOWLEDGE_AGENT = 'notes/agent.md'
+# Seeded into every library file; the model sees it only in a mimir_knowledge result.
+KNOWLEDGE_BODY = 'KNOWLEDGE_BODY_7f3c'
 TITLE_CASES = {
     'opener': ('麻烦想一想怎么让家里闲置的矮柜装得下更多的书，还能随手拿取。', '矮柜图书收纳'),
     'race': ('先想想把一整周的开销分成食物、出行和其他费用。', '每周预算分类'),
@@ -48,6 +55,13 @@ class Handler(BaseHTTPRequestHandler):
         messages = request['messages']
         user_index = max((i for i, m in enumerate(messages) if m['role'] == 'user'), default=0)
         text = str(messages[user_index].get('content'))
+        hints = sum(str(m.get('content')).count(KNOWLEDGE_HINT) for m in messages)
+        if hints:
+            print(f'knowledge hints {hints}', flush=True)
+        if 'KNOWLEDGE_FIXTURE' in text:
+            return self.knowledge(request, messages[user_index + 1:], text)
+        if KNOWLEDGE_BODY in json.dumps(messages):
+            print('knowledge body outside a tool result', flush=True)
         if 'WORKSPACE_FIXTURE' in text:
             return self.workspace(request, messages[user_index + 1:], text)
         print('completion requested', flush=True)
@@ -85,6 +99,28 @@ class Handler(BaseHTTPRequestHandler):
         title = TITLE_CASES[case][1]
         self.completion(json.dumps({'title': title}, ensure_ascii=False) if title else 'invalid JSON')
         print(f'title sent {case}', flush=True)
+
+    def knowledge(self, request, history, text):
+        """Reads the seeded files through mimir_knowledge; the answer reports what the tool returned."""
+        stream = request.get('stream', False)
+        names = [t['function']['name'] for t in request.get('tools', [])]
+        if 'mimir_knowledge' not in names:
+            return self.completion('knowledge tool missing: ' + ', '.join(names), stream=stream)
+        results = [json.loads(m['content']) for m in history if m['role'] == 'tool']
+        if not results:
+            return self.completion(None, stream=stream, tool=(0, {'operation': 'libraries'}), tool_name='mimir_knowledge')
+        libraries = {row['kind']: row['id'] for row in results[0].get('libraries', [])}
+        steps = [
+            {'operation': 'read', 'library': libraries.get('global', ''), 'path': KNOWLEDGE_GLOBAL},
+            {'operation': 'read', 'library': libraries.get('agent', ''), 'path': KNOWLEDGE_AGENT},
+            {'operation': 'search', 'query': re.search(r'kb[0-9a-f]{12}', text)[0]},
+        ]
+        if len(results) <= len(steps):
+            return self.completion(None, stream=stream, tool=(len(results), steps[len(results) - 1]),
+                                   tool_name='mimir_knowledge')
+        print('knowledge fixture read', flush=True)
+        return self.completion(json.dumps({'libraries': results[0], 'global': results[1], 'agent': results[2],
+                                           'search': results[3]}, ensure_ascii=False), stream=stream)
 
     def workspace(self, request, history, text):
         stream = request.get('stream', False)

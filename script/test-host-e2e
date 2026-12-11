@@ -7,21 +7,28 @@ binary=${HOST_BINARY:-$root/server/target/release/rothcold-agent}
 observer=${HOST_NOISE_FIXTURE:-$root/server/target/release/examples/noise-fixture}
 web=false
 pairing=false
+knowledge=false
 case "${1:-}" in
     '') ;;
     --web) web=true; shift ;;
     --agent-connect) pairing=true; web=true; shift ;;
+    --knowledge) knowledge=true; shift ;;
 esac
-[ "$#" -eq 0 ] || { echo 'Usage: script/test-host-e2e [--web]' >&2; exit 1; }
+[ "$#" -eq 0 ] || { echo 'Usage: script/test-host-e2e [--web | --agent-connect | --knowledge]' >&2; exit 1; }
 entrypoint=tests/host/host_e2e.py
 budget=5m
-if "$pairing"; then
+if "$pairing" || "$knowledge"; then
     : "${HERMES_SOURCE:?Set HERMES_SOURCE to the separately verified pinned Hermes checkout, not a live profile}"
+fi
+if "$pairing"; then
     entrypoint=tests/connect/host_connect.py
     budget=8m
+elif "$knowledge"; then
+    entrypoint=tests/host/host_e2e_knowledge.py
+    budget=10m
 fi
 core=$(realpath "${HERMES_SOURCE:-$HOME/.hermes/hermes-agent}")
-if "$pairing"; then
+if "$pairing" || "$knowledge"; then
     case "$core/" in
         "$(realpath -m "$HOME/.hermes")"/*) echo 'Agent Connect fixture refuses the owner Hermes tree.' >&2; exit 1 ;;
     esac
@@ -29,6 +36,9 @@ fi
 node=''
 [ "$(uname -s)" = Linux ] || { echo 'Host E2E requires Linux network namespaces.' >&2; exit 1; }
 for command in bwrap docker ip nft nsenter openssl unshare timeout; do command -v "$command" >/dev/null; done
+if "$knowledge"; then
+    for command in git ssh-keygen; do command -v "$command" >/dev/null; done
+fi
 for executable in "$binary" "$observer" "$core/venv/bin/python" "$core/venv/bin/hermes"; do
     test -x "$executable" || { echo "Missing executable: $executable" >&2; exit 1; }
 done
@@ -93,8 +103,13 @@ platforms:
   mimir: {enabled: true}
   api_server: {enabled: false}
 platform_toolsets:
-  mimir: [mimir_workspace]
 YAML
+    if "$knowledge"; then
+        # Pairing starts after install; the knowledge tool appears only once the Host enables it.
+        echo '  mimir: [mimir_workspace, mimir_knowledge]' >> "$scratch/profile/config.yaml"
+    else
+        echo '  mimir: [mimir_workspace]' >> "$scratch/profile/config.yaml"
+    fi
 fi
 cat >> "$scratch/profile/config.yaml" <<'YAML'
 tools:
