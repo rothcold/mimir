@@ -1487,3 +1487,106 @@ fn an_import_preview_writes_nothing_and_its_confirmation_is_one_commit() -> io::
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn rebuilding_links_preserves_the_formal_version_and_reports_not_ready() -> io::Result<()> {
+    use rothcold_host_store::{
+        Store,
+        postgres::{Client as PgClient, NoTls},
+    };
+    use std::time::{Duration, Instant};
+
+    let host = KnowledgeHost::new()?;
+    let (server, addr, ingress) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    let agent = pair_agent(ingress, &mut owner, &host.workspace.dsn, AGENT_KEY)?;
+    let id = upload(
+        &mut owner,
+        &library,
+        KnowledgeUploadPurpose::Attachment,
+        "sample.txt",
+        b"314159",
+    )?;
+    let text = format!("[sample](mimir://attachment/{id})\n");
+    let commit = saved(request(
+        &mut owner,
+        edit(&library, None, vec![write("link.md", &text)]),
+    )?)?;
+    let attachment = |addr| {
+        super::integration(
+            addr,
+            "knowledge/attachment",
+            &agent.token,
+            None,
+            json!({"library":library, "path":"link.md", "id":id}),
+        )
+    };
+    let read_agent = |addr| {
+        super::integration(
+            addr,
+            "knowledge",
+            &agent.token,
+            None,
+            json!({"op":"read", "library":library, "path":"link.md"}),
+        )
+    };
+    assert_eq!(attachment(ingress)?, (200, json!(314159)));
+    // Enter exactly the derived state used during startup, without racing its background worker.
+    let db = PgClient::connect(&host.workspace.dsn, NoTls).map_err(io::Error::other)?;
+    let mut store = Store::new(db);
+    store.install_knowledge_schema().map_err(io::Error::other)?;
+    store
+        .invalidate_knowledge_links()
+        .map_err(io::Error::other)?;
+    let observe = |owner: &mut super::Client| -> io::Result<_> {
+        let Outcome::KnowledgeFile {
+            commit: seen,
+            text: body,
+            references,
+            ..
+        } = request(owner, read(&library, "link.md", None))?
+        else {
+            return Err(io::Error::other("expected the formal file"));
+        };
+        assert_eq!(seen, commit);
+        assert_eq!(body.as_deref(), Some(text.as_str()));
+        Ok(references)
+    };
+    assert!(observe(&mut owner)?.is_none());
+    let (code, body) = attachment(ingress)?;
+    assert!((400..500).contains(&code));
+    assert_eq!(body["status"], "not_ready");
+    assert_eq!(read_agent(ingress)?.1["status"], "not_ready");
+    drop((owner, server));
+    // The real startup rebuilds from Git. A new read sees the same version and its valid link.
+    let (_server, addr, ingress) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let until = Instant::now() + Duration::from_secs(5);
+    let references = loop {
+        if let Some(refs) = observe(&mut owner)? {
+            break refs;
+        }
+        if Instant::now() >= until {
+            return Err(io::Error::other("link rebuild timed out"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(references.len(), 1);
+    assert_eq!(
+        references[0].attachment.as_ref().map(|a| a.id.as_str()),
+        Some(id.as_str())
+    );
+    assert_eq!(attachment(ingress)?, (200, json!(314159)));
+    let (code, body) = read_agent(ingress)?;
+    assert_eq!(
+        (
+            code,
+            &body["commit"],
+            &body["references"][0]["attachment"]["id"]
+        ),
+        (200, &json!(commit), &json!(id))
+    );
+    Ok(())
+}

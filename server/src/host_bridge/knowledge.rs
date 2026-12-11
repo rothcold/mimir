@@ -16,7 +16,7 @@ use axum::{
     http::{StatusCode, header},
 };
 use rothcold_host_store::knowledge::{
-    KeyOwner, agent::AgentContext, agent::Registered, parse_public_key,
+    AgentAttachment, KeyOwner, agent::AgentContext, agent::Registered, parse_public_key,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -114,23 +114,19 @@ pub(super) async fn attachment(
         return deny(StatusCode::FORBIDDEN, "forbidden");
     };
     let (library, path, id, commit) = (input.library, input.path, input.id, head.to_string());
-    let found = state
+    let (link, file) = state
         .host
         .run(move |host| {
-            let Some((account, attachment)) = host
+            let link = host
                 .store()
-                .knowledge_agent_attachment(&token, library, &commit, &path, id)?
-            else {
-                return Ok(None);
-            };
-            Ok(Some((
-                attachment,
-                host.knowledge_attachment_file(account, id),
-            )))
+                .knowledge_agent_attachment(&token, library, &commit, &path, id)?;
+            Ok((link, host.knowledge_attachment_file(ctx.account, id)))
         })
         .await?;
-    let Some((attachment, file)) = found else {
-        return deny(StatusCode::FORBIDDEN, "forbidden");
+    let attachment = match link {
+        AgentAttachment::Forbidden => return deny(StatusCode::FORBIDDEN, "forbidden"),
+        AgentAttachment::NotIndexed => return deny(StatusCode::CONFLICT, "not_ready"),
+        AgentAttachment::Linked(attachment) => attachment,
     };
     let bytes = tokio::fs::read(&file)
         .await
@@ -540,6 +536,7 @@ impl Agent<'_> {
         let Some(library) = self.readable(ctx, id) else {
             return Ok(json!({"status": "forbidden"}));
         };
+        let explicit_version = commit.is_some();
         let Some(Some(commit)) = self.at(&library.repo, commit).await? else {
             return Ok(json!({"status": "forbidden"}));
         };
@@ -565,7 +562,26 @@ impl Agent<'_> {
                         .knowledge_agent_attachment(&token, library_id, &commit_id, &file_path, id)
                 })
                 .await?;
-            references.push(json!({"id": id, "attachment": linked.map(|(_, a)| a)}));
+            let attachment = match linked {
+                AgentAttachment::Linked(attachment) => Some(attachment),
+                AgentAttachment::Forbidden => None,
+                AgentAttachment::NotIndexed => {
+                    // Only the formal tree is indexed. An older version never grants a read.
+                    if !explicit_version
+                        || library
+                            .repo
+                            .head()
+                            .await
+                            .map_err(|_| HostedError::Storage)?
+                            .as_ref()
+                            == Some(&commit)
+                    {
+                        return Ok(json!({"status": "not_ready"}));
+                    }
+                    None
+                }
+            };
+            references.push(json!({"id": id, "attachment": attachment}));
         }
         Ok(
             json!({"status": "ok", "library": library.id, "path": path, "commit": commit.as_str(), "size": file.size, "text": text, "references": references}),
