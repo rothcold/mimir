@@ -83,6 +83,30 @@ class HintAndToolTest(unittest.TestCase):
         self.assertEqual(str(uuid4().__class__(body['request_id'])), body['request_id'])
 
 
+class HelloTest(unittest.TestCase):
+    def test_a_new_pairing_declares_knowledge_before_it_is_confirmed(self):
+        import asyncio
+        from unittest import mock
+
+        sent = []
+
+        async def fake(config, body, connection=None):
+            sent.append((config, body, connection))
+            return {'status': 'ok', 'enabled': True, 'git': {'known_hosts': []}}
+
+        adapter = RothcoldAgent.__new__(RothcoldAgent)
+        adapter._hosted = object()
+        # The pairing is still a candidate: the first claim has not confirmed it.
+        adapter._pairing = mock.Mock(active_config=mock.Mock(return_value=None))
+        granted = object()
+        with tempfile.TemporaryDirectory() as home:
+            store = knowledge.KeyStore(Path(home))
+            with mock.patch.object(knowledge, 'request', fake), mock.patch.object(knowledge, 'key_store', lambda: store):
+                asyncio.run(RothcoldAgent._knowledge_hello(adapter, 'connection-1', granted))
+            self.assertEqual(sent, [(granted, {'op': 'hello', 'features': ['knowledge_v1']}, 'connection-1')])
+            self.assertTrue(store.is_enabled())
+
+
 if __name__ == '__main__':
     os.environ.setdefault('PYTHONDONTWRITEBYTECODE', '1')
     unittest.main()

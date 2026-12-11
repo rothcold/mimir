@@ -432,7 +432,7 @@ class RothcoldAgent(BasePlatformAdapter):
                             await post('connect', {})
                         else:
                             self._connection = await self._hosted.connect()
-                            await self._knowledge_hello(self._connection)
+                            await self._knowledge_hello(self._connection, paired_config)
                             post = partial(self._connected_post, self._connection)
                             self._avatar = None
                             publishers.append(tasks.create_task(run_title_jobs(post)))
@@ -564,12 +564,14 @@ class RothcoldAgent(BasePlatformAdapter):
             event.channel_prompt = _KNOWLEDGE_HINT
         return event
 
-    async def _knowledge_hello(self, connection):
+    async def _knowledge_hello(self, connection, config=None):
         """Declares knowledge_v1 for this consumer; never blocks chat if it fails."""
         if self._hosted is None:
             return
         try:
-            config = self._pairing.active_config() if self._pairing is not None else hosted_config()
+            # A new pairing is confirmed only after its first claim; use the grant that just connected.
+            if config is None:
+                config = self._pairing.active_config() if self._pairing is not None else hosted_config()
             if config is None:
                 return
             hello = await knowledge.request(config, {'op': 'hello', 'features': [knowledge.FEATURE]}, connection)
