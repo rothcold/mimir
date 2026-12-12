@@ -158,17 +158,63 @@ fn reject(rule: Rule, label: &str) -> Rejection {
     Rejection(format!("{} {label}", content::rule_name(rule)))
 }
 
+/// Over quota, allow ref deletion or a linear series of deletion-only commits.
+/// Checking just the tip would allow new content in intermediate commits.
+async fn deletions_only(update: &Update) -> Result<(), Rejection> {
+    let Some(new) = &update.new else {
+        return Ok(());
+    };
+    let limit = || Rejection("library storage limit reached; only deletions allowed".into());
+    let old = update.old.as_deref().ok_or_else(limit)?;
+    let history = git(
+        false,
+        &[
+            "log",
+            "--format=%P",
+            "--name-status",
+            "--no-renames",
+            "--no-color",
+            &format!("{old}..{new}"),
+        ],
+        None,
+        64 << 20,
+    )
+    .await?;
+    let mut needs_deletion = false;
+    for line in history.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        if line.starts_with(b"D\t") {
+            needs_deletion = false;
+        } else if !needs_deletion && line.len() == 40 && line.iter().all(u8::is_ascii_hexdigit) {
+            // Exactly one parent, followed by at least one deletion before the next commit.
+            needs_deletion = true;
+        } else {
+            return Err(limit());
+        }
+    }
+    if history.is_empty() || needs_deletion {
+        return Err(limit());
+    }
+    Ok(())
+}
+
 /// Checks a whole push before any ref moves. Any violation rejects every update.
-pub async fn check(policy: &Policy, updates: &[Update]) -> Result<(), Rejection> {
+pub async fn check(
+    policy: &Policy,
+    updates: &[Update],
+    delete_only: bool,
+) -> Result<(), Rejection> {
     for update in updates {
         policy.allows(update)?;
+        if delete_only {
+            deletions_only(update).await?;
+        }
     }
     let tips: Vec<&str> = updates.iter().filter_map(|u| u.new.as_deref()).collect();
     if tips.is_empty() {
         return Ok(());
     }
     let names = object_paths(&tips).await?;
-    check_objects(&names).await?;
+    check_objects(&names, delete_only).await?;
     check_commits(&tips).await?;
     for tip in tips {
         check_tree(tip).await?;
@@ -190,7 +236,10 @@ async fn object_paths(tips: &[&str]) -> Result<HashMap<String, String>, Rejectio
 }
 
 /// D4: every object in the quarantine, reachable or not.
-async fn check_objects(names: &HashMap<String, String>) -> Result<(), Rejection> {
+async fn check_objects(
+    names: &HashMap<String, String>,
+    delete_only: bool,
+) -> Result<(), Rejection> {
     let listing = git(
         true,
         &[
@@ -215,6 +264,11 @@ async fn check_objects(names: &HashMap<String, String>) -> Result<(), Rejection>
             .map_err(|_| Rejection("unable to check push".into()))?;
         let label = names.get(oid).map_or(oid, String::as_str);
         match kind {
+            "blob" if delete_only => {
+                return Err(Rejection(
+                    "library storage limit reached; only deletions allowed".into(),
+                ));
+            }
             "blob" if size > content::MAX_FILE => return Err(reject(Rule::TooLarge, label)),
             "commit" if size > content::MAX_MESSAGE + 4096 => {
                 return Err(reject(Rule::TooLarge, label));

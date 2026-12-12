@@ -34,6 +34,7 @@ const HOURLY_SESSIONS: usize = 120;
 const SOCKET_ENV: &str = "ROTHCOLD_KNOWLEDGE_SOCKET";
 const SESSION_ENV: &str = "ROTHCOLD_KNOWLEDGE_SESSION";
 const HOOK_ENV: &str = "ROTHCOLD_KNOWLEDGE_HOOK";
+const DELETE_ONLY_ENV: &str = "ROTHCOLD_KNOWLEDGE_DELETE_ONLY";
 
 /// The server's view of keys, libraries and access. Every call reflects current state.
 pub trait Authority: Send + Sync + 'static {
@@ -254,9 +255,9 @@ impl<A: Authority> Service<A> {
         let Some(_slot) = self.slot(access.account, key) else {
             return fail("too many Git sessions; try again later");
         };
-        if write && !self.within_quota(&access.repo).await {
-            return fail("library storage limit reached; delete content or contact support");
-        }
+        // Capture usage before receive-pack creates its quarantine. Only the hook can
+        // distinguish a deletion from an ordinary push.
+        let delete_only = write && !within_quota(&access.repo).await;
         let session = Uuid::new_v4().simple().to_string();
         lock(&self.sessions).insert(
             session.clone(),
@@ -267,6 +268,9 @@ impl<A: Authority> Service<A> {
             },
         );
         let mut child = self.git(&access, write, &session);
+        if delete_only {
+            child.env(DELETE_ONLY_ENV, "1");
+        }
         child
             .stdin(Stdio::from(stdin))
             .stdout(Stdio::from(stdout))
@@ -351,17 +355,19 @@ impl<A: Authority> Service<A> {
             account,
         })
     }
+}
 
-    async fn within_quota(&self, repo: &Path) -> bool {
-        let repo = repo.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let library = disk_usage(&repo);
-            let account = repo.parent().map_or(0, disk_usage);
-            library <= MAX_LIBRARY_DISK && account <= MAX_ACCOUNT_DISK
-        })
-        .await
-        .unwrap_or(false)
-    }
+/// D12 checks the current logical size, not an estimate for the incoming commit.
+pub async fn within_quota(repo: &Path) -> bool {
+    let repo = repo.to_owned();
+    tokio::task::spawn_blocking(move || {
+        disk_usage(&repo) <= MAX_LIBRARY_DISK
+            && repo
+                .parent()
+                .is_some_and(|dir| disk_usage(dir) <= MAX_ACCOUNT_DISK)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -535,7 +541,8 @@ pub async fn hook(phase: &str) -> io::Result<i32> {
                 eprintln!("Mimir: access revoked");
                 return Ok(1);
             };
-            match hook::check(&policy, &updates).await {
+            let delete_only = std::env::var_os(DELETE_ONLY_ENV).is_some();
+            match hook::check(&policy, &updates, delete_only).await {
                 Ok(()) => Ok(0),
                 Err(rejection) => {
                     eprintln!("Mimir: {}", rejection.0);

@@ -6,7 +6,9 @@ use ring::digest::{SHA256, digest};
 use rothcold_agent::{
     host_state::{HostedError, HostedState},
     knowledge::{
-        content, import,
+        content,
+        git::within_quota,
+        import,
         repo::{self, Edit, Identity, Merge, Oid, Repo},
         resolve::{self, Side},
         runtime::{Knowledge, Preview, Purpose, SearchSource, preview_expiry},
@@ -862,6 +864,13 @@ impl Ctx<'_> {
         if let Some(done) = self.recorded(request, input).await? {
             return Ok(done);
         }
+        if !changes
+            .iter()
+            .all(|edit| matches!(edit, KnowledgeEdit::Delete { .. }))
+            && !within_quota(repo.dir()).await
+        {
+            return Err(HostedError::Limit);
+        }
         let base = base.map(oid).transpose()?;
         let mut texts = Vec::with_capacity(changes.len());
         for change in &changes {
@@ -1133,6 +1142,9 @@ impl Ctx<'_> {
         if preview.preview.files.is_empty() {
             return Err(HostedError::Invalid("Nothing to import"));
         }
+        if !within_quota(repo.dir()).await {
+            return Err(HostedError::Limit);
+        }
         let edits: Vec<Edit<'_>> = preview
             .preview
             .files
@@ -1394,6 +1406,9 @@ impl Ctx<'_> {
                 Outcome::Ok
             }
             KnowledgeDecision::Approve => {
+                if !within_quota(repo.dir()).await {
+                    return Err(HostedError::Limit);
+                }
                 let author = self.identity().await?;
                 let merged = match &head {
                     Some(head) => self.merged(&repo, head, &candidate, &author).await?,
@@ -1712,9 +1727,14 @@ impl Ctx<'_> {
     /// Builds the merge commit that publishing would make, without moving main. The owner
     /// reviews it as an ordinary pair of commits; publishing accepts only this commit.
     async fn conflict_preview(&self, id: &str) -> Result<Outcome> {
+        let (item, _, _, _) = self.item(id).await?;
+        let _guard = self.knowledge.write_lock(item.library).await;
         let (item, _, draft, repo) = self.item(id).await?;
         if item.proposal {
             return Err(HostedError::Missing);
+        }
+        if !within_quota(repo.dir()).await {
+            return Err(HostedError::Limit);
         }
         let (head, candidate, tree) = self.resolution(&item, &draft, &repo).await?;
         let author = self.identity().await?;
@@ -1770,6 +1790,9 @@ impl Ctx<'_> {
         let (item, state, draft, repo) = self.item(id).await?;
         if item.proposal || !matches!(state.as_str(), "open" | "draft") {
             return Err(DECIDED);
+        }
+        if !within_quota(repo.dir()).await {
+            return Err(HostedError::Limit);
         }
         // Main moved since the preview: refuse before the expired draft is read.
         let moved = repo.head().await.map_err(git)?;

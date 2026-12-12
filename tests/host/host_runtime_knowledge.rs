@@ -1410,6 +1410,131 @@ fn noise_browses_searches_opens_moves_and_deletes_by_library_path_and_version() 
     Ok(())
 }
 
+// The service counts logical bytes, so sparse fixture files reach the real thresholds
+// without writing a GiB of synthetic data. Never put them in a Git object directory.
+fn disk_fixture(host: &KnowledgeHost, library: &str) -> io::Result<std::path::PathBuf> {
+    let account = std::fs::read_dir(host.workspace.dir.join("workspaces"))?
+        .next()
+        .ok_or_else(|| io::Error::other("no workspace"))??;
+    let repo = account
+        .path()
+        .join("knowledge")
+        .join(format!("{library}.git"));
+    assert!(repo.join("HEAD").is_file());
+    Ok(repo)
+}
+
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn disk_limits_apply_before_writing_and_allow_reads_and_pure_deletions() -> io::Result<()> {
+    use rothcold_agent::knowledge::git::disk_usage;
+    let host = KnowledgeHost::new()?;
+    let (_server, addr, _) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    request(
+        &mut owner,
+        Request::KnowledgeAddKey {
+            request: Uuid::new_v4().to_string(),
+            public_key: USER_KEY.into(),
+        },
+    )?;
+    let mut head = saved(request(
+        &mut owner,
+        edit(&library, None, vec![write("base.md", "base\n")]),
+    )?)?;
+    let repo = disk_fixture(&host, &library)?;
+    let account = repo
+        .parent()
+        .ok_or_else(|| io::Error::other("no account directory"))?;
+    let git = host.git("disk-ssh", USER_KEY)?;
+    let root = host.temp.path();
+    let url = KnowledgeHost::clone_url(&library);
+    for (index, (dir, max)) in [(repo.as_path(), 256_u64 << 20), (account, 1_u64 << 30)]
+        .into_iter()
+        .enumerate()
+    {
+        let pad = dir.join("quota-fixture");
+        std::fs::File::create_new(&pad)?.set_len(max - disk_usage(dir))?;
+        assert_eq!(disk_usage(dir), max);
+        let request_id = Uuid::new_v4().to_string();
+        let crossing = || Request::KnowledgeSave {
+            request: request_id.clone(),
+            library: library.clone(),
+            base: Some(head.clone()),
+            changes: vec![write("a.md", "a\n"), write("b.md", "b\n")],
+        };
+        let crossed = saved(request(&mut owner, crossing())?)?;
+        assert!(disk_usage(dir) > max);
+        assert_eq!(saved(request(&mut owner, crossing())?)?, crossed);
+        denied(
+            &mut owner,
+            edit(&library, Some(&crossed), vec![write("c.md", "denied\n")]),
+            ErrorCode::Limit,
+        )?;
+        assert_eq!(
+            library_head(&mut owner, &library)?.as_deref(),
+            Some(crossed.as_str())
+        );
+        assert!(matches!(
+            request(&mut owner, read(&library, "a.md", None))?,
+            Outcome::KnowledgeFile { .. }
+        ));
+        head = saved(request(
+            &mut owner,
+            edit(
+                &library,
+                Some(&crossed),
+                vec![KnowledgeEdit::Delete {
+                    path: "a.md".into(),
+                }],
+            ),
+        )?)?;
+        let name = format!("disk-copy-{index}");
+        git.ok(root, &["clone", "--quiet", &url, &name])?;
+        let copy = root.join(name);
+        assert_eq!(git.ok(&copy, &["rev-parse", "HEAD"])?, head);
+        std::fs::write(copy.join("base.md"), "denied\n")?;
+        git.ok(&copy, &["commit", "-qam", "over quota"])?;
+        let denied_push = git.run(&copy, &["push", "origin", "main"])?;
+        assert!(!denied_push.status.success());
+        assert!(String::from_utf8_lossy(&denied_push.stderr).contains("storage limit"));
+        assert_eq!(
+            library_head(&mut owner, &library)?.as_deref(),
+            Some(head.as_str())
+        );
+        // Hiding an edit behind a deletion-only tip is not a pure deletion.
+        git.ok(&copy, &["rm", "base.md"])?;
+        git.ok(&copy, &["commit", "-qm", "delete after edit"])?;
+        let mixed = git.run(&copy, &["push", "origin", "main"])?;
+        assert!(!mixed.status.success());
+        assert!(String::from_utf8_lossy(&mixed.stderr).contains("storage limit"));
+        git.ok(&copy, &["reset", "--hard", "origin/main"])?;
+        git.ok(&copy, &["rm", "b.md"])?;
+        git.ok(&copy, &["commit", "-qm", "delete only"])?;
+        git.ok(&copy, &["push", "--quiet", "origin", "main"])?;
+        head = git.ok(&copy, &["rev-parse", "HEAD"])?;
+        assert_eq!(
+            library_head(&mut owner, &library)?.as_deref(),
+            Some(head.as_str())
+        );
+        // The incoming quarantine is not part of the usage at the start of a push.
+        std::fs::remove_file(&pad)?;
+        std::fs::File::create_new(&pad)?.set_len(max - disk_usage(dir))?;
+        std::fs::write(copy.join("base.md"), format!("crossing {index}\n"))?;
+        git.ok(&copy, &["commit", "-qam", "crossing"])?;
+        git.ok(&copy, &["push", "--quiet", "origin", "main"])?;
+        head = git.ok(&copy, &["rev-parse", "HEAD"])?;
+        assert!(disk_usage(dir) > max);
+        assert_eq!(
+            library_head(&mut owner, &library)?.as_deref(),
+            Some(head.as_str())
+        );
+        std::fs::remove_file(pad)?;
+    }
+    Ok(())
+}
+
 /// KB-01: the import preview keeps same-named files apart and skips binary content. Cancelling
 /// writes nothing, a preview of an older formal commit is refused whole, and confirming makes
 /// exactly one commit, also when the confirmation is retried after a lost receipt.
@@ -1526,6 +1651,15 @@ fn an_import_preview_writes_nothing_and_its_confirmation_is_one_commit() -> io::
     let (confirmed, base) = preview(&mut owner)?;
     assert_eq!(base.as_deref(), Some(c2.as_str()));
     let id = Uuid::new_v4().to_string();
+    // Storage is checked at confirmation, not at preview time.
+    let pad = disk_fixture(&host, &library)?.join("quota-fixture");
+    std::fs::File::create_new(&pad)?.set_len(256 << 20)?;
+    denied(&mut owner, confirm(&confirmed, &id), ErrorCode::Limit)?;
+    assert_eq!(
+        library_head(&mut owner, &library)?.as_deref(),
+        Some(c2.as_str())
+    );
+    std::fs::remove_file(pad)?;
     let c3 = saved(request(&mut owner, confirm(&confirmed, &id))?)?;
     let history = log(&mut owner, &library)?;
     let ids: Vec<&str> = history.iter().map(|c| c.id.as_str()).collect();
