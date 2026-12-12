@@ -34,6 +34,7 @@ struct Fixture {
     openssh: Mutex<HashMap<String, &'static str>>,
     revoked: AtomicBool,
     revoke_on_push: AtomicBool,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
     received: Mutex<Vec<(String, Vec<Update>)>>,
 }
 
@@ -80,11 +81,17 @@ impl Authority for Shared {
         })
     }
 
+    async fn write_lock(&self, _library: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
+        self.0.write_lock.clone().lock_owned().await
+    }
+
     async fn recheck(&self, _key: &str, _access: &Access) -> bool {
+        assert!(self.0.write_lock.try_lock().is_err());
         !self.0.revoked.load(Ordering::SeqCst) && !self.0.revoke_on_push.load(Ordering::SeqCst)
     }
 
     async fn received(&self, key: &str, _access: &Access, updates: Vec<Update>) {
+        assert!(self.0.write_lock.try_lock().is_err());
         self.0
             .received
             .lock()

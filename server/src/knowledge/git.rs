@@ -46,6 +46,11 @@ pub trait Authority: Send + Sync + 'static {
         library: Uuid,
         write: bool,
     ) -> impl Future<Output = Option<Access>> + Send;
+    /// Shared with editor writes, decisions and online snapshots.
+    fn write_lock(
+        &self,
+        library: Uuid,
+    ) -> impl Future<Output = tokio::sync::OwnedMutexGuard<()>> + Send;
     /// Whether the key still has the same access, checked again before a push is accepted.
     fn recheck(&self, key: &str, access: &Access) -> impl Future<Output = bool> + Send;
     /// Ref updates that `receive-pack` committed, with the identity that pushed them.
@@ -120,12 +125,18 @@ impl Drop for Slot {
     }
 }
 
+struct Session {
+    key: String,
+    access: Access,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
 pub struct Service<A> {
     authority: A,
     socket: PathBuf,
     hooks: PathBuf,
     binary: PathBuf,
-    sessions: Mutex<HashMap<String, (String, Access)>>,
+    sessions: Mutex<HashMap<String, Session>>,
     limits: Arc<Mutex<Limits>>,
 }
 
@@ -184,20 +195,31 @@ impl<A: Authority> Service<A> {
                 }
             }
             Message::Check { session } => {
-                let current = lock(&self.sessions).get(&session).cloned();
-                let policy = match current {
-                    Some((key, access)) if self.authority.recheck(&key, &access).await => {
-                        Some(access.policy)
+                // Wait only after the client has uploaded the pack. Keep the lock until Git
+                // exits, including rejection paths that never run post-receive.
+                let current = lock(&self.sessions)
+                    .get(&session)
+                    .map(|s| (s.key.clone(), s.access.clone()));
+                let mut policy = None;
+                if let Some((key, access)) = current {
+                    let guard = self.authority.write_lock(access.library).await;
+                    if self.authority.recheck(&key, &access).await
+                        && let Some(active) = lock(&self.sessions).get_mut(&session)
+                    {
+                        active.guard = Some(guard);
+                        policy = Some(access.policy);
                     }
-                    _ => None,
-                };
+                }
                 Reply {
                     policy,
                     ..Reply::default()
                 }
             }
             Message::Received { session, updates } => {
-                let current = lock(&self.sessions).get(&session).cloned();
+                let current = lock(&self.sessions)
+                    .get(&session)
+                    .filter(|s| s.guard.is_some())
+                    .map(|s| (s.key.clone(), s.access.clone()));
                 if let Some((key, access)) = current {
                     self.authority.received(&key, &access, updates).await;
                 }
@@ -236,7 +258,14 @@ impl<A: Authority> Service<A> {
             return fail("library storage limit reached; delete content or contact support");
         }
         let session = Uuid::new_v4().simple().to_string();
-        lock(&self.sessions).insert(session.clone(), (key.to_owned(), access.clone()));
+        lock(&self.sessions).insert(
+            session.clone(),
+            Session {
+                key: key.to_owned(),
+                access: access.clone(),
+                guard: None,
+            },
+        );
         let mut child = self.git(&access, write, &session);
         child
             .stdin(Stdio::from(stdin))
