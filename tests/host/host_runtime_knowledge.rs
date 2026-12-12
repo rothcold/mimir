@@ -430,7 +430,7 @@ fn reply_losing_ssh_wrapper(path: &Path, git_socket: &Path, key: &str) -> io::Re
         path,
         git_socket,
         key,
-        "cut_reply() {\n    while len=$(dd bs=1 count=4 2>/dev/null) && [ ${#len} -eq 4 ]; do\n        printf %s \"$len\"\n        [ \"$len\" = 0000 ] && return\n        dd bs=1 count=$((0x$len - 4)) 2>/dev/null\n    done\n}\n$cmd | cut_reply",
+        "cut_reply() {\n    while len=$(dd bs=1 count=4 2>/dev/null) && [ ${#len} -eq 4 ]; do\n        printf %s \"$len\"\n        [ \"$len\" = 0000 ] && { cat >/dev/null; return 1; }\n        dd bs=1 count=$((0x$len - 4)) 2>/dev/null\n    done\n}\n$cmd | cut_reply",
     )
 }
 
@@ -634,12 +634,12 @@ fn field(value: &serde_json::Value, name: &str) -> io::Result<String> {
 
 /// A newly paired Agent set up as the Gateway does it: pairing with a new Agent library, hello
 /// on the live connection, the key request on a poll, then registration. Returns the proposals
-/// prefix, which the Agent learns from the libraries result alone.
+/// prefix, which the Agent learns from the libraries result alone, and its integration token.
 fn paired_agent(
     ingress: std::net::SocketAddr,
     owner: &mut super::Client,
     dsn: &str,
-) -> io::Result<String> {
+) -> io::Result<(String, String)> {
     let agent = pair_agent(ingress, owner, dsn, AGENT_KEY)?;
     let libraries = json!({"op":"libraries"});
     let (_, libraries) = super::integration(ingress, "knowledge", &agent.token, None, libraries)?;
@@ -649,13 +649,14 @@ fn paired_agent(
         .ok_or_else(|| io::Error::other(format!("no global library: {libraries}")))?;
     let prefix = field(global, "branch_prefix")?;
     assert!(prefix.starts_with("refs/heads/proposals/") && prefix.ends_with('/'));
-    Ok(prefix)
+    Ok((agent.token, prefix))
 }
 
 /// A paired Agent's integration token and its current consumer connection.
 struct Paired {
     token: String,
     connection: String,
+    key_request: String,
 }
 
 /// The next key request row on this connection's polls: `(request_id, reason)`.
@@ -722,7 +723,11 @@ fn pair_agent(
     let register = json!({"op":"register_key","request_id":key_request,"public_key":key});
     let (_, registered) = super::integration(ingress, "knowledge", &token, None, register)?;
     assert_eq!(registered["status"], "ok", "{registered}");
-    Ok(Paired { token, connection })
+    Ok(Paired {
+        token,
+        connection,
+        key_request,
+    })
 }
 
 /// Review findings: two devices deciding one proposal, and the Agent updating its proposal
@@ -734,7 +739,7 @@ fn agent_proposal_races(
     (git_socket, root): (&Path, &Path),
     library: &str,
 ) -> io::Result<()> {
-    let prefix = paired_agent(ingress, owner, dsn)?;
+    let (token, prefix) = paired_agent(ingress, owner, dsn)?;
     let ssh = root.join("agent-ssh");
     ssh_wrapper(&ssh, git_socket, AGENT_KEY)?;
     let agent = Git { root, ssh };
@@ -837,6 +842,27 @@ fn agent_proposal_races(
     // The update and approval race below, one step at a time so that both orders run every
     // time. The owner approves first: main is the reviewed merge, and the Agent's later update
     // waits as one new proposal for the new commit.
+    // Only the proposal references these staged bytes. The working copy and proposal must
+    // not grant an attachment read before the formal tree includes the link.
+    let attachment = upload(
+        owner,
+        library,
+        KnowledgeUploadPurpose::Attachment,
+        "sample.txt",
+        b"314159",
+    )?;
+    let link = format!("mimir://attachment/{attachment}\n");
+    std::fs::write(copy.join("linked.md"), &link)?;
+    agent.ok(&copy, &["add", "linked.md"])?;
+    let get_bytes = || {
+        super::integration(
+            ingress,
+            "knowledge/attachment",
+            &token,
+            None,
+            json!({"library":library,"path":"linked.md","id":attachment}),
+        )
+    };
     let proposed = commit("agent-ordered.md")?;
     assert!(push("ordered")?.status.success());
     let [id] = &proposals(owner)?[..] else {
@@ -852,8 +878,11 @@ fn agent_proposal_races(
         return Err(io::Error::other("expected a proposal that merges"));
     };
     assert_eq!(proposal, proposed);
+    assert_eq!(get_bytes()?, (403, json!({"status":"forbidden"})));
     let approved = saved(request(owner, decide(id, &(proposal, current), true))?)?;
     assert_eq!(approved, result);
+    assert_eq!(get_bytes()?, (200, json!(314159)));
+    assert_eq!(super::super::download(owner, attachment.clone()), b"314159");
     let update = commit("agent-after-approval.md")?;
     assert!(push("ordered")?.status.success());
     assert_eq!(head(owner)?.as_deref(), Some(result.as_str()));
@@ -1459,7 +1488,7 @@ fn an_import_preview_writes_nothing_and_its_confirmation_is_one_commit() -> io::
     let history = log(&mut owner, &library)?;
     let ids: Vec<&str> = history.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, [c3.as_str(), c2.as_str(), c1.as_str()]);
-    assert_eq!(history[0].parents, [c2.clone()]);
+    assert_eq!(history[0].parents.as_slice(), std::slice::from_ref(&c2));
     assert_eq!(
         changed(&mut owner, &library, &c2, &c3)?,
         ["archive/README.md", "work/README.md"]
@@ -1485,6 +1514,362 @@ fn an_import_preview_writes_nothing_and_its_confirmation_is_one_commit() -> io::
         library_head(&mut owner, &library)?.as_deref(),
         Some(c3.as_str())
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn an_offline_key_change_waits_for_the_same_library_and_ignores_late_reports() -> io::Result<()> {
+    use rothcold_noise_protocol::v1::KnowledgeKeyState;
+    let host = KnowledgeHost::new()?;
+    let (server, addr, ingress) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let agent = pair_agent(ingress, &mut owner, &host.workspace.dsn, AGENT_KEY)?;
+    let Outcome::KnowledgeAgent {
+        library: Some(library),
+        ..
+    } = request(&mut owner, Request::KnowledgeAgent {})?
+    else {
+        return Err(io::Error::other("expected a bound library"));
+    };
+    drop((owner, server));
+    let (_server, addr, ingress) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let poll = |connection: &str| {
+        super::integration(
+            ingress,
+            "claim",
+            &agent.token,
+            Some(connection),
+            json!({"backend":"hermes"}),
+        )
+    };
+    assert_ne!(poll(&agent.connection)?.0, 200);
+    let status = |owner: &mut super::Client| -> io::Result<_> {
+        let Outcome::KnowledgeAgent {
+            library: bound,
+            generation,
+            key,
+            access,
+            ..
+        } = request(owner, Request::KnowledgeAgent {})?
+        else {
+            return Err(io::Error::other("expected Agent state"));
+        };
+        assert!(access && bound.as_deref() == Some(library.as_str()));
+        Ok((generation, key))
+    };
+    let (generation, initial) = status(&mut owner)?;
+    assert!(matches!(initial, KnowledgeKeyState::Registered));
+    request(
+        &mut owner,
+        Request::KnowledgeRegenerateAgentKey { generation },
+    )?;
+    assert!(matches!(status(&mut owner)?.1, KnowledgeKeyState::Waiting));
+    let url = KnowledgeHost::clone_url(&library);
+    let old = host.git("old-key", AGENT_KEY)?;
+    assert!(
+        !old.run(host.temp.path(), &["ls-remote", &url])?
+            .status
+            .success()
+    );
+    let (code, connected) = super::integration(ingress, "connect", &agent.token, None, json!({}))?;
+    assert_eq!(code, 200);
+    let connection = field(&connected, "connection")?;
+    let hello = json!({"op":"hello","features":["knowledge_v1"]});
+    assert_eq!(
+        super::integration(ingress, "knowledge", &agent.token, Some(&connection), hello)?.1["access"],
+        true
+    );
+    let (new, reason) = key_request(ingress, &agent.token, &connection)?
+        .ok_or_else(|| io::Error::other("no pending regenerate request"))?;
+    assert_eq!(reason, "regenerate");
+    assert_ne!(new, agent.key_request);
+    let report = |id: &str, key: &str| {
+        super::integration(
+            ingress,
+            "knowledge",
+            &agent.token,
+            None,
+            json!({"op":"register_key","request_id":id,"public_key":key}),
+        )
+    };
+    let fresh = synthetic_key("regenerated");
+    let first = report(&new, &fresh)?;
+    assert_eq!(first.1["status"], "ok");
+    assert_eq!(report(&new, &fresh)?, first);
+    assert_eq!(report(&agent.key_request, AGENT_KEY)?.1["status"], "stale");
+    assert!(matches!(
+        status(&mut owner)?.1,
+        KnowledgeKeyState::Registered
+    ));
+    host.git("new-key", &fresh)?
+        .ok(host.temp.path(), &["ls-remote", &url])?;
+    assert!(
+        !old.run(host.temp.path(), &["ls-remote", &url])?
+            .status
+            .success()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn git_receipt_loss_and_rotation_preserve_the_agent_commit_and_user_access() -> io::Result<()> {
+    let host = KnowledgeHost::new()?;
+    let (_server, addr, ingress) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let agent = pair_agent(ingress, &mut owner, &host.workspace.dsn, AGENT_KEY)?;
+    let Outcome::KnowledgeAgent {
+        library: Some(library),
+        ..
+    } = request(&mut owner, Request::KnowledgeAgent {})?
+    else {
+        return Err(io::Error::other("expected a bound library"));
+    };
+    let base = saved(request(
+        &mut owner,
+        edit(&library, None, vec![write("notes.md", "first\n")]),
+    )?)?;
+    let git = host.git("agent-ssh", AGENT_KEY)?;
+    let root = host.temp.path();
+    let url = KnowledgeHost::clone_url(&library);
+    git.ok(root, &["clone", "--quiet", &url, "copy"])?;
+    let copy = root.join("copy");
+    std::fs::write(copy.join("notes.md"), "second\n")?;
+    git.ok(&copy, &["commit", "-qam", "Agent edit"])?;
+    let candidate = git.ok(&copy, &["rev-parse", "HEAD"])?;
+    let lost = Git {
+        root,
+        ssh: root.join("lose-reply"),
+    };
+    reply_losing_ssh_wrapper(&lost.ssh, &host.git_socket, AGENT_KEY)?;
+    assert!(
+        !lost
+            .run(&copy, &["push", "origin", "HEAD:main"])?
+            .status
+            .success()
+    );
+    // Check the remote ref, not the local branch or the process exit status. No second push.
+    let verified = git.ok(&copy, &["ls-remote", "origin", "refs/heads/main"])?;
+    assert_eq!(verified, format!("{candidate}\trefs/heads/main"));
+    let history = |owner: &mut super::Client| -> io::Result<()> {
+        let commits = log(owner, &library)?;
+        assert_eq!(
+            commits.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            [candidate.as_str(), base.as_str()]
+        );
+        assert!(matches!(
+            commits[0].pusher.as_ref().map(|p| p.kind),
+            Some(KnowledgeIdentity::Agent)
+        ));
+        Ok(())
+    };
+    history(&mut owner)?;
+    request(
+        &mut owner,
+        Request::KnowledgeAddKey {
+            request: Uuid::new_v4().to_string(),
+            public_key: USER_KEY.into(),
+        },
+    )?;
+    let personal = host.git("owner-ssh", USER_KEY)?;
+    assert_eq!(
+        personal.ok(root, &["ls-remote", &url, "refs/heads/main"])?,
+        verified
+    );
+    let (ready, started) = std::sync::mpsc::channel();
+    let (resume, rotated) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| -> io::Result<()> {
+        let token = &agent.token;
+        let lib = &library;
+        let worker = scope.spawn(move || -> io::Result<()> {
+            let call = || {
+                super::integration(
+                    ingress,
+                    "knowledge",
+                    token,
+                    None,
+                    json!({"op":"read","library":lib,"path":"notes.md"}),
+                )
+            };
+            let (code, read) = call()?;
+            assert_eq!((code, &read["text"]), (200, &json!("second\n")));
+            ready.send(()).map_err(io::Error::other)?;
+            rotated
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .map_err(io::Error::other)?;
+            assert_eq!(call()?.0, 401);
+            Ok(())
+        });
+        started
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(io::Error::other)?;
+        assert!(matches!(
+            request(&mut owner, Request::IssueIntegration)?,
+            Outcome::IntegrationIssued { .. }
+        ));
+        resume.send(()).map_err(io::Error::other)?;
+        worker
+            .join()
+            .map_err(|_| io::Error::other("reader failed"))?
+    })?;
+    assert!(!git.run(&copy, &["fetch", "origin"])?.status.success());
+    assert_eq!(
+        personal.ok(root, &["ls-remote", &url, "refs/heads/main"])?,
+        verified
+    );
+    history(&mut owner)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn knowledge_reads_follow_the_device_or_grant_and_cursors_expire_on_revocation() -> io::Result<()> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use rothcold_host_store::postgres::{Client as PgClient, NoTls};
+
+    let host = KnowledgeHost::new()?;
+    let (_server, addr, ingress) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    let changes = (0..51)
+        .map(|i| write(&format!("sample-{i:02}.md"), "fixture text\n"))
+        .collect();
+    let commit = saved(request(&mut owner, edit(&library, None, changes))?)?;
+    let agent = pair_agent(ingress, &mut owner, &host.workspace.dsn, AGENT_KEY)?;
+    let search = |query: &str| json!({"op":"search", "library":library, "query":query});
+    let call = |token: &str, op| super::integration(ingress, "knowledge", token, None, op);
+    let (code, miss) = call(&agent.token, search("absent name"))?;
+    assert_eq!(
+        (code, &miss["status"], &miss["results"]),
+        (200, &json!("ok"), &json!([]))
+    );
+    let (_, first) = call(&agent.token, search("sample"))?;
+    assert_eq!(first["results"].as_array().map(Vec::len), Some(50));
+    let mut next = search("sample");
+    next["cursor"] = json!(field(&first, "next_cursor")?);
+    let (_, second) = call(&agent.token, next.clone())?;
+    assert_eq!(second["results"].as_array().map(Vec::len), Some(1));
+    assert_eq!(second["results"][0]["commit"], commit);
+    for enabled in [false, true] {
+        let Outcome::KnowledgeAgent { generation, .. } =
+            request(&mut owner, Request::KnowledgeAgent {})?
+        else {
+            return Err(io::Error::other("expected an Agent generation"));
+        };
+        request(
+            &mut owner,
+            Request::KnowledgeSetAgentAccess {
+                generation,
+                enabled,
+            },
+        )?;
+        let (code, reply) = call(&agent.token, next.clone())?;
+        assert_eq!(
+            (code, &reply["status"]),
+            (
+                200,
+                &json!(if enabled {
+                    "cursor_expired"
+                } else {
+                    "disabled"
+                })
+            )
+        );
+        assert!(reply.get("results").is_none());
+    }
+    assert_eq!(call(&agent.token, search("sample"))?.1["status"], "ok");
+
+    // An independently authenticated account has its own device and its own Agent.
+    let mut db = PgClient::connect(&host.workspace.dsn, NoTls).map_err(io::Error::other)?;
+    let source = db
+        .query_one(
+            "SELECT id FROM rothcold_host.accounts WHERE username=$1",
+            &[&USERNAME],
+        )
+        .map_err(io::Error::other)?
+        .get(0);
+    const OTHER: &str = "fixture-search-other";
+    super::super::host_pg_schema::seed_password_account(&mut db, OTHER, source)
+        .map_err(io::Error::other)?;
+    let mut other = super::Client::connect(addr, host.pin)?;
+    assert!(matches!(
+        request(
+            &mut other,
+            Request::LoginNativePassword {
+                pin: host.pin,
+                username: OTHER.into(),
+                password: PASSWORD.into(),
+                name: "second owner".into()
+            }
+        )?,
+        Outcome::NativeLogin { .. }
+    ));
+    assert_ne!(global_library(&mut other)?, library);
+    denied(
+        &mut other,
+        Request::KnowledgeSearch {
+            library: Some(library.clone()),
+            query: "sample".into(),
+            after: None,
+        },
+        ErrorCode::Missing,
+    )?;
+    let Outcome::IntegrationIssued { token: other_token } =
+        request(&mut other, Request::IssueIntegration)?
+    else {
+        return Err(io::Error::other("expected a separate grant"));
+    };
+    let (code, forbidden) = call(&other_token, search("sample"))?;
+    assert_eq!((code, forbidden), (200, json!({"status":"forbidden"})));
+
+    // A push handle alone isn't a grant or a device. A current Agent bearer needs no handle.
+    let (code, issued) = super::integration(
+        ingress,
+        "connect",
+        &agent.token,
+        None,
+        json!({"push_only":true}),
+    )?;
+    assert_eq!(code, 200);
+    let handle = field(&issued, "connection")?;
+    assert_eq!(
+        super::connector(
+            ingress,
+            "/integration/v1/knowledge",
+            None,
+            Some(&handle),
+            search("sample")
+        )?
+        .0,
+        401
+    );
+    assert_eq!(call(&handle, search("sample"))?.0, 401);
+    let Outcome::IntegrationIssued { token: replacement } =
+        request(&mut owner, Request::IssueIntegration)?
+    else {
+        return Err(io::Error::other("expected a replacement grant"));
+    };
+    assert_eq!(call(&replacement, search("sample"))?.1["status"], "ok");
+    assert_eq!(call(&agent.token, search("sample"))?.0, 401);
+    for credential in [&handle, &agent.token] {
+        let bytes = URL_SAFE_NO_PAD
+            .decode(credential)
+            .map_err(io::Error::other)?;
+        let credential = bytes
+            .try_into()
+            .map_err(|_| io::Error::other("unexpected fixture credential size"))?;
+        let mut device = super::Client::connect(addr, host.pin)?;
+        denied(
+            &mut device,
+            Request::ResumeNative {
+                pin: host.pin,
+                credential,
+            },
+            ErrorCode::Unauthorized,
+        )?;
+    }
     Ok(())
 }
 
