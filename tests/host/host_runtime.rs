@@ -118,6 +118,15 @@ impl Workspace {
             .parse::<SocketAddr>()
             .map_err(io::Error::other)?;
         assert!(browser.ip().is_loopback());
+        // The knowledge listener announces readiness last. Closing the pipe after the
+        // browser line can otherwise terminate the Host with a broken pipe.
+        if command.get_envs().any(|(name, value)| {
+            name == "ROTHCOLD_HOST_KNOWLEDGE" && value.is_some_and(|v| v == "1")
+        }) {
+            let mut git = String::new();
+            stdout.read_line(&mut git)?;
+            assert!(git.starts_with("Mimir hosted Git entry listening on "));
+        }
         Ok((child, addr, integration, browser))
     }
 }
