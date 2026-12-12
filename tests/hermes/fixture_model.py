@@ -15,11 +15,26 @@ KNOWLEDGE_GLOBAL = 'guides/release.md'
 KNOWLEDGE_AGENT = 'notes/agent.md'
 # Seeded into every library file; the model sees it only in a mimir_knowledge result.
 KNOWLEDGE_BODY = 'KNOWLEDGE_BODY_7f3c'
+KNOWLEDGE_ATTACHMENT = b'Synthetic knowledge attachment bytes.\n'
+PRIVATE_KEY_MARKERS = (b'PRIVATE KEY-----', b'openssh-key-v1', b'b3BlbnNzaC1rZXktdjE')
+MODEL_AUDIT_CHECKED = 'knowledge audit checked'
+MODEL_AUDIT_FAILED = 'knowledge audit failed:'
+MODEL_AUTH_VALUE = re.compile(
+    r'\bBearer [A-Za-z0-9_+=/-]{16,}|'
+    r'"(?:authorization|x-rothcold-connection|device_code|user_code|credential|password|token)"\s*:\s*"[^"\s]{8,}',
+    re.IGNORECASE,
+)
 TITLE_CASES = {
     'opener': ('麻烦想一想怎么让家里闲置的矮柜装得下更多的书，还能随手拿取。', '矮柜图书收纳'),
     'race': ('先想想把一整周的开销分成食物、出行和其他费用。', '每周预算分类'),
     'failure': ('Help me outline the causes of the dry creek.', None),
 }
+
+
+def reads_knowledge_text(call):
+    function = call.get('function', {})
+    return (function.get('name') == 'mimir_knowledge'
+            and json.loads(function['arguments']).get('operation') in ('read', 'search'))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -45,7 +60,44 @@ class Handler(BaseHTTPRequestHandler):
         size = int(self.headers.get('Content-Length', '0'))
         if not 0 < size <= 2_000_000:
             return self.send_error(413)
-        self.completion_request(json.loads(self.rfile.read(size)))
+        raw = self.rfile.read(size)
+        audit = os.environ.get('HOST_E2E_KNOWLEDGE_AUDIT') == '1'
+        try:
+            request = json.loads(raw)
+        except ValueError:
+            if audit:
+                print(f'{MODEL_AUDIT_FAILED} JSON decoding', flush=True)
+            raise
+        if audit:
+            try:
+                self.audit_knowledge_request(request)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                print(f'{MODEL_AUDIT_FAILED} request shape', flush=True)
+        self.completion_request(request)
+
+    def audit_knowledge_request(self, request):
+        # Report only fixed verdicts to the parent. This does not change the model response.
+        payload = json.dumps(request)
+        if any(marker.decode('ascii') in payload for marker in PRIVATE_KEY_MARKERS):
+            print(f'{MODEL_AUDIT_FAILED} private-key format', flush=True)
+        if (MODEL_AUTH_VALUE.search(payload) or MODEL_AUTH_VALUE.search(payload.replace(r'\"', '"'))
+                or 'X-Rothcold-Connection' in self.headers):
+            print(f'{MODEL_AUDIT_FAILED} Mimir credential form', flush=True)
+        if KNOWLEDGE_ATTACHMENT.strip().decode('ascii') in payload:
+            print(f'{MODEL_AUDIT_FAILED} attachment bytes', flush=True)
+        messages = request.get('messages', [])
+        if KNOWLEDGE_BODY in json.dumps({k: v for k, v in request.items() if k != 'messages'}):
+            print(f'{MODEL_AUDIT_FAILED} knowledge body outside messages', flush=True)
+        knowledge_calls = set()
+        for message in messages:
+            tool_result = message.get('role') == 'tool' and message.get('tool_call_id') in knowledge_calls
+            fields = {k: v for k, v in message.items() if not (tool_result and k == 'content')}
+            if KNOWLEDGE_BODY in json.dumps(fields):
+                print(f'{MODEL_AUDIT_FAILED} knowledge body outside its tool result', flush=True)
+            if message.get('role') == 'assistant':
+                knowledge_calls.update(call['id'] for call in message.get('tool_calls') or ()
+                                       if call.get('id') and reads_knowledge_text(call))
+        print(MODEL_AUDIT_CHECKED, flush=True)
 
     def completion_request(self, request):
         name = request.get('response_format', {}).get('json_schema', {}).get('name')
@@ -56,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
         messages = request['messages']
         user_index = max((i for i, m in enumerate(messages) if m['role'] == 'user'), default=0)
         text = str(messages[user_index].get('content'))
+        if re.search(r'Second plain owner message, 中文原话 kb[0-9a-f]{12}', text):
+            print('owner text reached model', flush=True)
         hints = sum(str(m.get('content')).count(KNOWLEDGE_HINT) for m in messages)
         if hints:
             print(f'knowledge hints {hints}', flush=True)

@@ -71,6 +71,14 @@ Every JSON response has `status`. Branch on it, not on text:
 
 Claims: a turn row carries `knowledge:true` only when the feature is on and the Agent has access; the adapter then sets one fixed usage hint as the event's `channel_prompt` (D7). A connection declared by `hello` may receive `{knowledge_key:true, request_id, reason:"initial"|"regenerate"}`; an undeclared connection never does, because older adapters treat unknown rows as turns. The row repeats after 60 seconds until `register_key` succeeds. A public key that is already registered is refused with HTTP 409 without naming its holder; the key state becomes `failed` and the row stops until the owner uses `regenerate keypair`. Generate the key once per `request_id` and report the same public key on a repeat. The private key stays on the Agent host (D8).
 
+## Turn diagnostics
+
+The pinned Hermes `agent.turn_context` logger includes up to 80 characters of the input at INFO. When the Gateway creates a Mimir adapter, the adapter installs a filter on that logger. The filter checks the original turn template and platform argument, not the formatted text. It replaces only the Mimir preview with `[redacted]`. Session, model, provider, platform, history count and optional fork origin remain available. Other platforms, model requests and Hermes session history do not change.
+
+Use the new adapter in the handtest Gateway. Updating only the Host cannot protect an old Gateway. The filter does not remove existing logs or filter cron and Kanban worker inputs. Check the logger, template and argument order again before changing the Hermes pin.
+
+Run `script/test-host-e2e --knowledge` in the disposable profile. The old wheel from `970407e` must log its unique synthetic control exactly once during the legacy turn. No current Mimir preview is permitted, including when knowledge is off. The test checks the diagnostic count, a non-Mimir preview, the model input and the persisted synthetic message. It also checks decoded Noise, connector requests, helper results, model requests and fixture logs for selected markers. Do not save request bodies or private keys as evidence.
+
 ## Test seam
 
 On Linux run `script/test-host-hermes` with the pinned Hermes source and venv (`HERMES_SOURCE`), uv 0.13.9, Bubblewrap and OpenSSL. The script stages the allowlisted wheel and creates a disposable profile, model, CA and synthetic HTTPS endpoint in its own loopback-only network namespace. The Gateway exercise checks untrusted CA and wrong-host rejection, redirects, bounded chunked JSON, offline FIFO, media, title generation, profile, catalog, workspace tool and progress, standalone push, a same-grant reconnect with a lost final receipt, and revocation. Use `script/test-gateway` separately for the unchanged selfhost listener. Neither of these tests checks PostgreSQL persistence.

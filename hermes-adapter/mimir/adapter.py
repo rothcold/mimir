@@ -60,6 +60,18 @@ MEDIA_EXT = {
 log = logging.getLogger(__name__)
 
 
+# Pinned Hermes agent/turn_context.py logs the preview before any LLM hook runs.
+_TURN_LOG = 'conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg=%r'
+
+
+def _hide_mimir_preview(record: logging.LogRecord) -> bool:
+    args = record.args
+    if (record.msg in (_TURN_LOG, _TURN_LOG + ' origin=%s')
+            and isinstance(args, tuple) and len(args) in (6, 7) and args[3] == 'mimir'):
+        record.args = (*args[:5], '[redacted]', *args[6:])
+    return True
+
+
 @dataclass(eq=False)
 class HostedClaim:
     chat: str
@@ -203,6 +215,7 @@ class RothcoldAgent(BasePlatformAdapter):
 
     def __init__(self, config):
         super().__init__(config, Platform('mimir'))
+        logging.getLogger('agent.turn_context').addFilter(_hide_mimir_preview)
         self.client = None
         self._hosted: HostedTransport | None = None
         self._pairing: PairStore | None = None

@@ -1,5 +1,6 @@
 """Pinned Hermes adapter behavior on real Noise workspace and loopback adapter listeners."""
 import asyncio
+import logging
 import math
 import os
 import secrets
@@ -90,6 +91,30 @@ def setUpModule():
     assert manager._gate_manifest(manifest, set(), {'mimir'})
     manager._load_plugin(manifest)
     assert platform_registry.get('mimir')
+
+
+class TurnDiagnostics(unittest.TestCase):
+    def test_only_mimir_previews_are_hidden(self):
+        logger = logging.getLogger('agent.turn_context')
+        self.assertIsNotNone(platform_registry.create_adapter('mimir', PlatformConfig(enabled=True)))
+        count = len(logger.filters)
+        self.assertIsNotNone(platform_registry.create_adapter('mimir', PlatformConfig(enabled=True)))
+        self.assertEqual(len(logger.filters), count)
+        template = 'conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg=%r'
+        preview = 'synthetic platform=mimir history=0 msg=中文'
+        for platform in ('mimir', 'cron', 'cli', 'other'):
+            for suffix, extra in (('', ()), (' origin=%s', ('review',))):
+                fields = ('session', 'model', 'provider', platform, 4)
+                args = (*fields, preview, *extra)
+                with self.assertLogs(logger, 'INFO') as captured:
+                    logger.info(template + suffix, *args)
+                    logger.info('other diagnostic: %s', preview)
+                turn, other = captured.records
+                expected = '[redacted]' if platform == 'mimir' else preview
+                self.assertEqual(turn.args, (*fields, expected, *extra))
+                self.assertEqual(turn.getMessage(), (template + suffix) % (*fields, expected, *extra))
+                self.assertEqual(other.args, (preview,))
+                self.assertEqual(args[5], preview)
 
 
 class GatewayContract(unittest.IsolatedAsyncioTestCase):
