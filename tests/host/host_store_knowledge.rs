@@ -1658,6 +1658,84 @@ fn a_global_proposal_waits_for_an_offline_owner() -> TestResult {
 
 /// KB-18: the user registered a key first, then the Agent reports the same key.
 #[test]
+fn simultaneous_user_and_first_agent_registration_assign_one_identity() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let owner = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let token = pair(
+        &mut store,
+        &owner,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway",
+    )?;
+    let connection = store.connect_integration(&token, false)?;
+    let lease = store.authenticate_integration(&token, &connection)?;
+    store.knowledge_hello(&token, Some(&connection))?;
+    let IntegrationPoll::KnowledgeKey(request) = store.poll_integration(&lease)? else {
+        return Err("expected the initial key request".into());
+    };
+    assert!(!request.regenerate);
+    let ctx = store.knowledge_agent_context(&token)?;
+    let (_, binding) = ctx.library.ok_or("no bound library")?;
+    let user_key = parse_public_key(KEY, KeyOwner::User)?;
+    let agent_key = parse_public_key(KEY, KeyOwner::Agent)?;
+    let mut gateway = Store::new(config.connect(NoTls)?);
+    gateway.install_knowledge_schema()?;
+    let start = Barrier::new(2);
+    let (user, registration) = std::thread::scope(|scope| {
+        let registration = scope.spawn(|| {
+            start.wait();
+            gateway.register_agent_key(&token, request.request, &agent_key)
+        });
+        start.wait();
+        let user = store.add_knowledge_key(&owner, Uuid::new_v4(), &user_key);
+        (user, registration.join())
+    });
+    let registration = registration.map_err(|_| "key registration panicked")?;
+    let id = store
+        .git_key(&user_key)?
+        .ok_or("neither identity registered")?;
+    let access = store
+        .git_access(id, ctx.global)?
+        .ok_or("missing global access")?;
+    let status = store.knowledge_agent(&owner)?.key;
+    let keys = store.knowledge_keys(&owner)?;
+    match (user, registration) {
+        (Ok(user), Err(error)) => {
+            assert_eq!(error, DUPLICATE);
+            assert_eq!(user.id, id);
+            assert_eq!(keys.len(), 1);
+            assert_eq!(status, KnowledgeKeyState::Failed);
+            assert_eq!(
+                (access.owner, access.prefix.as_str()),
+                (KeyOwner::User, "user")
+            );
+        }
+        (Err(error), Ok(Registered::Fingerprint(_))) => {
+            assert_eq!(error, DUPLICATE);
+            assert!(keys.is_empty());
+            assert_eq!(status, KnowledgeKeyState::Registered);
+            assert_eq!(
+                (access.owner, access.prefix),
+                (KeyOwner::Agent, binding.to_string())
+            );
+        }
+        _ => return Err("expected one registration and one duplicate refusal".into()),
+    }
+    let rows: i64 = config
+        .connect(NoTls)?
+        .query_one("SELECT count(*) FROM rothcold_host.knowledge_keys", &[])?
+        .get(0);
+    assert_eq!(rows, 1);
+    Ok(())
+}
+
+#[test]
 fn an_agent_reporting_a_user_key_is_refused_without_disclosure_or_global_write() -> TestResult {
     let (config, mut store) = database()?;
     store.create_account("fixture-a", PASSWORD)?;

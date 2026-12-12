@@ -818,6 +818,49 @@ fn agent_proposal_races(
         _ => None,
     };
 
+    // Both devices review the same candidate and approve with different request IDs.
+    let (mut other, _, _) = login(addr, pin, PASSWORD)?;
+    let candidate = commit("approve-once.md")?;
+    assert!(push("approve-once")?.status.success());
+    let [id] = &proposals(owner)?[..] else {
+        return Err(io::Error::other("expected a proposal for both devices"));
+    };
+    let reviewed = review(owner, id)?;
+    assert_eq!(reviewed.0, candidate);
+    assert_eq!(review(&mut other, id)?, reviewed);
+    let start = std::sync::Barrier::new(2);
+    let approve = |device: &mut super::Client| -> io::Result<Option<String>> {
+        let request = decide(id, &reviewed, true);
+        start.wait();
+        match device.exchange(&request)? {
+            Ok(Outcome::KnowledgeSaved { commit, .. }) => Ok(Some(commit)),
+            Err(Reply::Error {
+                code: ErrorCode::Conflict,
+                ..
+            }) => Ok(None),
+            _ => Err(io::Error::other("unexpected concurrent approval response")),
+        }
+    };
+    let (left, right) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| approve(owner));
+        let second = approve(&mut other);
+        (first.join(), second)
+    });
+    let published = match (
+        left.map_err(|_| io::Error::other("approval panicked"))??,
+        right?,
+    ) {
+        (Some(commit), None) | (None, Some(commit)) => commit,
+        _ => return Err(io::Error::other("expected exactly one successful approval")),
+    };
+    assert_eq!(head(owner)?, Some(published.clone()));
+    let history = log(&mut other, library)?;
+    // The proposal descends directly from main, so approval fast-forwards once.
+    assert_eq!(published, candidate);
+    assert_eq!(history[0].id, published);
+    assert_eq!(history[0].parents, [reviewed.1]);
+    assert!(proposals(owner)?.is_empty());
+
     // Approve and reject at once from two devices: exactly one wins.
     let first = commit("agent-one.md")?;
     assert!(push("one")?.status.success());
@@ -826,7 +869,6 @@ fn agent_proposal_races(
     };
     let reviewed = review(owner, id)?;
     assert_eq!(reviewed.0, first);
-    let (mut other, _, _) = login(addr, pin, PASSWORD)?;
     let (approved, rejected) = std::thread::scope(|scope| {
         let approving = scope.spawn(|| owner.exchange(&decide(id, &reviewed, true)));
         let rejecting = scope.spawn(|| other.exchange(&decide(id, &reviewed, false)));
