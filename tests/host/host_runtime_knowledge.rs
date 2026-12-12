@@ -605,7 +605,7 @@ fn log(owner: &mut super::Client, library: &str) -> io::Result<Vec<KnowledgeComm
 }
 
 /// Uploads `data` for `library` and returns the staged upload or attachment ID.
-fn upload(
+pub(super) fn upload(
     owner: &mut super::Client,
     library: &str,
     purpose: KnowledgeUploadPurpose,

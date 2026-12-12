@@ -114,6 +114,17 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Shared by the live service and the offline restore command (ADR 0003 D2).
+pub(super) fn repository(data_dir: &Path, account: Uuid, library: Uuid) -> Repo {
+    Repo::at(
+        data_dir
+            .join("workspaces")
+            .join(account.simple().to_string())
+            .join("knowledge")
+            .join(format!("{}.git", library.hyphenated())),
+    )
+}
+
 impl Knowledge {
     pub fn new(data_dir: PathBuf, config: Config) -> Result<Self, ring::error::Unspecified> {
         Ok(Self {
@@ -135,13 +146,7 @@ impl Knowledge {
 
     /// `<data>/workspaces/<account>/knowledge/<library>.git` (ADR 0003 D2).
     pub fn repo(&self, account: Uuid, library: Uuid) -> Repo {
-        Repo::at(
-            self.data_dir
-                .join("workspaces")
-                .join(account.simple().to_string())
-                .join("knowledge")
-                .join(format!("{}.git", library.hyphenated())),
-        )
+        repository(&self.data_dir, account, library)
     }
 
     pub fn clone_url(&self, library: Uuid) -> String {
@@ -477,13 +482,24 @@ pub async fn refresh_links(
     library: Uuid,
 ) {
     let repo = knowledge.repo(account.as_uuid(), library);
-    let Ok(head) = repo.head().await else { return };
+    let _ = rebuild_links(state, &repo, account, library).await;
+}
+
+/// Restore must finish indexing before it releases the startup interlock.
+pub(super) async fn rebuild_links(
+    state: &HostedState,
+    repo: &Repo,
+    account: rothcold_host_store::AccountId,
+    library: Uuid,
+) -> Result<(), crate::host_state::HostedError> {
+    use crate::host_state::HostedError;
+    let head = repo.head().await.map_err(|_| HostedError::Storage)?;
     let mut found = Vec::new();
-    if let Some(head) = &head
-        && let Ok(hits) = repo
+    if let Some(head) = &head {
+        let hits = repo
             .grep(head, &["mimir://attachment/"], Duration::from_secs(30))
             .await
-    {
+            .map_err(|_| HostedError::Storage)?;
         for hit in hits {
             for id in references(&hit.text) {
                 found.push((hit.path.clone(), id));
@@ -491,12 +507,12 @@ pub async fn refresh_links(
         }
     }
     let commit = head.map(|h| h.to_string());
-    let _ = state
+    state
         .run(move |host| {
             host.store()
                 .rebuild_knowledge_links(account, library, commit.as_deref(), &found)
         })
-        .await;
+        .await
 }
 
 /// Closes conflict items whose candidate the formal branch now contains. The item ends only

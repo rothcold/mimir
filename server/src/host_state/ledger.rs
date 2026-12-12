@@ -19,7 +19,7 @@ pub struct OpenedLedger {
 
 impl DeletionLedger {
     /// `data_dir` is the Host data directory; the ledger must not be inside it.
-    pub fn open(path: &Path, data_dir: &Path) -> io::Result<OpenedLedger> {
+    pub fn open(path: &Path, data_dir: &Path, allow_create: bool) -> io::Result<OpenedLedger> {
         let invalid = |message: &str| io::Error::other(format!("Deletion ledger: {message}"));
         if !path.is_absolute() {
             return Err(invalid("use an absolute path"));
@@ -39,7 +39,7 @@ impl DeletionLedger {
         let mut file = OpenOptions::new()
             .read(true)
             .append(true)
-            .create(true)
+            .create(allow_create)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)?;

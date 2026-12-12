@@ -17,6 +17,9 @@ MIMIR_TEST_SSHD=$sshd cargo test --locked --manifest-path server/Cargo.toml --te
     echo 'Knowledge PostgreSQL and runtime checks require Linux with Docker and network namespaces.' >&2
     exit 1
 }
+for tool in pg_dump pg_restore restic; do
+    command -v "$tool" >/dev/null || { echo 'Install PostgreSQL 17 or newer client tools and restic for KB-12.' >&2; exit 1; }
+done
 cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --test host-store-pg --no-run
 cargo test --locked --manifest-path server/Cargo.toml --test noise-v1 --no-run
 scratch=$(mktemp -d /tmp/rothcold-runtime.XXXXXXXX)

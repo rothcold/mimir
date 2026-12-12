@@ -38,6 +38,23 @@ impl Store {
         }
     }
 
+    /// A bundle may be newer than the dump, but cannot lose a recorded main commit.
+    pub fn recorded_knowledge_main(
+        &mut self,
+        account: AccountId,
+        library: Uuid,
+    ) -> Result<Option<String>> {
+        self.knowledge_enabled()?;
+        self.transaction(account, |tx| {
+            Ok(tx.query_one(
+                "SELECT COALESCE(
+                    (SELECT new_id FROM host_knowledge_pushes WHERE library=$1 AND reference='refs/heads/main' ORDER BY seq DESC LIMIT 1),
+                    (SELECT commit_id FROM host_knowledge_link_state WHERE library=$1))",
+                &[&library],
+            )?.get(0))
+        })
+    }
+
     /// After a restore: every Agent key becomes a tombstone and every user key is deleted
     /// (contract D8). No key request stays open, so an Agent cannot report a key it made for a
     /// request from before the backup. A bound Agent shows `failed` until the owner

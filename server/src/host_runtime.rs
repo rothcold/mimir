@@ -21,7 +21,7 @@ use tokio::net::TcpListener;
 mod health;
 mod invites;
 
-const USAGE: &str = "Usage: rothcold-agent [noise-pin | health live|ready | create-account USERNAME | reset-password [USERNAME] | invite create [DAYS] | invite list | invite revoke ID | invite allowance USERNAME COUNT]";
+const USAGE: &str = "Usage: rothcold-agent [noise-pin | health live|ready | knowledge snapshot|restore STAGING | create-account USERNAME | reset-password [USERNAME] | invite create [DAYS] | invite list | invite revoke ID | invite allowance USERNAME COUNT]";
 
 const DATA_DIR: &str = "ROTHCOLD_HOST_DATA_DIR";
 const DATABASE_URL: &str = "ROTHCOLD_HOST_DATABASE_URL";
@@ -42,6 +42,12 @@ pub(super) async fn run() -> io::Result<()> {
         [command] if command == "noise-pin" => identity::print_pin(&data_dir()?),
         [command, kind] if command == "health" && (kind == "live" || kind == "ready") => {
             health::probe(&configured_data_dir()?, kind == "ready").await
+        }
+        [command, action, path] if command == "knowledge" && action == "snapshot" => {
+            knowledge::backup::request(&data_dir()?, Path::new(path)).await
+        }
+        [command, action, path] if command == "knowledge" && action == "restore" => {
+            restore_knowledge(Path::new(path)).await
         }
         [command, username] if command == "create-account" => {
             let name = username
@@ -71,6 +77,32 @@ pub(super) async fn run() -> io::Result<()> {
         }
         _ => Err(io::Error::other(USAGE)),
     }
+}
+
+async fn restore_knowledge(staging: &Path) -> io::Result<()> {
+    let dir = data_dir()?;
+    let _workspace = identity::workspace_lock(&dir)?;
+    let marker = dir.join(knowledge::backup::RESTORE_REQUIRED);
+    let block = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&marker)?;
+    block.sync_all()?;
+    std::fs::File::open(&dir)?.sync_all()?;
+    // Unlike first-time setup, a restore must never initialize a missing ledger.
+    let ledger = PathBuf::from(required(DELETION_LEDGER)?);
+    if !std::fs::symlink_metadata(&ledger)?.is_file() || !staging.is_absolute() {
+        return Err(io::Error::other(
+            "Restore requires a deletion ledger and absolute staging path",
+        ));
+    }
+    let state = HostedState::open_for_restore(required(DATABASE_URL)?, dir.clone(), ledger)
+        .await
+        .map_err(service_error)?;
+    knowledge::backup::restore(&state, &dir, staging).await?;
+    std::fs::remove_file(marker)?;
+    std::fs::File::open(dir)?.sync_all()
 }
 
 fn configured_data_dir() -> io::Result<PathBuf> {
@@ -275,6 +307,11 @@ async fn serve() -> io::Result<()> {
         HostedOnboarding::preflight(config.browser.as_ref().map(|browser| browser.origin()))?;
     let dir = data_dir()?;
     let _workspace = identity::workspace_lock(&dir)?;
+    if dir.join(knowledge::backup::RESTORE_REQUIRED).try_exists()? {
+        return Err(io::Error::other(
+            "Complete the knowledge restore before starting the Host",
+        ));
+    }
     let identity = identity::load_required(&dir)?;
     let native = TcpListener::bind(config.native).await?;
     let integration = TcpListener::bind(integration_bind).await?;
@@ -327,6 +364,11 @@ async fn serve() -> io::Result<()> {
         .run(|host| host.recover_attachment_paths(noise::recover_hosted_paths))
         .await
         .map_err(service_error)?;
+    let snapshot_listener = state
+        .knowledge()
+        .map(|_| knowledge::backup::bind(&dir))
+        .transpose()?;
+    let snapshots = knowledge::backup::serve(snapshot_listener, state.clone(), &dir);
     let probes = health::serve(health_listener, state.clone());
     let router = host_bridge::router(state.clone(), integration_host, trusted_peer_header);
     let service = Service::new_hosted(state, identity, onboarding);
@@ -372,6 +414,7 @@ async fn serve() -> io::Result<()> {
         browser,
         service.clone().native(native),
         probes,
+        snapshots,
         git
     )?;
     Ok(())

@@ -60,6 +60,25 @@ impl HostedState {
         pairing_origin: Option<String>,
         deletion_ledger: Option<PathBuf>,
     ) -> Result<Self, HostedError> {
+        Self::open_inner(dsn, data_dir, pairing_origin, deletion_ledger, true).await
+    }
+
+    /// Restore requires the independent ledger, even when it contains no deletions.
+    pub async fn open_for_restore(
+        dsn: String,
+        data_dir: PathBuf,
+        ledger: PathBuf,
+    ) -> Result<Self, HostedError> {
+        Self::open_inner(dsn, data_dir, None, Some(ledger), false).await
+    }
+
+    async fn open_inner(
+        dsn: String,
+        data_dir: PathBuf,
+        pairing_origin: Option<String>,
+        deletion_ledger: Option<PathBuf>,
+        allow_new_ledger: bool,
+    ) -> Result<Self, HostedError> {
         let account_deletion = deletion_ledger.is_some();
         let pairing_dsn = pairing_origin.as_ref().map(|_| dsn.clone());
         let pairing_enabled = pairing_dsn.is_some();
@@ -85,7 +104,7 @@ impl HostedState {
                         approvals: HashMap::new(),
                     };
                     if let Some(path) = deletion_ledger {
-                        host.open_ledger(&path)?;
+                        host.open_ledger(&path, allow_new_ledger)?;
                     }
                     host.store.recover_after_restart()?;
                     Ok(host)
@@ -252,8 +271,8 @@ impl HostedStore {
         &mut self.store
     }
 
-    fn open_ledger(&mut self, path: &Path) -> Result<(), HostedError> {
-        let opened = DeletionLedger::open(path, &self.data_dir).map_err(|err| {
+    fn open_ledger(&mut self, path: &Path, allow_create: bool) -> Result<(), HostedError> {
+        let opened = DeletionLedger::open(path, &self.data_dir, allow_create).map_err(|err| {
             eprintln!("{err}");
             HostedError::Storage
         })?;

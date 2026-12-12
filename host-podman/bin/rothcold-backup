@@ -1,6 +1,6 @@
 #!/bin/sh
 # Nightly backup to restic, run as the rothcold-host user.
-# 1. Dump the database. 2. Back up the dump, the server data directory and the
+# 1. Dump the database. 2. Back up the dump, Git bundles, the data directory and the
 # settings. 3. Keep 30 daily snapshots and delete everything older from the
 # repository. 4. Copy the deletion ledger, which is never part of a snapshot.
 #
@@ -11,21 +11,33 @@ set -eu
 umask 077
 home=${ROTHCOLD_HOME:-$HOME/rothcold}
 set -a
+# shellcheck source=host-podman/config/backup.env.example
 . "$home/backup.env"
 set +a
 export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$home/secrets/restic-password}"
 
 staging="$home/backup-staging"
-rm -rf "$staging"
+podman unshare rm -rf -- "$staging"
 mkdir "$staging"
-trap 'rm -rf "$staging"' EXIT INT TERM
+trap 'podman unshare rm -rf -- "$staging"' EXIT
+trap 'exit 1' INT TERM HUP
 
 podman exec rothcold-postgres sh -c 'PGPASSWORD="$(cat /run/secrets/rothcold-pg-app)" exec pg_dump --host=/var/run/postgresql --username=rothcold_host --format=custom --no-owner --no-privileges rothcold' >"$staging/rothcold.pgdump"
 
 state=$(podman volume inspect --format '{{.Mountpoint}}' rothcold-host-state)
+# Inspect the dump, not a possibly changed host.env. Never omit an installed
+# knowledge base when the service is down or the feature has been switched off.
+podman exec -i rothcold-postgres pg_restore --list <"$staging/rothcold.pgdump" >"$staging/toc"
+if grep -q ' TABLE rothcold_host knowledge_keys ' "$staging/toc"; then
+    podman exec rothcold-host rothcold-agent knowledge snapshot /var/lib/rothcold/knowledge-snapshot
+    podman unshare mv "$state/knowledge-snapshot" "$staging/knowledge"
+else
+    [ "$?" -eq 1 ] || exit 1
+fi
+rm "$staging/toc"
 # podman unshare: read the files that belong to the container's user.
 podman unshare restic backup --quiet --tag rothcold \
-    --exclude "$state/data/.host-health.sock" \
+    --exclude-file "$home/bin/backup-excludes" \
     "$staging" "$state/data" "$home/host.env" "$home/web.env" "$home/web.json"
 podman unshare restic forget --quiet --tag rothcold --keep-daily 30 --prune --max-unused 0
 
