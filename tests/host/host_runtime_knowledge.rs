@@ -2209,6 +2209,8 @@ exec git "$@"
         let status = Path::new("/proc").join(child.to_string()).join("status");
         let exited = || match fs::read_to_string(&status) {
             Ok(status) => Ok(status.lines().any(|line| line.starts_with("State:\tZ"))),
+            // Reaping between open and read on /proc/<pid>/status returns ESRCH.
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error),
         };
