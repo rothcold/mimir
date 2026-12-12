@@ -15,6 +15,8 @@ pub const MAX_OPEN_CONFLICTS: i64 = 20;
 pub const MAX_OPEN_PROPOSALS: i64 = 50;
 /// Shared with chat attachments: 1 GiB per workspace.
 const WORKSPACE_FILES: i64 = 1024 * 1024 * 1024;
+const AGENT_FILE: u64 = 25 * 1024 * 1024;
+const AGENT_DAILY_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 const GLOBAL_NAME: &str = "Global";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +68,12 @@ pub struct Key {
     pub fingerprint: [u8; 32],
     pub comment: String,
     pub added_at: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentAccess {
+    Metadata,
+    Download,
 }
 
 /// Result of checking one attachment at the requested library commit.
@@ -186,26 +194,26 @@ impl<'a> Wire<'a> {
 }
 
 impl Store {
-    /// Installs the optional site-wide key schema and enables knowledge operations.
+    /// Installs the optional site-wide knowledge schema before enabling operations.
     pub fn install_knowledge_schema(&mut self) -> Result<()> {
         self.control(|tx| {
             directory_lock(tx)?;
-            if tx
+            if !tx
                 .query_one(
                     "SELECT to_regclass('rothcold_host.knowledge_version') IS NOT NULL",
                     &[],
                 )?
                 .get::<_, bool>(0)
             {
-                if tx
-                    .query_one("SELECT version FROM rothcold_host.knowledge_version", &[])?
-                    .get::<_, i32>(0)
-                    != 1
-                {
-                    return Err(Error::Conflict("Unsupported knowledge schema"));
-                }
-            } else {
                 tx.batch_execute(include_str!("../knowledge/001.sql"))?;
+            }
+            match tx
+                .query_one("SELECT version FROM rothcold_host.knowledge_version", &[])?
+                .get::<_, i32>(0)
+            {
+                1 => tx.batch_execute(include_str!("../knowledge/002.sql"))?,
+                2 => (),
+                _ => return Err(Error::Conflict("Unsupported knowledge schema")),
             }
             Ok(())
         })?;
@@ -589,10 +597,11 @@ impl Store {
         commit: &str,
         path: &str,
         id: Uuid,
+        usage: AttachmentAccess,
     ) -> Result<AgentAttachment> {
         let token = crate::integration::verifier(b"integration-token", token)?;
         self.knowledge_enabled()?;
-        self.grant_transaction(&token, |tx, _| {
+        self.grant_transaction(&token, |tx, account| {
             let (generation, _, _) = crate::integration::grant(tx, &token)?;
             let access: bool = tx.query_one("SELECT access FROM host_knowledge_agent WHERE singleton", &[])?.get(0);
             let readable = tx
@@ -601,10 +610,28 @@ impl Store {
             if !access || !readable {
                 return Ok(AgentAttachment::Forbidden);
             }
-            Ok(match linked(tx, library, commit, path, Some(id))? {
-                None => AgentAttachment::NotIndexed,
-                Some(mut files) => files.pop().map_or(AgentAttachment::Forbidden, AgentAttachment::Linked),
-            })
+            let Some(mut files) = linked(tx, library, commit, path, Some(id))? else {
+                return Ok(AgentAttachment::NotIndexed);
+            };
+            let Some(file) = files.pop() else {
+                return Ok(AgentAttachment::Forbidden);
+            };
+            // Reserve once per authorized transfer, never for metadata shown in a document.
+            if usage == AttachmentAccess::Download {
+                if file.size > AGENT_FILE {
+                    return Err(Error::Limit);
+                }
+                let charged = tx.execute(
+                    "INSERT INTO rothcold_host.knowledge_downloads AS d (account,utc_day,bytes) VALUES ($1,$2,$3)
+                     ON CONFLICT (account) DO UPDATE SET utc_day=$2,bytes=CASE WHEN d.utc_day=$2 THEN d.bytes+$3 ELSE $3 END
+                     WHERE d.utc_day<$2 OR (d.utc_day=$2 AND d.bytes+$3 <= $4)",
+                    &[&account.as_uuid(), &(now() / 86400), &(file.size as i64), &AGENT_DAILY_BYTES],
+                )?;
+                if charged == 0 {
+                    return Err(Error::Limit);
+                }
+            }
+            Ok(AgentAttachment::Linked(file))
         })
     }
 

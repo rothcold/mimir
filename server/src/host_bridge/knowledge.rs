@@ -16,7 +16,8 @@ use axum::{
     http::{StatusCode, header},
 };
 use rothcold_host_store::knowledge::{
-    AgentAttachment, KeyOwner, agent::AgentContext, agent::Registered, parse_public_key,
+    AgentAttachment, AttachmentAccess, KeyOwner, agent::AgentContext, agent::Registered,
+    parse_public_key,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -114,15 +115,24 @@ pub(super) async fn attachment(
         return deny(StatusCode::FORBIDDEN, "forbidden");
     };
     let (library, path, id, commit) = (input.library, input.path, input.id, head.to_string());
-    let (link, file) = state
+    let download = state
         .host
         .run(move |host| {
-            let link = host
-                .store()
-                .knowledge_agent_attachment(&token, library, &commit, &path, id)?;
+            let link = host.store().knowledge_agent_attachment(
+                &token,
+                library,
+                &commit,
+                &path,
+                id,
+                AttachmentAccess::Download,
+            )?;
             Ok((link, host.knowledge_attachment_file(ctx.account, id)))
         })
-        .await?;
+        .await;
+    let (link, file) = match download {
+        Err(HostedError::Limit) => return deny(StatusCode::TOO_MANY_REQUESTS, "limit"),
+        result => result?,
+    };
     let attachment = match link {
         AgentAttachment::Forbidden => return deny(StatusCode::FORBIDDEN, "forbidden"),
         AgentAttachment::NotIndexed => return deny(StatusCode::CONFLICT, "not_ready"),
@@ -561,8 +571,14 @@ impl Agent<'_> {
                 .state
                 .host
                 .run(move |host| {
-                    host.store()
-                        .knowledge_agent_attachment(&token, library_id, &commit_id, &file_path, id)
+                    host.store().knowledge_agent_attachment(
+                        &token,
+                        library_id,
+                        &commit_id,
+                        &file_path,
+                        id,
+                        AttachmentAccess::Metadata,
+                    )
                 })
                 .await?;
             let attachment = match linked {

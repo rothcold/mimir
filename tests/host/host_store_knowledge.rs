@@ -458,6 +458,37 @@ fn knowledge_operations_are_refused_until_the_schema_is_installed() -> TestResul
 }
 
 #[test]
+fn download_accounting_upgrades_the_optional_schema_once_without_replacing_keys() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    let mut db = config.connect(NoTls)?;
+    db.batch_execute(include_str!("../../server/host-store/knowledge/001.sql"))?;
+    let key = parse_public_key(KEY, KeyOwner::User)?;
+    let id = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO rothcold_host.knowledge_keys (id,fingerprint,account,owner,algorithm,blob,added_at,request)
+         SELECT $1,$2,id,'user',$3,$4,0,$5 FROM rothcold_host.accounts",
+        &[&id, &&key.fingerprint[..], &key.algorithm, &key.blob, &Uuid::new_v4()],
+    )?;
+    store.install_knowledge_schema()?;
+    db.execute(
+        "INSERT INTO rothcold_host.knowledge_downloads SELECT id,1,42 FROM rothcold_host.accounts",
+        &[],
+    )?;
+    store.install_knowledge_schema()?;
+    assert_eq!(store.git_key(&key)?, Some(id));
+    let version: i32 = db
+        .query_one("SELECT version FROM rothcold_host.knowledge_version", &[])?
+        .get(0);
+    assert_eq!(version, 2);
+    let bytes: i64 = db
+        .query_one("SELECT bytes FROM rothcold_host.knowledge_downloads", &[])?
+        .get(0);
+    assert_eq!(bytes, 42);
+    Ok(())
+}
+
+#[test]
 fn user_keys_are_unique_site_wide_idempotent_and_never_disclose_their_owner() -> TestResult {
     let (config, mut store) = database()?;
     store.create_account("fixture-a", PASSWORD)?;
@@ -1418,7 +1449,10 @@ fn first_upgrade_reaches_each_workspace_kind_once_and_survives_interruptions() -
 
 #[test]
 fn attachments_are_readable_only_through_links_in_the_current_formal_commit() -> TestResult {
-    use rothcold_host_store::knowledge::AgentAttachment;
+    use rothcold_host_store::knowledge::{
+        AgentAttachment,
+        AttachmentAccess::{Download, Metadata},
+    };
     let (config, mut store) = database()?;
     store.create_account("fixture-a", PASSWORD)?;
     store.install_pairing_schema()?;
@@ -1452,23 +1486,39 @@ fn attachments_are_readable_only_through_links_in_the_current_formal_commit() ->
     // Staged but not referenced: no read, even with the exact ID.
     store.rebuild_knowledge_links(scope.account(), global, Some("c1"), &[])?;
     assert!(matches!(
-        store.knowledge_agent_attachment(&token, global, "c1", "a.md", id)?,
+        store.knowledge_agent_attachment(&token, global, "c1", "a.md", id, Download)?,
         AgentAttachment::Forbidden
     ));
     // Referenced from a.md in the formal commit: readable from that path only.
     store.rebuild_knowledge_links(scope.account(), global, Some("c2"), &[("a.md".into(), id)])?;
     assert!(matches!(
-        store.knowledge_agent_attachment(&token, global, "c2", "a.md", id)?,
+        store.knowledge_agent_attachment(&token, global, "c2", "a.md", id, Metadata)?,
         AgentAttachment::Linked(_)
     ));
     assert!(matches!(
-        store.knowledge_agent_attachment(&token, global, "c2", "b.md", id)?,
+        store.knowledge_agent_attachment(&token, global, "c2", "b.md", id, Download)?,
         AgentAttachment::Forbidden
     ));
     assert!(matches!(
-        store.knowledge_agent_attachment(&token, global, "c1", "a.md", id)?,
+        store.knowledge_agent_attachment(&token, global, "c1", "a.md", id, Download)?,
         AgentAttachment::NotIndexed
     ));
+    let mut db = config.connect(NoTls)?;
+    assert!(
+        db.query("SELECT account FROM rothcold_host.knowledge_downloads", &[])?
+            .is_empty()
+    );
+    assert!(matches!(
+        store.knowledge_agent_attachment(&token, global, "c2", "a.md", id, Download)?,
+        AgentAttachment::Linked(_)
+    ));
+    let bytes: i64 = db
+        .query_one(
+            "SELECT bytes FROM rothcold_host.knowledge_downloads WHERE account=$1",
+            &[&scope.account().as_uuid()],
+        )?
+        .get(0);
+    assert_eq!(bytes, 10);
     // A chat attachment or another library's ID never links.
     store.rebuild_knowledge_links(
         scope.account(),
@@ -1477,11 +1527,10 @@ fn attachments_are_readable_only_through_links_in_the_current_formal_commit() ->
         &[("a.md".into(), Uuid::new_v4())],
     )?;
     assert!(matches!(
-        store.knowledge_agent_attachment(&token, global, "c3", "a.md", id)?,
+        store.knowledge_agent_attachment(&token, global, "c3", "a.md", id, Download)?,
         AgentAttachment::Forbidden
     ));
     // Removed: kept 30 days for a Git restore, then purged; never-linked uploads go after 24 h.
-    let mut db = config.connect(NoTls)?;
     let schema = format!("rothcold_ws_{}", scope.account().as_uuid().simple());
     let unlinked: Option<i64> = db
         .query_one(
@@ -1521,7 +1570,7 @@ fn attachments_are_readable_only_through_links_in_the_current_formal_commit() ->
     let agent = store.knowledge_agent(&scope)?;
     store.set_knowledge_access(&scope, &agent.generation, false)?;
     assert!(matches!(
-        store.knowledge_agent_attachment(&token, global, "c4", "a.md", other)?,
+        store.knowledge_agent_attachment(&token, global, "c4", "a.md", other, Download)?,
         AgentAttachment::Forbidden
     ));
     Ok(())

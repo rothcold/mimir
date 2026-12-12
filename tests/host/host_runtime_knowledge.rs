@@ -1767,6 +1767,102 @@ fn git_receipt_loss_and_rotation_preserve_the_agent_commit_and_user_access() -> 
 
 #[test]
 #[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn agent_attachment_budget_is_per_utc_day_and_survives_rotation_and_restart() -> io::Result<()> {
+    use rothcold_host_store::postgres::{Client as PgClient, NoTls};
+    const MIB: usize = 1024 * 1024;
+    let host = KnowledgeHost::new()?;
+    let (server, addr, ingress) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    let agent = pair_agent(ingress, &mut owner, &host.workspace.dsn, AGENT_KEY)?;
+    let purpose = KnowledgeUploadPurpose::Attachment;
+    let oversized = Request::KnowledgeUpload {
+        library: library.clone(),
+        purpose,
+        filename: "oversized.txt".into(),
+        size: (25 * MIB + 1) as u64,
+        mime: None,
+    };
+    denied(&mut owner, oversized, ErrorCode::Limit)?;
+    // A JSON number at the very end lets the real HTTP fixture check the complete body.
+    let mut data = vec![b' '; 25 * MIB];
+    data[25 * MIB - 1] = b'7';
+    let large = upload(&mut owner, &library, purpose, "large.txt", &data)?;
+    let remainder = upload(
+        &mut owner,
+        &library,
+        purpose,
+        "remainder.txt",
+        &data[2 * MIB..],
+    )?;
+    let byte = upload(&mut owner, &library, purpose, "byte.txt", b"7")?;
+    drop(data);
+    let links = format!(
+        "mimir://attachment/{large}\nmimir://attachment/{remainder}\nmimir://attachment/{byte}\n"
+    );
+    saved(request(
+        &mut owner,
+        edit(&library, None, vec![write("links.md", &links)]),
+    )?)?;
+    let get = |addr, id: &str| {
+        super::integration(
+            addr,
+            "knowledge/attachment",
+            &agent.token,
+            None,
+            json!({"library":library, "path":"links.md", "id":id}),
+        )
+    };
+    let start = std::time::Instant::now();
+    for _ in 0..81 {
+        assert_eq!(get(ingress, &large)?, (200, json!(7)));
+    }
+    assert_eq!(get(ingress, &remainder)?, (200, json!(7)));
+    eprintln!("D12 attachment load: 2048 MiB in {:?}", start.elapsed());
+    let exhausted = (429, json!({"status":"limit"}));
+    assert_eq!(get(ingress, &byte)?, exhausted);
+    let Outcome::KnowledgeAgent { generation, .. } =
+        request(&mut owner, Request::KnowledgeAgent {})?
+    else {
+        return Err(io::Error::other("expected a grant"));
+    };
+    request(
+        &mut owner,
+        Request::KnowledgeRegenerateAgentKey { generation },
+    )?;
+    assert_eq!(get(ingress, &byte)?, exhausted);
+    drop((owner, server));
+    let (_running, _, ingress) = host.serve()?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let reply = get(ingress, &byte)?;
+        if reply.1["status"] != "not_ready" {
+            assert_eq!(reply, exhausted);
+            break;
+        }
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut db = PgClient::connect(&host.workspace.dsn, NoTls).map_err(io::Error::other)?;
+    assert_eq!(
+        db.execute(
+            "UPDATE rothcold_host.knowledge_downloads SET utc_day=utc_day-1",
+            &[]
+        )
+        .map_err(io::Error::other)?,
+        1
+    );
+    assert_eq!(get(ingress, &byte)?, (200, json!(7)));
+    let used: i64 = db
+        .query_one("SELECT bytes FROM rothcold_host.knowledge_downloads", &[])
+        .map_err(io::Error::other)?
+        .get(0);
+    assert_eq!(used, 1);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
 fn devices_share_one_search_budget_separate_from_the_agent() -> io::Result<()> {
     let host = KnowledgeHost::new()?;
     let (_server, addr, ingress) = host.serve()?;
