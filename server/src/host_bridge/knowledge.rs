@@ -461,6 +461,27 @@ impl Agent<'_> {
         only: Option<&str>,
         cursor: Option<&str>,
     ) -> Result<Value, HostedError> {
+        let deadline = tokio::time::Instant::now() + SEARCH_TIME;
+        let result = tokio::time::timeout_at(
+            deadline,
+            self.search_until(ctx, query, only, cursor, deadline),
+        )
+        .await;
+        // A final synchronous poll can finish after the timer is due.
+        match result {
+            Ok(result) if tokio::time::Instant::now() < deadline => result,
+            _ => Ok(json!({"status": "limit", "rule": "search time"})),
+        }
+    }
+
+    async fn search_until(
+        &self,
+        ctx: &AgentContext,
+        query: &str,
+        only: Option<&str>,
+        cursor: Option<&str>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value, HostedError> {
         let terms: Vec<&str> = query.split_whitespace().collect();
         if terms.is_empty() || terms.len() > 8 || terms.iter().any(|t| t.chars().count() > 200) {
             return Ok(json!({"status": "limit", "rule": "search words"}));
@@ -478,7 +499,6 @@ impl Agent<'_> {
         else {
             return Ok(json!({"status": "limit", "rule": "search rate"}));
         };
-        let deadline = tokio::time::Instant::now() + SEARCH_TIME;
         let folded: Vec<String> = terms.iter().map(|t| t.to_lowercase()).collect();
         let mut parts: Vec<Vec<u8>> = vec![query.as_bytes().to_vec(), b"search".to_vec()];
         let (mut by_path, mut by_text) = (Vec::new(), Vec::new());
@@ -501,10 +521,6 @@ impl Agent<'_> {
             };
             parts.push(library.id.as_bytes().to_vec());
             parts.push(head.as_str().as_bytes().to_vec());
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Ok(json!({"status": "limit", "rule": "search time"}));
-            }
             for file in library
                 .repo
                 .files(head.as_str())
@@ -515,6 +531,10 @@ impl Agent<'_> {
                 if folded.iter().all(|t| lower.contains(t.as_str())) {
                     by_path.push(json!({"library": library.id, "path": file.path, "commit": head.as_str(), "line": null, "snippet": null}));
                 }
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(json!({"status": "limit", "rule": "search time"}));
             }
             match library.repo.grep(&head, &terms, remaining).await {
                 Ok(hits) => by_text.extend(hits.into_iter().map(|h| {

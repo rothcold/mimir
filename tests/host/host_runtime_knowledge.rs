@@ -503,6 +503,13 @@ impl KnowledgeHost {
     /// Starts the server, or starts it again over the same database and data directory.
     /// Returns the native Noise and integration addresses.
     fn serve(&self) -> io::Result<(super::Server, std::net::SocketAddr, std::net::SocketAddr)> {
+        self.serve_with(|_| {})
+    }
+
+    fn serve_with(
+        &self,
+        configure: impl FnOnce(&mut Command),
+    ) -> io::Result<(super::Server, std::net::SocketAddr, std::net::SocketAddr)> {
         let mut command = self.workspace.command();
         command
             .env(KNOWLEDGE, "1")
@@ -513,6 +520,7 @@ impl KnowledgeHost {
                 "ROTHCOLD_HOST_GIT_HOST_KEYS",
                 self.temp.path().join("host_keys.pub"),
             );
+        configure(&mut command);
         let (server, addr, ingress, _) = self.workspace.serve_with(command)?;
         Ok((server, addr, ingress))
     }
@@ -2064,6 +2072,168 @@ fn agent_attachment_budget_is_per_utc_day_and_survives_rotation_and_restart() ->
         .get(0);
     assert_eq!(used, 1);
     Ok(())
+}
+
+// The shim gates only Repo::files for the armed fixture repository. Bash's bounded read
+// uses no additional child; if not killed, it resumes the real Git command after four seconds.
+#[cfg(target_os = "linux")]
+fn search_deadline_cancels_file_listing(agent_entry: bool) -> io::Result<()> {
+    use std::{
+        ffi::CString,
+        fs,
+        os::unix::ffi::OsStrExt,
+        time::{Duration, Instant},
+    };
+
+    let host = KnowledgeHost::new()?;
+    let shim = host.temp.path().join("search-git");
+    fs::create_dir(&shim)?;
+    let git = shim.join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/bash
+set -eu
+fixture=${0%/*}
+if [[ $# = 6 && $1 = ls-tree && $2 = -r && $3 = -z && $4 = -l && $5 = --full-tree &&
+      -f "$fixture/armed" && ${GIT_DIR:-} = "$(< "$fixture/armed")" ]]; then
+    printf '%s\n' "$$" > "$fixture/pid"
+    # On Linux, opening both ends in one descriptor does not block.
+    IFS= read -r -t 4 _ <> "$fixture/gate" || :
+    : > "$fixture/resumed"
+fi
+export PATH=${PATH#*:}
+exec git "$@"
+"#,
+    )?;
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o700))?;
+    let gate = shim.join("gate");
+    let fifo = CString::new(gate.as_os_str().as_bytes())?;
+    // SAFETY: fifo is a live, NUL-terminated path under the disposable fixture root.
+    if unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let path =
+        std::env::join_paths(std::iter::once(shim.clone()).chain(std::env::split_paths(&path)))
+            .map_err(io::Error::other)?;
+    let (_server, addr, ingress) = host.serve_with(|command| {
+        command.env("PATH", path);
+    })?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    saved(request(
+        &mut owner,
+        edit(&library, None, vec![write("quota.md", "needle\n")]),
+    )?)?;
+    let agent = if agent_entry {
+        Some(pair_agent(
+            ingress,
+            &mut owner,
+            &host.workspace.dsn,
+            AGENT_KEY,
+        )?)
+    } else {
+        None
+    };
+    let repo = host
+        .workspace
+        .attachments()?
+        .with_file_name("knowledge")
+        .join(format!("{library}.git"));
+    assert!(repo.is_dir());
+    let armed = shim.join("armed");
+    let pid = shim.join("pid");
+    let noise_search = || Request::KnowledgeSearch {
+        library: Some(library.clone()),
+        query: "needle".into(),
+        after: None,
+    };
+    let agent_search = |agent: &Paired| {
+        super::integration(
+            ingress,
+            "knowledge",
+            &agent.token,
+            None,
+            json!({"op":"search", "library":library, "query":"needle"}),
+        )
+    };
+
+    // Two expirations for each entry point ensure a leaked account slot blocks recovery.
+    for _ in 0..2 {
+        fs::write(&armed, repo.as_os_str().as_bytes())?;
+        let started = Instant::now();
+        if let Some(agent) = &agent {
+            let (code, reply) = agent_search(agent)?;
+            assert_eq!(
+                (code, &reply["status"], &reply["rule"]),
+                (200, &json!("limit"), &json!("search time")),
+                "after {:?}: unexpected Agent search status",
+                started.elapsed()
+            );
+        } else {
+            match owner.exchange(&noise_search())? {
+                Err(Reply::Error {
+                    code: ErrorCode::Limit,
+                    ..
+                }) => (),
+                Err(Reply::Error { code, .. }) => panic!("after {:?}: {code:?}", started.elapsed()),
+                Ok(Outcome::KnowledgeSearch { .. }) => {
+                    panic!(
+                        "after {:?}: unexpectedly returned search hits",
+                        started.elapsed()
+                    )
+                }
+                _ => panic!("unexpected Noise reply"),
+            }
+        }
+        assert!(started.elapsed() >= Duration::from_secs(3));
+        let child: u32 = fs::read_to_string(&pid)?
+            .trim()
+            .parse()
+            .map_err(io::Error::other)?;
+        // Require the child to exit before its fallback can resume Git. Tokio can
+        // reap a cancelled child later, so a zombie is already an exited process.
+        let status = Path::new("/proc").join(child.to_string()).join("status");
+        let exited = || match fs::read_to_string(&status) {
+            Ok(status) => Ok(status.lines().any(|line| line.starts_with("State:\tZ"))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+        };
+        let exit_due = Instant::now() + Duration::from_millis(750);
+        while !exited()? && Instant::now() < exit_due {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(exited()?, "blocked Git child {child} did not exit");
+        assert!(!shim.join("resumed").exists(), "blocked command resumed");
+        fs::remove_file(&pid)?;
+        fs::remove_file(&armed)?;
+    }
+
+    if let Some(agent) = &agent {
+        let (code, reply) = agent_search(agent)?;
+        assert_eq!((code, &reply["status"]), (200, &json!("ok")));
+        assert_eq!(reply["results"].as_array().map(Vec::len), Some(1));
+    } else {
+        let Outcome::KnowledgeSearch { page } = request(&mut owner, noise_search())? else {
+            return Err(io::Error::other("expected recovered search"));
+        };
+        assert_eq!(page.items.len(), 1);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires disposable PG 17 and network namespace"]
+fn search_deadline_noise_cancels_file_listing_and_releases_slot() -> io::Result<()> {
+    search_deadline_cancels_file_listing(false)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires disposable PG 17 and network namespace"]
+fn search_deadline_agent_cancels_file_listing_and_releases_slot() -> io::Result<()> {
+    search_deadline_cancels_file_listing(true)
 }
 
 #[test]

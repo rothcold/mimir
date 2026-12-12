@@ -418,6 +418,49 @@ async fn grep_matches_cjk_and_requires_all_terms() -> Test {
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn grep_returns_limit_when_git_blocks_for_three_seconds() -> Test {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use tokio::time::{Instant, timeout};
+
+    let (_dir, repo) = library().await?;
+    let path = "search.md";
+    let head = save(
+        &repo,
+        None,
+        &[Edit::Write {
+            path,
+            text: b"synthetic needle\n",
+        }],
+    )
+    .await?;
+    let budget = Duration::from_secs(3);
+    let terms = ["needle"];
+    assert_eq!(
+        repo.grep(&head, &terms, budget).await.map_err(fail)?.len(),
+        1
+    );
+    let oid = repo.file(&head, path).await.map_err(fail)?.oid;
+    let (prefix, suffix) = oid.as_str().split_at(2);
+    let blob = repo.dir().join("objects").join(prefix).join(suffix);
+    std::fs::remove_file(&blob)?;
+
+    // Git blocks opening this loose blob because the fixture never opens a writer.
+    let fifo = CString::new(blob.as_os_str().as_bytes())?;
+    // SAFETY: fifo is a live, NUL-terminated path in the disposable repository.
+    if unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+
+    let started = Instant::now();
+    let result = timeout(Duration::from_secs(10), repo.grep(&head, &terms, budget)).await?;
+    assert!(matches!(result, Err(Error::Limit)), "{result:?}");
+    assert!(started.elapsed() >= budget);
+    Ok(())
+}
+
 #[tokio::test]
 async fn merge_is_clean_or_reports_conflict_kinds() -> Test {
     let (_dir, repo) = library().await?;

@@ -596,6 +596,24 @@ impl Ctx<'_> {
         query: &str,
         after: Option<&KnowledgeCursor>,
     ) -> Result<Outcome> {
+        let deadline = tokio::time::Instant::now() + SEARCH_TIME;
+        let result =
+            tokio::time::timeout_at(deadline, self.search_until(only, query, after, deadline))
+                .await;
+        // A final synchronous poll can finish after the timer is due.
+        match result {
+            Ok(result) if tokio::time::Instant::now() < deadline => result,
+            _ => Err(HostedError::Limit),
+        }
+    }
+
+    async fn search_until(
+        &self,
+        only: Option<&str>,
+        query: &str,
+        after: Option<&KnowledgeCursor>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Outcome> {
         let terms: Vec<&str> = query.split_whitespace().collect();
         if terms.is_empty() || terms.len() > 8 || terms.iter().any(|t| t.chars().count() > 200) {
             return Err(HostedError::Invalid("Enter one to eight search words"));
@@ -617,7 +635,6 @@ impl Ctx<'_> {
             .knowledge
             .search_slot(self.account(), SearchSource::Device)
             .ok_or(HostedError::RateLimited)?;
-        let deadline = tokio::time::Instant::now() + SEARCH_TIME;
         let folded: Vec<String> = terms.iter().map(|t| t.to_lowercase()).collect();
         let mut context = vec![
             self.account().as_bytes().to_vec(),
@@ -632,10 +649,6 @@ impl Ctx<'_> {
             };
             context.push(library.id.as_bytes().to_vec());
             context.push(head.as_str().as_bytes().to_vec());
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Err(HostedError::Limit);
-            }
             for file in repo.files(head.as_str()).await.map_err(git)? {
                 let lower = file.path.to_lowercase();
                 if folded.iter().all(|t| lower.contains(t.as_str())) {
@@ -647,6 +660,10 @@ impl Ctx<'_> {
                         snippet: None,
                     });
                 }
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(HostedError::Limit);
             }
             let hits = repo.grep(&head, &terms, remaining).await.map_err(git)?;
             let mut files: Vec<(String, Vec<repo::Hit>)> = Vec::new();
