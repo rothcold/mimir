@@ -20,6 +20,8 @@ MIMIR_TEST_SSHD=$sshd cargo test --locked --manifest-path server/Cargo.toml --te
 for tool in pg_dump pg_restore restic; do
     command -v "$tool" >/dev/null || { echo 'Install PostgreSQL 17 or newer client tools and restic for KB-12.' >&2; exit 1; }
 done
+command -v bwrap >/dev/null || { echo 'Install bubblewrap for the isolated Hosted SSH deletion check.' >&2; exit 1; }
+export MIMIR_TEST_SSHD="$sshd"
 cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --test host-store-pg --no-run
 cargo test --locked --manifest-path server/Cargo.toml --test noise-v1 --no-run
 scratch=$(mktemp -d /tmp/rothcold-runtime.XXXXXXXX)

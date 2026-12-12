@@ -1,8 +1,8 @@
 //! Knowledge base release gate on the normal Hosted binary: account deletion with repositories,
 //! Git keys and live sessions. Synthetic accounts, keys and content only.
 use super::{
-    BINARY, Client, PASSWORD, USERNAME, Workspace, denied, disposable_pg_socket, integration,
-    login, request,
+    BINARY, Client, PASSWORD, Server, USERNAME, Workspace, denied, disposable_pg_socket,
+    integration, login, request,
 };
 use rothcold_host_store::postgres::{Client as PgClient, NoTls};
 use rothcold_noise_protocol::v1::{
@@ -10,11 +10,13 @@ use rothcold_noise_protocol::v1::{
 };
 use serde_json::{Value, json};
 use std::{
-    fs, io,
-    net::SocketAddr,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    env, fs, io,
+    net::{SocketAddr, TcpListener, TcpStream},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -725,11 +727,231 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     Ok(())
 }
 
+struct LiveGitConnection {
+    master: Server,
+    _sshd: Server,
+    home: PathBuf,
+    port: String,
+}
+
+impl LiveGitConnection {
+    fn tool(home: &Path, name: &str) -> Command {
+        let mut command = Command::new(name);
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home)
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn generate_key(home: &Path, name: &str) -> io::Result<String> {
+        assert!(
+            Self::tool(home, "ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+                .arg(home.join(name))
+                .stdout(Stdio::null())
+                .status()?
+                .success(),
+            "fixture ssh-keygen failed"
+        );
+        fs::read_to_string(home.join(format!("{name}.pub")))
+    }
+
+    fn wait_for(child: &mut Server, name: &str, ready: impl Fn() -> bool) -> io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = child.0.try_wait()? {
+                return Err(io::Error::other(format!("{name} exited: {status}")));
+            }
+            if ready() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::other(format!("{name} was not ready")));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn start(
+        fixture: &Knowledge,
+        home: PathBuf,
+        host_public: &str,
+        user_public: &str,
+    ) -> io::Result<Self> {
+        disposable_pg_socket()?;
+        let sshd = env::var_os("MIMIR_TEST_SSHD")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| io::Error::other("set MIMIR_TEST_SSHD to an absolute sshd path"))?;
+        let owner_home = env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is unset"))?;
+        // git-auth returns a shell forced command. Only use fixture paths safe in that command.
+        assert!(
+            [Path::new(BINARY), &fixture.git_socket].iter().all(|path| {
+                path.to_str().is_some_and(|path| {
+                    path.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+                })
+            }),
+            "unsafe path for the fixture forced command"
+        );
+        let entry = fixture.git_auth(user_public.trim())?;
+        assert!(entry.starts_with("restrict,command="));
+        let keys = home.join("authorized_keys");
+        fs::write(&keys, format!("{entry}\n"))?;
+        let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let port = addr.port().to_string();
+        let config = include_str!("../../host-podman/git/sshd_config")
+            .replace(
+                "Port 2222",
+                &format!("Port {port}\nListenAddress 127.0.0.1"),
+            )
+            .replace(
+                "/etc/mimir-git/ssh_host_ed25519_key",
+                &home.join("host_key").display().to_string(),
+            )
+            .replace(
+                "AuthorizedKeysFile none",
+                &format!("AuthorizedKeysFile {}", keys.display()),
+            );
+        let config_path = home.join("sshd_config");
+        fs::write(
+            &config_path,
+            config
+                .lines()
+                .filter(|line| !line.starts_with("AuthorizedKeysCommand"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )?;
+        let passwd = home.join("passwd");
+        fs::write(
+            &passwd,
+            format!("git:x:1000:1000:Git:{}:/bin/sh\n", home.display()),
+        )?;
+        let known = home.join("known_hosts");
+        fs::write(
+            &known,
+            format!("[{ip}]:{port} {host_public}", ip = addr.ip()),
+        )?;
+
+        // As in the Hosted Knowledge Gateway fixture, give sshd a synthetic, non-root login
+        // inside bwrap, without unsharing the runner's already isolated loopback network.
+        let mut daemon = Server(
+            Self::tool(&home, "bwrap")
+                .args([
+                    "--unshare-user",
+                    "--uid",
+                    "1000",
+                    "--gid",
+                    "1000",
+                    "--unshare-pid",
+                    "--die-with-parent",
+                ])
+                .args(["--ro-bind", "/", "/", "--tmpfs"])
+                .arg(owner_home)
+                .args([
+                    "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/etc/ssh", "--dev", "/dev",
+                    "--proc", "/proc",
+                ])
+                .arg("--ro-bind")
+                .arg(&passwd)
+                .arg("/etc/passwd")
+                .arg("--ro-bind")
+                .args([&fixture.root, &fixture.root])
+                .args(["--ro-bind", BINARY, BINARY, "--"])
+                .arg(sshd)
+                .args(["-D", "-e", "-o", "LogLevel=ERROR", "-f"])
+                .arg(config_path)
+                .spawn()?,
+        );
+        Self::wait_for(&mut daemon, "fixture sshd", || {
+            TcpStream::connect(addr).is_ok()
+        })?;
+
+        let control = home.join("control");
+        let mut master = Server(
+            Self::tool(&home, "ssh")
+                .args(["-F", "/dev/null", "-MN", "-S"])
+                .arg(&control)
+                .arg("-i")
+                .arg(home.join("user_key"))
+                .args([
+                    "-o",
+                    "IdentityAgent=none",
+                    "-o",
+                    "IdentitiesOnly=yes",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=5",
+                    "-o",
+                    "StrictHostKeyChecking=yes",
+                    "-o",
+                    "GlobalKnownHostsFile=/dev/null",
+                ])
+                .arg("-o")
+                .arg(format!("UserKnownHostsFile={}", known.display()))
+                .args(["-p", &port, "git@127.0.0.1"])
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        Self::wait_for(&mut master, "fixture SSH master", || {
+            fs::metadata(&control).is_ok_and(|meta| meta.file_type().is_socket())
+        })?;
+        let connection = Self {
+            master,
+            _sshd: daemon,
+            home,
+            port,
+        };
+        connection.check_master()?;
+        Ok(connection)
+    }
+
+    fn check_master(&self) -> io::Result<()> {
+        let output = Self::tool(&self.home, "ssh")
+            .args(["-F", "/dev/null", "-S"])
+            .arg(self.home.join("control"))
+            .args(["-O", "check", "-p", &self.port, "git@127.0.0.1"])
+            .output()?;
+        let expected = format!("Master running (pid={})", self.master.0.id());
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stderr).contains(&expected),
+            "the original SSH master must still be running"
+        );
+        Ok(())
+    }
+
+    fn read_main(&self, library: &str) -> io::Result<Output> {
+        let url = format!("ssh://git@127.0.0.1:{}/{library}.git", self.port);
+        // A missing master must not fall back to a new TCP connection.
+        Self::tool(&self.home, "git")
+            .current_dir(&self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_SSH_VARIANT", "ssh")
+            .env("MIMIR_TEST_SSH_CONTROL", self.home.join("control"))
+            .env(
+                "GIT_SSH_COMMAND",
+                "ssh -F /dev/null -S \"$MIMIR_TEST_SSH_CONTROL\" -o ControlMaster=no -o ProxyCommand=false",
+            )
+            .args(["ls-remote", "--exit-code", &url, "refs/heads/main"])
+            .output()
+    }
+}
+
 #[test]
 #[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
 fn deletion_removes_repositories_keys_and_live_git_sessions_of_a_migrated_owner() -> io::Result<()>
 {
     let fixture = Knowledge::new("release_deletion")?;
+    let ssh_home = fixture.root.join("ssh");
+    fs::create_dir(&ssh_home)?;
+    let host_public = LiveGitConnection::generate_key(&ssh_home, "host_key")?;
+    let user_public = LiveGitConnection::generate_key(&ssh_home, "user_key")?;
+    let user_public = user_public.trim();
+    fs::write(&fixture.host_keys, &host_public)?;
     let workspace = &fixture.workspace;
     let pin = workspace.pin()?;
     workspace.administer(&["create-account", USERNAME], PASSWORD)?;
@@ -777,7 +999,7 @@ fn deletion_removes_repositories_keys_and_live_git_sessions_of_a_migrated_owner(
         &mut owner,
         Request::KnowledgeAddKey {
             request: Uuid::new_v4().to_string(),
-            public_key: USER_KEY.into(),
+            public_key: user_public.into(),
         },
     )?
     else {
@@ -785,8 +1007,13 @@ fn deletion_removes_repositories_keys_and_live_git_sessions_of_a_migrated_owner(
     };
     let token = agent_with_key(ingress, &mut owner, AGENT_KEY)?;
 
-    // Git sessions are open: a working copy exists and both keys authenticate.
-    let ssh = fixture.ssh_wrapper("user-ssh", USER_KEY)?;
+    let live = LiveGitConnection::start(&fixture, ssh_home, &host_public, user_public)?;
+    let out = live.read_main(&library)?;
+    assert!(out.status.success(), "Git read on the SSH master failed");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\trefs/heads/main"));
+
+    // Retain the working-copy and both forced-command identity checks.
+    let ssh = fixture.ssh_wrapper("user-ssh", user_public)?;
     let url = format!("{GIT_URL}/{library}.git");
     let out = fixture.git(&ssh, &fixture.root, &["clone", "--quiet", &url, "copy"])?;
     assert!(
@@ -795,13 +1022,13 @@ fn deletion_removes_repositories_keys_and_live_git_sessions_of_a_migrated_owner(
         String::from_utf8_lossy(&out.stderr)
     );
     let mut sessions = Vec::new();
-    for key in [USER_KEY, AGENT_KEY] {
+    for key in [user_public, AGENT_KEY] {
         let line = fixture.git_auth(key)?;
         let id = line
             .split_once(" git-serve ")
             .and_then(|(_, rest)| rest.split_once('"'))
             .and_then(|(args, _)| args.rsplit(' ').next())
-            .ok_or_else(|| io::Error::other(format!("no forced command: {line}")))?
+            .ok_or_else(|| io::Error::other("no fixture forced command"))?
             .to_owned();
         // upload-pack advertises main, then ends at the closed input.
         let out = fixture.git_serve(&id, &library)?;
@@ -830,6 +1057,20 @@ fn deletion_removes_repositories_keys_and_live_git_sessions_of_a_migrated_owner(
         )?,
         Outcome::AccountDeleted
     ));
+    // The next channel on the same authenticated transport reaches Mimir and is denied.
+    live.check_master()?;
+    let out = live.read_main(&library)?;
+    assert!(
+        !out.status.success(),
+        "deleted account read Git over the original SSH master"
+    );
+    assert!(out.stdout.is_empty(), "deleted account received Git refs");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Mimir: repository not found"),
+        "Mimir must deny the Git command, not the SSH transport"
+    );
+    live.check_master()?;
+    drop(live);
     assert_eq!(
         fs::read_to_string(&fixture.ledger)?,
         format!("{}\n", account.simple())
@@ -847,7 +1088,7 @@ fn deletion_removes_repositories_keys_and_live_git_sessions_of_a_migrated_owner(
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("Mimir: repository not found"));
     }
-    for key in [USER_KEY, AGENT_KEY] {
+    for key in [user_public, AGENT_KEY] {
         assert_eq!(fixture.git_auth(key)?, "");
     }
     let out = fixture.git(&ssh, &fixture.root.join("copy"), &["fetch", "--quiet"])?;
