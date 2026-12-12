@@ -5,6 +5,7 @@ use super::{
     host_pg_schema::{install_legacy, seed_password_account},
     new_database,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rothcold_host_store::{
     Enqueue, Error, IntegrationPoll, Store, Upload,
     knowledge::{
@@ -641,6 +642,331 @@ fn bound(
         .filter(|l| l.kind == LibraryKind::Agent)
         .map(|l| (l.id, l.binding.is_some()))
         .collect())
+}
+
+#[test]
+fn d12_user_public_key_limit_preserves_existing_keys() -> TestResult {
+    let (_config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+
+    for index in 0..10 {
+        let key = parse_public_key(&d12_ed25519_key(index), KeyOwner::User)?;
+        store.add_knowledge_key(&scope, Uuid::new_v4(), &key)?;
+    }
+    let before = store.knowledge_keys(&scope)?;
+    assert_eq!(before.len(), 10);
+
+    let over_limit = parse_public_key(&d12_ed25519_key(10), KeyOwner::User)?;
+    assert!(matches!(
+        store.add_knowledge_key(&scope, Uuid::new_v4(), &over_limit),
+        Err(Error::Limit)
+    ));
+    assert_eq!(store.knowledge_keys(&scope)?.len(), 10);
+    assert_eq!(
+        store
+            .knowledge_keys(&scope)?
+            .iter()
+            .map(|key| key.id)
+            .collect::<Vec<_>>(),
+        before.iter().map(|key| key.id).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[test]
+fn d12_conflict_limit_rejects_new_item_without_changing_existing_items() -> TestResult {
+    let (_config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let global = store.knowledge_libraries(&scope)?[0].id;
+
+    for index in 0..20 {
+        store.create_knowledge_conflict(
+            &scope,
+            Uuid::new_v4(),
+            global,
+            &format!("{index:040x}"),
+            &format!("{:040x}", index + 100),
+        )?;
+    }
+    let before = store.knowledge_pending(&scope, Some(global), None, 100)?;
+    assert_eq!(before.len(), 20);
+    let rejected = store.create_knowledge_conflict(
+        &scope,
+        Uuid::new_v4(),
+        global,
+        &"a".repeat(40),
+        &"b".repeat(40),
+    );
+    assert_eq!(rejected, Err(Error::Limit));
+    let after = store.knowledge_pending(&scope, Some(global), None, 100)?;
+    assert_eq!(after.len(), 20);
+    assert_eq!(
+        after.iter().map(|item| item.id).collect::<Vec<_>>(),
+        before.iter().map(|item| item.id).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[test]
+fn d12_agent_binding_has_one_valid_public_key() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let token = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway D12 keys",
+    )?;
+    let connection = store.connect_integration(&token, false)?;
+    store.knowledge_hello(&token, Some(&connection))?;
+    let lease = store.authenticate_integration(&token, &connection)?;
+    let IntegrationPoll::KnowledgeKey(request) = store.poll_integration(&lease)? else {
+        return Err("expected a key request".into());
+    };
+    let registered_key = parse_public_key(&d12_ed25519_key(11), KeyOwner::Agent)?;
+    let other_key = parse_public_key(&d12_ed25519_key(12), KeyOwner::Agent)?;
+    store.register_agent_key(&token, request.request, &registered_key)?;
+    assert!(matches!(
+        store.register_agent_key(&token, request.request, &other_key),
+        Err(Error::Conflict(_))
+    ));
+
+    let mut db = config.connect(NoTls)?;
+    let active: i64 = db
+        .query_one(
+            "SELECT count(*) FROM rothcold_host.knowledge_keys WHERE account=$1 AND owner='agent' AND revoked_at IS NULL",
+            &[&scope.account().as_uuid()],
+        )?
+        .get(0);
+    assert_eq!(active, 1);
+    assert!(store.git_key(&registered_key)?.is_some());
+    assert!(store.git_key(&other_key)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn d12_proposal_limit_rejects_new_item_without_changing_existing_items() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("fixture-a", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "fixture-a", PASSWORD, "owner")?
+        .scope;
+    let token = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Gateway D12",
+    )?;
+    let connection = store.connect_integration(&token, false)?;
+    store.knowledge_hello(&token, Some(&connection))?;
+    let agent = store
+        .knowledge_libraries(&scope)?
+        .into_iter()
+        .find(|library| library.kind == LibraryKind::Agent)
+        .ok_or("agent library not found")?;
+    let global = store.knowledge_libraries(&scope)?[0].id;
+    let binding = agent.binding.ok_or("agent library is not bound")?;
+
+    for index in 0..50 {
+        store.record_agent_proposals(
+            scope.account(),
+            global,
+            binding,
+            None,
+            &[RefUpdate {
+                reference: format!("refs/heads/proposals/{binding}/d12-{index}"),
+                old: None,
+                new: Some(format!("{index:040x}")),
+            }],
+        )?;
+    }
+    let before = store.knowledge_pending(&scope, Some(global), None, 100)?;
+    assert_eq!(before.len(), 50);
+    let existing = before.first().ok_or("expected an open proposal")?;
+    let existing_ref = existing.reference.clone().ok_or("proposal has no ref")?;
+    let replacement = RefUpdate {
+        reference: existing_ref.clone(),
+        old: Some(existing.candidate.clone()),
+        new: Some("e".repeat(40)),
+    };
+    store.check_agent_proposal_limit(
+        scope.account(),
+        global,
+        binding,
+        std::slice::from_ref(&replacement),
+    )?;
+    store.record_agent_proposals(
+        scope.account(),
+        global,
+        binding,
+        None,
+        std::slice::from_ref(&replacement),
+    )?;
+    let after_update = store.knowledge_pending(&scope, Some(global), None, 100)?;
+    assert_eq!(after_update.len(), 50);
+
+    let delete = RefUpdate {
+        reference: existing_ref.clone(),
+        old: Some("e".repeat(40)),
+        new: None,
+    };
+    let new_ref = RefUpdate {
+        reference: format!("refs/heads/proposals/{binding}/d12-over-limit"),
+        old: None,
+        new: Some("f".repeat(40)),
+    };
+    store.check_agent_proposal_limit(
+        scope.account(),
+        global,
+        binding,
+        std::slice::from_ref(&delete),
+    )?;
+    assert!(matches!(
+        store.check_agent_proposal_limit(
+            scope.account(),
+            global,
+            binding,
+            &[delete.clone(), new_ref.clone()],
+        ),
+        Err(Error::Limit)
+    ));
+    let rejected = store.record_agent_proposals(
+        scope.account(),
+        global,
+        binding,
+        None,
+        &[delete.clone(), new_ref.clone()],
+    );
+    let after_rejection = store.knowledge_pending(&scope, Some(global), None, 100)?;
+    assert_eq!(after_rejection.len(), 50);
+    assert_eq!(
+        after_rejection
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        after_update.iter().map(|item| item.id).collect::<Vec<_>>()
+    );
+    assert_eq!(rejected, Err(Error::Limit));
+
+    let two_new = [
+        RefUpdate {
+            reference: format!("refs/heads/proposals/{binding}/d12-batch-a"),
+            old: None,
+            new: Some("a".repeat(40)),
+        },
+        RefUpdate {
+            reference: format!("refs/heads/proposals/{binding}/d12-batch-b"),
+            old: None,
+            new: Some("b".repeat(40)),
+        },
+    ];
+    assert!(matches!(
+        store.check_agent_proposal_limit(scope.account(), global, binding, &two_new),
+        Err(Error::Limit)
+    ));
+
+    let existing_now = after_update
+        .iter()
+        .find(|item| item.reference.as_deref() == Some(existing_ref.as_str()))
+        .ok_or("updated proposal is missing")?;
+    store.close_knowledge_pending(&scope, existing_now.id, "stale", None, None)?;
+    let expired_ref_update = RefUpdate {
+        reference: existing_ref,
+        old: Some("e".repeat(40)),
+        new: Some("c".repeat(40)),
+    };
+    store.check_agent_proposal_limit(
+        scope.account(),
+        global,
+        binding,
+        std::slice::from_ref(&expired_ref_update),
+    )?;
+    store.record_agent_proposals(
+        scope.account(),
+        global,
+        binding,
+        None,
+        std::slice::from_ref(&expired_ref_update),
+    )?;
+    assert_eq!(
+        store
+            .knowledge_pending(&scope, Some(global), None, 100)?
+            .len(),
+        50
+    );
+
+    let latest = store.knowledge_pending(&scope, Some(global), None, 100)?;
+    let delete_only = RefUpdate {
+        reference: latest
+            .first()
+            .and_then(|item| item.reference.clone())
+            .ok_or("proposal has no ref")?,
+        old: None,
+        new: None,
+    };
+    store.record_agent_proposals(
+        scope.account(),
+        global,
+        binding,
+        None,
+        std::slice::from_ref(&delete_only),
+    )?;
+    assert_eq!(
+        store
+            .knowledge_pending(&scope, Some(global), None, 100)?
+            .len(),
+        49
+    );
+    assert!(matches!(
+        store.check_agent_proposal_limit(scope.account(), global, binding, &two_new),
+        Err(Error::Limit)
+    ));
+    store.record_agent_proposals(
+        scope.account(),
+        global,
+        binding,
+        None,
+        std::slice::from_ref(&new_ref),
+    )?;
+    let fresh_ref = RefUpdate {
+        reference: format!("refs/heads/proposals/{binding}/d12-non-atomic"),
+        old: None,
+        new: Some("d".repeat(40)),
+    };
+    let delete_and_new = [delete_only, fresh_ref];
+    assert!(matches!(
+        store.check_agent_proposal_limit(scope.account(), global, binding, &delete_and_new),
+        Err(Error::Limit)
+    ));
+    Ok(())
+}
+
+/// Constructs a synthetic, distinct OpenSSH Ed25519 public key without private material.
+fn d12_ed25519_key(seed: u8) -> String {
+    let algorithm = b"ssh-ed25519";
+    let mut blob = Vec::with_capacity(4 + algorithm.len() + 4 + 32);
+    blob.extend_from_slice(&(algorithm.len() as u32).to_be_bytes());
+    blob.extend_from_slice(algorithm);
+    blob.extend_from_slice(&32u32.to_be_bytes());
+    blob.extend(std::iter::repeat_n(seed, 32));
+    format!("ssh-ed25519 {} d12-{seed}", STANDARD.encode(blob))
 }
 
 #[test]

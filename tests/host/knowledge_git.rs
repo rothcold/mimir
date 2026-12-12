@@ -85,9 +85,17 @@ impl Authority for Shared {
         self.0.write_lock.clone().lock_owned().await
     }
 
-    async fn recheck(&self, _key: &str, _access: &Access) -> bool {
+    async fn recheck(
+        &self,
+        _key: &str,
+        _access: &Access,
+        _updates: Vec<Update>,
+    ) -> Result<(), &'static str> {
         assert!(self.0.write_lock.try_lock().is_err());
-        !self.0.revoked.load(Ordering::SeqCst) && !self.0.revoke_on_push.load(Ordering::SeqCst)
+        if self.0.revoked.load(Ordering::SeqCst) || self.0.revoke_on_push.load(Ordering::SeqCst) {
+            return Err("access revoked");
+        }
+        Ok(())
     }
 
     async fn received(&self, key: &str, _access: &Access, updates: Vec<Update>) {

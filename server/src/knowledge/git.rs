@@ -52,8 +52,13 @@ pub trait Authority: Send + Sync + 'static {
         &self,
         library: Uuid,
     ) -> impl Future<Output = tokio::sync::OwnedMutexGuard<()>> + Send;
-    /// Whether the key still has the same access, checked again before a push is accepted.
-    fn recheck(&self, key: &str, access: &Access) -> impl Future<Output = bool> + Send;
+    /// Recheck access and proposal capacity under the write lock before any ref moves.
+    fn recheck(
+        &self,
+        key: &str,
+        access: &Access,
+        updates: Vec<Update>,
+    ) -> impl Future<Output = Result<(), &'static str>> + Send;
     /// Ref updates that `receive-pack` committed, with the identity that pushed them.
     fn received(
         &self,
@@ -84,6 +89,7 @@ enum Message {
     },
     Check {
         session: String,
+        updates: Vec<Update>,
     },
     Received {
         session: String,
@@ -99,6 +105,8 @@ struct Reply {
     exit: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy: Option<Policy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rejection: Option<String>,
 }
 
 #[derive(Default)]
@@ -195,26 +203,23 @@ impl<A: Authority> Service<A> {
                     ..Reply::default()
                 }
             }
-            Message::Check { session } => {
+            Message::Check { session, updates } => {
                 // Wait only after the client has uploaded the pack. Keep the lock until Git
                 // exits, including rejection paths that never run post-receive.
                 let current = lock(&self.sessions)
                     .get(&session)
                     .map(|s| (s.key.clone(), s.access.clone()));
-                let mut policy = None;
+                let mut reply = Reply::default();
                 if let Some((key, access)) = current {
                     let guard = self.authority.write_lock(access.library).await;
-                    if self.authority.recheck(&key, &access).await
-                        && let Some(active) = lock(&self.sessions).get_mut(&session)
-                    {
+                    if let Err(reason) = self.authority.recheck(&key, &access, updates).await {
+                        reply.rejection = Some(reason.into());
+                    } else if let Some(active) = lock(&self.sessions).get_mut(&session) {
                         active.guard = Some(guard);
-                        policy = Some(access.policy);
+                        reply.policy = Some(access.policy);
                     }
                 }
-                Reply {
-                    policy,
-                    ..Reply::default()
-                }
+                reply
             }
             Message::Received { session, updates } => {
                 let current = lock(&self.sessions)
@@ -536,9 +541,19 @@ pub async fn hook(phase: &str) -> io::Result<i32> {
     };
     match phase {
         "pre-receive" => {
-            let reply = ask(&socket, Message::Check { session }).await?;
+            let reply = ask(
+                &socket,
+                Message::Check {
+                    session,
+                    updates: updates.clone(),
+                },
+            )
+            .await?;
             let Some(policy) = reply.policy else {
-                eprintln!("Mimir: access revoked");
+                eprintln!(
+                    "Mimir: {}",
+                    reply.rejection.as_deref().unwrap_or("access revoked")
+                );
                 return Ok(1);
             };
             let delete_only = std::env::var_os(DELETE_ONLY_ENV).is_some();
@@ -592,8 +607,13 @@ mod tests {
             self.0.clone().lock_owned()
         }
 
-        async fn recheck(&self, _key: &str, _access: &Access) -> bool {
-            false
+        async fn recheck(
+            &self,
+            _key: &str,
+            _access: &Access,
+            _updates: Vec<Update>,
+        ) -> Result<(), &'static str> {
+            Err("access revoked")
         }
 
         async fn received(&self, _key: &str, _access: &Access, _updates: Vec<Update>) {}

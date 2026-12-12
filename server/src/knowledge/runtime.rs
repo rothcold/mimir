@@ -366,6 +366,17 @@ fn policy(access: &GitAccess) -> Policy {
     }
 }
 
+fn ref_updates(updates: Vec<Update>) -> Vec<RefUpdate> {
+    updates
+        .into_iter()
+        .map(|u| RefUpdate {
+            reference: u.reference,
+            old: u.old,
+            new: u.new,
+        })
+        .collect()
+}
+
 impl Authority for HostAuthority {
     async fn key(&self, algorithm: &str, key: &str) -> Option<String> {
         let parsed = parse_public_key(&format!("{algorithm} {key}"), KeyOwner::User).ok()?;
@@ -391,14 +402,41 @@ impl Authority for HostAuthority {
         self.knowledge.write_lock(library).await
     }
 
-    async fn recheck(&self, key: &str, access: &Access) -> bool {
-        self.resolve(key, access.library)
-            .await
-            .is_some_and(|(current, repo)| {
-                current.account.as_uuid() == access.account
-                    && repo.dir() == access.repo
-                    && policy(&current) == access.policy
-            })
+    async fn recheck(
+        &self,
+        key: &str,
+        access: &Access,
+        updates: Vec<Update>,
+    ) -> Result<(), &'static str> {
+        let library = access.library;
+        let (current, repo) = self.resolve(key, library).await.ok_or("access revoked")?;
+        if current.account.as_uuid() != access.account
+            || repo.dir() != access.repo
+            || policy(&current) != access.policy
+        {
+            return Err("access revoked");
+        }
+        if current.owner == KeyOwner::Agent && current.kind == LibraryKind::Global {
+            let binding = Uuid::parse_str(&current.prefix).map_err(|_| "access revoked")?;
+            let updates = ref_updates(updates);
+            self.state
+                .run(move |host| {
+                    host.store().check_agent_proposal_limit(
+                        current.account,
+                        library,
+                        binding,
+                        &updates,
+                    )
+                })
+                .await
+                .map_err(|error| match error {
+                    rothcold_host_store::Error::Limit => {
+                        "proposal limit reached; close an existing proposal first"
+                    }
+                    _ => "unable to check proposals",
+                })?;
+        }
+        Ok(())
     }
 
     async fn received(&self, key: &str, access: &Access, updates: Vec<Update>) {
@@ -410,14 +448,7 @@ impl Authority for HostAuthority {
             .then(|| Uuid::parse_str(&current.prefix).ok())
             .flatten();
         let head = repo.head().await.ok().flatten().map(|h| h.to_string());
-        let updates: Vec<RefUpdate> = updates
-            .into_iter()
-            .map(|u| RefUpdate {
-                reference: u.reference,
-                old: u.old,
-                new: u.new,
-            })
-            .collect();
+        let updates = ref_updates(updates);
         let _ = self
             .state
             .run({

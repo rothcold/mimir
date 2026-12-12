@@ -574,6 +574,21 @@ impl Store {
         }))
     }
 
+    /// Checks whether proposal-ref updates fit the per-library pending-item limit. This is a
+    /// read-only pre-receive check; callers hold the library lock while checking and receiving.
+    pub fn check_agent_proposal_limit(
+        &mut self,
+        account: AccountId,
+        library: Uuid,
+        binding: Uuid,
+        updates: &[super::RefUpdate],
+    ) -> Result<()> {
+        self.knowledge_enabled()?;
+        self.transaction(account, |tx| {
+            check_proposal_capacity(tx, library, binding, updates)
+        })
+    }
+
     /// Opens Agent proposals for updates to its own `proposals/` refs in the global library,
     /// and closes items whose ref moved or was deleted. `head` is the formal commit then.
     pub fn record_agent_proposals(
@@ -586,6 +601,7 @@ impl Store {
     ) -> Result<()> {
         self.knowledge_enabled()?;
         self.transaction(account, |tx| {
+            check_proposal_capacity(tx, library, binding, updates)?;
             let prefix = format!("refs/heads/proposals/{binding}/");
             for update in updates.iter().filter(|u| u.reference.starts_with(&prefix)) {
                 let time = now();
@@ -596,12 +612,6 @@ impl Store {
                 let Some(new) = &update.new else { continue };
                 // An empty global library still shows the proposal; approving creates main.
                 let head = head.unwrap_or("");
-                let open: i64 = tx
-                    .query_one("SELECT count(*) FROM host_knowledge_pending WHERE library=$1 AND kind='proposal' AND state IN ('open','draft')", &[&library])?
-                    .get(0);
-                if open >= MAX_OPEN_PROPOSALS {
-                    continue;
-                }
                 tx.execute(
                     "INSERT INTO host_knowledge_pending (id,library,kind,origin,binding,reference,base,candidate,created_at,updated_at) VALUES ($1,$2,'proposal','agent',$3,$4,$5,$6,$7,$7) ON CONFLICT DO NOTHING",
                     &[&new_id()?, &library, &binding, &update.reference, &head, new, &time],
@@ -610,4 +620,37 @@ impl Store {
             Ok(())
         })
     }
+}
+
+fn check_proposal_capacity(
+    tx: &mut Transaction<'_>,
+    library: Uuid,
+    binding: Uuid,
+    updates: &[super::RefUpdate],
+) -> Result<()> {
+    let prefix = format!("refs/heads/proposals/{binding}/");
+    // A non-atomic push can fail a deletion independently, so never count it as space.
+    let new_references: Vec<&str> = updates
+        .iter()
+        .filter(|update| update.reference.starts_with(&prefix) && update.new.is_some())
+        .map(|update| update.reference.as_str())
+        .collect();
+    if new_references.is_empty() {
+        return Ok(());
+    }
+
+    let total: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM (
+                SELECT reference FROM host_knowledge_pending
+                 WHERE library=$1 AND kind='proposal' AND state IN ('open','draft')
+                UNION SELECT unnest($2::text[])
+            ) proposals",
+            &[&library, &new_references],
+        )?
+        .get(0);
+    if total > MAX_OPEN_PROPOSALS {
+        return Err(Error::Limit);
+    }
+    Ok(())
 }

@@ -1410,6 +1410,77 @@ fn noise_browses_searches_opens_moves_and_deletes_by_library_path_and_version() 
     Ok(())
 }
 
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn proposal_capacity_is_checked_before_any_git_ref_moves() -> io::Result<()> {
+    let host = KnowledgeHost::new()?;
+    let (_server, addr, ingress) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    let base = saved(request(
+        &mut owner,
+        edit(&library, None, vec![write("note.md", "base\n")]),
+    )?)?;
+    let (_, prefix) = paired_agent(ingress, &mut owner, &host.workspace.dsn)?;
+    let git = host.git("agent-ssh", AGENT_KEY)?;
+    let root = host.temp.path();
+    let url = KnowledgeHost::clone_url(&library);
+    git.ok(root, &["clone", "--quiet", &url, "copy"])?;
+    let copy = root.join("copy");
+    let refs = || {
+        git.ok(
+            &copy,
+            &["ls-remote", "--refs", "origin", &format!("{prefix}*")],
+        )
+    };
+    let pending = |owner: &mut super::Client| -> io::Result<usize> {
+        let Outcome::KnowledgePending { page } = request(
+            owner,
+            Request::KnowledgePending {
+                library: Some(library.clone()),
+                after: None,
+            },
+        )?
+        else {
+            return Err(io::Error::other("expected pending proposals"));
+        };
+        Ok(page.items.len())
+    };
+    std::fs::write(copy.join("note.md"), "first\n")?;
+    git.ok(&copy, &["commit", "-qam", "first"])?;
+    let batch: Vec<_> = (0..50).map(|i| format!("HEAD:{prefix}{i}")).collect();
+    let mut push = vec!["push", "--quiet", "origin"];
+    push.extend(batch.iter().map(String::as_str));
+    git.ok(&copy, &push)?;
+    let before = refs()?;
+    assert_eq!(before.lines().count(), 50);
+    assert_eq!(pending(&mut owner)?, 50);
+
+    // Reject the whole batch, including the valid update of an existing proposal.
+    std::fs::write(copy.join("note.md"), "second\n")?;
+    git.ok(&copy, &["commit", "-qam", "second"])?;
+    let extra = format!("HEAD:{prefix}extra");
+    let rejected = git.run(&copy, &["push", "origin", &batch[0], &extra])?;
+    assert!(
+        !rejected.status.success(),
+        "over-capacity proposal push succeeded"
+    );
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("proposal limit"));
+    assert_eq!(refs()?, before);
+    assert_eq!(pending(&mut owner)?, 50);
+    git.ok(&copy, &["push", "origin", &batch[0]])?;
+    assert_ne!(refs()?, before);
+    git.ok(&copy, &["push", "origin", &format!(":{prefix}0")])?;
+    assert_eq!(pending(&mut owner)?, 49);
+    git.ok(&copy, &["push", "origin", &extra])?;
+    assert_eq!(pending(&mut owner)?, 50);
+    assert_eq!(
+        library_head(&mut owner, &library)?.as_deref(),
+        Some(base.as_str())
+    );
+    Ok(())
+}
+
 // The service counts logical bytes, so sparse fixture files reach the real thresholds
 // without writing a GiB of synthetic data. Never put them in a Git object directory.
 fn disk_fixture(host: &KnowledgeHost, library: &str) -> io::Result<std::path::PathBuf> {
