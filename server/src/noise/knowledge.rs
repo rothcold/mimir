@@ -9,7 +9,7 @@ use rothcold_agent::{
         content, import,
         repo::{self, Edit, Identity, Merge, Oid, Repo},
         resolve::{self, Side},
-        runtime::{Knowledge, Preview, Purpose, preview_expiry},
+        runtime::{Knowledge, Preview, Purpose, SearchSource, preview_expiry},
     },
 };
 use rothcold_host_store::{
@@ -613,7 +613,7 @@ impl Ctx<'_> {
         };
         let _slot = self
             .knowledge
-            .search_slot(self.account())
+            .search_slot(self.account(), SearchSource::Device)
             .ok_or(HostedError::RateLimited)?;
         let deadline = tokio::time::Instant::now() + SEARCH_TIME;
         let folded: Vec<String> = terms.iter().map(|t| t.to_lowercase()).collect();

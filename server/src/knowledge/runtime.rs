@@ -77,11 +77,17 @@ pub struct Download {
     expires: Instant,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub enum SearchSource {
+    Device,
+    Agent,
+}
+
 #[derive(Default)]
 struct Searches {
     active: HashMap<Uuid, usize>,
     total: usize,
-    recent: HashMap<Uuid, Vec<Instant>>,
+    recent: HashMap<(Uuid, SearchSource), Vec<Instant>>,
 }
 
 pub struct SearchSlot {
@@ -298,11 +304,11 @@ impl Knowledge {
             .cloned()
     }
 
-    /// D12 search limits: per-account rate and concurrency, and a server-wide bound.
-    pub fn search_slot(&self, account: Uuid) -> Option<SearchSlot> {
+    /// D12: devices and the Agent have separate rates but share concurrency limits.
+    pub fn search_slot(&self, account: Uuid, source: SearchSource) -> Option<SearchSlot> {
         let mut searches = lock(&self.searches);
         let now = Instant::now();
-        let recent = searches.recent.entry(account).or_default();
+        let recent = searches.recent.entry((account, source)).or_default();
         recent.retain(|t| now.duration_since(*t) < SEARCH_WINDOW);
         if recent.len() >= SEARCHES_PER_MINUTE {
             return None;
@@ -637,11 +643,22 @@ mod tests {
     fn search_slots_limit_concurrency_per_account() -> Result<(), Box<dyn std::error::Error>> {
         let k = knowledge()?;
         let a = Uuid::from_u128(1);
-        let first = k.search_slot(a).ok_or("first")?;
-        let _second = k.search_slot(a).ok_or("second")?;
-        assert!(k.search_slot(a).is_none());
+        let first = k.search_slot(a, SearchSource::Device).ok_or("first")?;
+        let _second = k.search_slot(a, SearchSource::Agent).ok_or("second")?;
+        assert!(k.search_slot(a, SearchSource::Device).is_none());
+        assert!(k.search_slot(a, SearchSource::Agent).is_none());
+        let mut slots = Vec::new();
+        for account in 2..=7 {
+            slots.push(
+                k.search_slot(Uuid::from_u128(account), SearchSource::Device)
+                    .ok_or("global slot")?,
+            );
+        }
+        let other = Uuid::from_u128(8);
+        assert!(k.search_slot(other, SearchSource::Agent).is_none());
         drop(first);
-        assert!(k.search_slot(a).is_some());
+        assert!(k.search_slot(other, SearchSource::Agent).is_some());
+        assert!(k.search_slot(a, SearchSource::Device).is_some());
         Ok(())
     }
 }

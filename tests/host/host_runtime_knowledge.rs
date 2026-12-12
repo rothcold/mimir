@@ -1767,6 +1767,52 @@ fn git_receipt_loss_and_rotation_preserve_the_agent_commit_and_user_access() -> 
 
 #[test]
 #[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn devices_share_one_search_budget_separate_from_the_agent() -> io::Result<()> {
+    let host = KnowledgeHost::new()?;
+    let (_server, addr, ingress) = host.serve()?;
+    let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
+    let (mut second, _, _) = login(addr, host.pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    saved(request(
+        &mut owner,
+        edit(&library, None, vec![write("quota.md", "needle\n")]),
+    )?)?;
+    let agent = pair_agent(ingress, &mut owner, &host.workspace.dsn, AGENT_KEY)?;
+    let search = || Request::KnowledgeSearch {
+        library: Some(library.clone()),
+        query: "needle".into(),
+        after: None,
+    };
+    let start = std::time::Instant::now();
+    for _ in 0..60 {
+        assert!(matches!(
+            request(&mut owner, search())?,
+            Outcome::KnowledgeSearch { .. }
+        ));
+    }
+    denied(&mut second, search(), ErrorCode::RateLimited)?;
+    let agent_search = || {
+        super::integration(
+            ingress,
+            "knowledge",
+            &agent.token,
+            None,
+            json!({"op":"search", "library": library, "query":"needle"}),
+        )
+    };
+    for _ in 0..60 {
+        let (code, reply) = agent_search()?;
+        assert_eq!((code, &reply["status"]), (200, &json!("ok")));
+        assert_eq!(reply["results"].as_array().map(Vec::len), Some(1));
+    }
+    let (code, reply) = agent_search()?;
+    assert_eq!((code, &reply["status"]), (200, &json!("limit")));
+    assert!(start.elapsed() < std::time::Duration::from_secs(60));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
 fn knowledge_reads_follow_the_device_or_grant_and_cursors_expire_on_revocation() -> io::Result<()> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use rothcold_host_store::postgres::{Client as PgClient, NoTls};

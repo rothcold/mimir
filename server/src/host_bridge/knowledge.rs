@@ -7,7 +7,7 @@ use crate::{
     knowledge::{
         content,
         repo::{Oid, Repo},
-        runtime::Knowledge,
+        runtime::{Knowledge, SearchSource},
     },
 };
 use axum::{
@@ -462,7 +462,10 @@ impl Agent<'_> {
                 .map(|id| id.to_string())
                 .collect(),
         };
-        let Some(_slot) = self.knowledge.search_slot(ctx.account.as_uuid()) else {
+        let Some(_slot) = self
+            .knowledge
+            .search_slot(ctx.account.as_uuid(), SearchSource::Agent)
+        else {
             return Ok(json!({"status": "limit", "rule": "search rate"}));
         };
         let deadline = tokio::time::Instant::now() + SEARCH_TIME;
