@@ -67,6 +67,13 @@ pub struct Key {
     pub added_at: i64,
 }
 
+/// Result of checking one attachment at the requested library commit.
+pub enum AgentAttachment {
+    Forbidden,
+    NotIndexed,
+    Linked(rothcold_noise_protocol::Attachment),
+}
+
 /// What a Git key may do in one library; resolved again for every Git command and push.
 #[derive(Clone, Debug)]
 pub struct GitAccess {
@@ -581,19 +588,22 @@ impl Store {
         commit: &str,
         path: &str,
         id: Uuid,
-    ) -> Result<Option<(AccountId, rothcold_noise_protocol::Attachment)>> {
+    ) -> Result<AgentAttachment> {
         let token = crate::integration::verifier(b"integration-token", token)?;
         self.knowledge_enabled()?;
-        self.grant_transaction(&token, |tx, account| {
+        self.grant_transaction(&token, |tx, _| {
             let (generation, _, _) = crate::integration::grant(tx, &token)?;
             let access: bool = tx.query_one("SELECT access FROM host_knowledge_agent WHERE singleton", &[])?.get(0);
             let readable = tx
                 .query_opt("SELECT 1 FROM host_knowledge_libraries WHERE id=$1 AND (kind='global' OR (binding IS NOT NULL AND bound_generation=$2))", &[&library, &generation])?
                 .is_some();
             if !access || !readable {
-                return Ok(None);
+                return Ok(AgentAttachment::Forbidden);
             }
-            Ok(linked(tx, library, commit, path, Some(id))?.and_then(|mut found| found.pop()).map(|a| (account, a)))
+            Ok(match linked(tx, library, commit, path, Some(id))? {
+                None => AgentAttachment::NotIndexed,
+                Some(mut files) => files.pop().map_or(AgentAttachment::Forbidden, AgentAttachment::Linked),
+            })
         })
     }
 

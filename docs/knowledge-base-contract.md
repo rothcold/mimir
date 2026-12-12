@@ -50,7 +50,7 @@ B 的实测没有运行：本机没有 Docker 和 PostgreSQL，下载的 Postgre
 
 鉴权（与计划原文不同，用户已确认）：计划原写「按授权代次和连接鉴权」。固定 Hermes 可以在独立的工作进程中运行 cron 任务：`cron/scheduler.py` 的 `_launch_external_cron_worker` 启动 `python -m cron.scheduler --external-worker-file …`，见 `cron/worker_bootstrap.py`。这类进程没有 Gateway 中 adapter 的活连接。进程外发送现在用 `push_only` 连接（`hermes-adapter/mimir/adapter.py` 的 `standalone_send`），而 PRD 不允许纯推送连接访问知识库。如果在工作进程中新建普通连接，又会替换 Gateway 的连接，打断聊天。
 
-决定：知识库路由只用 `Authorization: Bearer <integration token>` 鉴权，检查当前授权代次和知识库访问状态，不要求连接 ID，也不要求 claim。工具在任一进程中都从 Hosted 配对存储读取令牌，与 `standalone_send` 相同，但不建立任何连接。这个令牌本来就是 Agent 的凭据，所以没有扩大信任边界。轮换或断开后令牌失效；收回知识库访问后结果为 `disabled`。
+决定：知识库路由只用 `Authorization: Bearer <integration token>` 鉴权，检查当前授权代次和知识库访问状态，不要求连接 ID，也不要求 claim。工具在任一进程中都从 Hosted 配对存储读取令牌，与 `standalone_send` 相同，但不建立任何连接。这个令牌本来就是 Agent 的凭据，所以没有扩大信任边界。轮换或断开后令牌失效；收回知识库访问后结果为 `disabled`。KB-10 按凭据验收：仅有 `push_only` 连接句柄不能读库，也不能作为 Noise 设备凭据。进程若另持有效 integration token，则按该 Agent 的当前授权读库，与是否已申请推送句柄无关。
 
 其他平台（用户已确认按 PRD 处理）：PRD 第 4 节规定当前 Agent 的所有任务继承知识库权限，不区分触发来源。所以操作者若在同一 Hermes profile 的其他平台（例如 Telegram 群）启用 `mimir_knowledge` 工具集，那里的消息也能触发知识库读取。服务端不检查 Hermes 的发起者。安装文档须说明这一点，只建议在 `platform_toolsets.mimir` 和 cron 中启用。
 

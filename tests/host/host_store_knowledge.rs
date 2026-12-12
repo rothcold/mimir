@@ -1418,6 +1418,7 @@ fn first_upgrade_reaches_each_workspace_kind_once_and_survives_interruptions() -
 
 #[test]
 fn attachments_are_readable_only_through_links_in_the_current_formal_commit() -> TestResult {
+    use rothcold_host_store::knowledge::AgentAttachment;
     let (config, mut store) = database()?;
     store.create_account("fixture-a", PASSWORD)?;
     store.install_pairing_schema()?;
@@ -1450,28 +1451,24 @@ fn attachments_are_readable_only_through_links_in_the_current_formal_commit() ->
     assert_eq!(staged.id, id.to_string());
     // Staged but not referenced: no read, even with the exact ID.
     store.rebuild_knowledge_links(scope.account(), global, Some("c1"), &[])?;
-    assert!(
-        store
-            .knowledge_agent_attachment(&token, global, "c1", "a.md", id)?
-            .is_none()
-    );
+    assert!(matches!(
+        store.knowledge_agent_attachment(&token, global, "c1", "a.md", id)?,
+        AgentAttachment::Forbidden
+    ));
     // Referenced from a.md in the formal commit: readable from that path only.
     store.rebuild_knowledge_links(scope.account(), global, Some("c2"), &[("a.md".into(), id)])?;
-    assert!(
-        store
-            .knowledge_agent_attachment(&token, global, "c2", "a.md", id)?
-            .is_some()
-    );
-    assert!(
-        store
-            .knowledge_agent_attachment(&token, global, "c2", "b.md", id)?
-            .is_none()
-    );
-    assert!(
-        store
-            .knowledge_agent_attachment(&token, global, "c1", "a.md", id)?
-            .is_none()
-    );
+    assert!(matches!(
+        store.knowledge_agent_attachment(&token, global, "c2", "a.md", id)?,
+        AgentAttachment::Linked(_)
+    ));
+    assert!(matches!(
+        store.knowledge_agent_attachment(&token, global, "c2", "b.md", id)?,
+        AgentAttachment::Forbidden
+    ));
+    assert!(matches!(
+        store.knowledge_agent_attachment(&token, global, "c1", "a.md", id)?,
+        AgentAttachment::NotIndexed
+    ));
     // A chat attachment or another library's ID never links.
     store.rebuild_knowledge_links(
         scope.account(),
@@ -1479,11 +1476,10 @@ fn attachments_are_readable_only_through_links_in_the_current_formal_commit() ->
         Some("c3"),
         &[("a.md".into(), Uuid::new_v4())],
     )?;
-    assert!(
-        store
-            .knowledge_agent_attachment(&token, global, "c3", "a.md", id)?
-            .is_none()
-    );
+    assert!(matches!(
+        store.knowledge_agent_attachment(&token, global, "c3", "a.md", id)?,
+        AgentAttachment::Forbidden
+    ));
     // Removed: kept 30 days for a Git restore, then purged; never-linked uploads go after 24 h.
     let mut db = config.connect(NoTls)?;
     let schema = format!("rothcold_ws_{}", scope.account().as_uuid().simple());
@@ -1524,11 +1520,10 @@ fn attachments_are_readable_only_through_links_in_the_current_formal_commit() ->
     )?;
     let agent = store.knowledge_agent(&scope)?;
     store.set_knowledge_access(&scope, &agent.generation, false)?;
-    assert!(
-        store
-            .knowledge_agent_attachment(&token, global, "c4", "a.md", other)?
-            .is_none()
-    );
+    assert!(matches!(
+        store.knowledge_agent_attachment(&token, global, "c4", "a.md", other)?,
+        AgentAttachment::Forbidden
+    ));
     Ok(())
 }
 
