@@ -105,6 +105,13 @@ platforms:
 platform_toolsets:
 YAML
     if "$knowledge"; then
+        # Verify the last pre-knowledge adapter with its own wheel allowlist, outside the profile.
+        legacy="$scratch/legacy"
+        mkdir "$legacy"
+        git archive --output="$legacy/source.tar" 970407e6b0402f9bcf7c578612b799f8a924b4d8 hermes-adapter script/stage_wheel.py
+        tar -xf "$legacy/source.tar" -C "$legacy"
+        script/uv build --offline --wheel --no-sources --out-dir "$legacy" "$legacy/hermes-adapter"
+        "$core/venv/bin/python" -B -I -S "$legacy/script/stage_wheel.py" "$legacy"/*.whl "$legacy/plugins"
         # Pairing starts after install; the knowledge tool appears only once the Host enables it.
         echo '  mimir: [mimir_workspace, mimir_knowledge]' >> "$scratch/profile/config.yaml"
     else

@@ -18,7 +18,13 @@ from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / g) for g in ('hermes', 'host')]
 
-from fixture_model import ANSWER, KNOWLEDGE_AGENT, KNOWLEDGE_BODY, KNOWLEDGE_GLOBAL, KNOWLEDGE_HINT  # noqa: E402
+from fixture_model import (  # noqa: E402
+    ANSWER,
+    KNOWLEDGE_AGENT,
+    KNOWLEDGE_BODY,
+    KNOWLEDGE_GLOBAL,
+    KNOWLEDGE_HINT,
+)
 from host_e2e import (  # noqa: E402
     CORE,
     PROFILE,
@@ -94,9 +100,10 @@ class KnowledgeSuite(Suite):
         return self.helper(name, code, json.dumps(list(calls)))
 
     def model_lines(self, prefix):
-        return [line for line in (SCRATCH / 'model.log').read_text().splitlines() if line.startswith(prefix)]
+        return [line for log in SCRATCH.glob('model*.log') for line in log.read_text().splitlines()
+                if line.startswith(prefix)]
 
-    def chat_turn(self, device, chat, text, answer=ANSWER):
+    def chat_turn(self, device, chat, text, answer: str | None = ANSWER):
         turn = self.turn(text)
         if chat is None:
             _, thread = device.start(turn)
@@ -190,7 +197,8 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         self.registered = time.monotonic()
         state = self.agent_state(device)
         _, agent = self.libraries(device)
-        fail_unless(state['access'] and agent is not None and state['library'] == agent['id'],
+        assert agent is not None, 'Pairing activated without an Agent library'
+        fail_unless(state['access'] and state['library'] == agent['id'],
                     'The approved pairing did not bind the new Agent library')
         public = (self.store / 'id_ed25519.pub').read_text().strip()
         fail_unless(public.startswith('ssh-ed25519 ') and self.git_auth(public), 'The registered key is not the profile key')
@@ -285,7 +293,7 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         self.git('push', '--quiet', 'origin', 'HEAD:main', cwd=work)
         head = self.git('rev-parse', 'HEAD', cwd=work).stdout.strip()
         _, owner_view = self.libraries(device)
-        fail_unless(owner_view['head'] == head, 'The owner does not see the Agent push')
+        fail_unless(owner_view is not None and owner_view['head'] == head, 'The owner does not see the Agent push')
         read = self.worker('worker-after-push', {'operation': 'read', 'library': agent['id'], 'path': KNOWLEDGE_AGENT})[0]
         fail_unless(read['commit'] == head and 'Written by the Agent' in read['text'], 'The Agent cannot read its push')
         self.git('clone', '--quiet', rows['global']['clone_url'], 'global')
@@ -306,7 +314,8 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         self.git('commit', '--quiet', '-am', 'Agent edit', cwd=work)
         late = self.git('push', 'origin', 'HEAD:main', cwd=work, check=False)
         _, owner_view = self.libraries(device)
-        fail_unless(late.returncode != 0 and owner_view['head'] == self.agent_commit, 'A stale Agent push replaced the owner edit')
+        fail_unless(late.returncode != 0 and owner_view is not None and owner_view['head'] == self.agent_commit,
+                    'A stale Agent push replaced the owner edit')
         ref = rows['agent']['branch_prefix'] + 'conflict'
         self.git('push', '--quiet', 'origin', f'HEAD:{ref}', cwd=work)
         staged = self.worker('worker-stage', {'operation': 'stage_conflict', 'library': agent['id'], 'ref': ref,
@@ -368,6 +377,52 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         print('Key regeneration: the old key stopped at once; the connected Gateway reported a new key for the same '
               'library without a restart.', flush=True)
 
+    def chat_without_knowledge(self, device, name):
+        hints = len(self.model_lines('knowledge hints'))
+        offered = len(self.model_lines('knowledge offered'))
+        with self.gateway_process(self.hermes, name, extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'}):
+            self.chat_turn(device, None, 'KNOWLEDGE_CHECK_TOOLS ' + self.word)
+        fail_unless(self.model_lines('knowledge offered')[offered:] == ['knowledge offered False'],
+                    f'{name}: the model must receive exactly one request without the knowledge tool')
+        fail_unless(len(self.model_lines('knowledge hints')) == hints, f'{name}: unexpected knowledge hint')
+
+    def offline_recovery(self, device):
+        state = self.agent_state(device)
+        old = (self.store / 'id_ed25519.pub').read_text().strip()
+        self.private_key_stays_in_profile()
+        (self.store / 'id_ed25519').unlink()
+        result = device.call('knowledge_regenerate_agent_key', generation=state['generation'])
+        fail_unless(result['type'] == 'ok' and self.git_auth(old) == '' and self.agent_state(device)['key'] == 'waiting',
+                    'Offline regeneration did not revoke the old key and wait for a new one')
+        # An older consumer must continue to receive ordinary turns, not a key control row.
+        current = PROFILE / 'plugins'
+        legacy = SCRATCH / 'legacy' / 'plugins'
+        parked = SCRATCH / 'current-plugins'
+        current.rename(parked)
+        legacy.rename(current)
+        try:
+            fail_unless(not (current / 'mimir' / 'knowledge.py').exists(), 'Expected the pre-knowledge wheel')
+            self.chat_without_knowledge(device, 'gateway-legacy')
+            fail_unless(self.agent_state(device)['key'] == 'waiting', 'A legacy consumer handled the key request')
+        finally:
+            current.rename(legacy)
+            parked.rename(current)
+        with self.gateway_process(self.hermes, 'gateway-recovery', extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'}):
+            wait_for(lambda: self.agent_state(device)['key'] == 'registered', 'offline key recovery', 60)
+            new = (self.store / 'id_ed25519.pub').read_text().strip()
+            after = self.agent_state(device)
+            fail_unless(new != old and self.git_auth(new) and not self.git_auth(old) and after['access']
+                        and after['library'] == state['library'], 'Lost-key recovery changed access or binding')
+            # Deliver the same control request to the installed adapter twice, without logging key material.
+            repeated = self.helper('key-repeated', 'from mimir.knowledge import key_store\n'
+                                   's = key_store()\nr = json.loads(s.request.read_text())["request_id"]\n'
+                                   'before = s.private.read_bytes()\npub = s.public.read_text().strip()\n'
+                                   'same = all(s.public_key_for(r) == pub and s.private.read_bytes() == before for _ in range(2))\n'
+                                   'print("RESULT " + json.dumps(same))')
+            fail_unless(repeated, 'A repeated key request changed the local key')
+        print('KB-04/16: the pre-knowledge adapter chatted with a pending regeneration. The current Gateway '
+              'replaced the lost key on the same binding and repeated requests reused the new key.', flush=True)
+
     def private_key_stays_in_profile(self):
         from cryptography.hazmat.primitives import serialization
 
@@ -389,6 +444,7 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
             self.network(keeper)
             env = self.host_environment()
             pin = self.account(env)
+            password = self.password
             with (process([SERVER], 'host', env=env), self.tls(), self.gateway_process(model, 'model'),
                   self.device(pin) as device):
                 with self.gateway_process(self.hermes, 'gateway', extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'}):
@@ -398,6 +454,15 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
                     self.background(device, chat, agent)
                     self.agent_git(device, public, agent)
                 self.reconnect_and_deny(device, public)
+                self.offline_recovery(device)
+            # Reuse the paired profile, including its previous capability cache, with the feature off.
+            self.password = password
+            env.pop('ROTHCOLD_HOST_KNOWLEDGE')
+            with (process([SERVER], 'host-disabled', env=env), self.tls(), self.gateway_process(model, 'model-disabled'),
+                  self.device(pin) as device):
+                fail_unless(CAPABILITY not in device.call('status')['capabilities'], 'Disabled Host advertised knowledge')
+                self.chat_without_knowledge(device, 'gateway-disabled')
+                print('KB-04: disabled Host, chat delivered without the tool or hint.', flush=True)
             self.private_key_stays_in_profile()
 
 

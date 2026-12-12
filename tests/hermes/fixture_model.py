@@ -65,6 +65,9 @@ class Handler(BaseHTTPRequestHandler):
         if 'WORKSPACE_FIXTURE' in text:
             return self.workspace(request, messages[user_index + 1:], text)
         print('completion requested', flush=True)
+        if 'KNOWLEDGE_CHECK_TOOLS' in text:
+            offered = any(t['function']['name'] == 'mimir_knowledge' for t in request.get('tools', []))
+            print(f'knowledge offered {offered}', flush=True)
         if any('rothcold-attachment-fixture.txt' in str(message.get('content', ''))
                for message in request.get('messages', []) if message.get('role') == 'user'):
             print('attachment reached model fixture', flush=True)
@@ -110,10 +113,12 @@ class Handler(BaseHTTPRequestHandler):
         if not results:
             return self.completion(None, stream=stream, tool=(0, {'operation': 'libraries'}), tool_name='mimir_knowledge')
         libraries = {row['kind']: row['id'] for row in results[0].get('libraries', [])}
+        word = re.search(r'kb[0-9a-f]{12}', text)
+        assert word is not None, 'Missing knowledge search term'
         steps = [
             {'operation': 'read', 'library': libraries.get('global', ''), 'path': KNOWLEDGE_GLOBAL},
             {'operation': 'read', 'library': libraries.get('agent', ''), 'path': KNOWLEDGE_AGENT},
-            {'operation': 'search', 'query': re.search(r'kb[0-9a-f]{12}', text)[0]},
+            {'operation': 'search', 'query': word[0]},
         ]
         if len(results) <= len(steps):
             return self.completion(None, stream=stream, tool=(len(results), steps[len(results) - 1]),
