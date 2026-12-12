@@ -570,8 +570,89 @@ async fn ask(socket: &Path, message: Message) -> io::Result<Reply> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_command;
+    use super::{Access, Authority, Service, Update, parse_command};
+    use std::{future::Future, path::PathBuf};
     use uuid::Uuid;
+
+    struct TestAuthority(std::sync::Arc<tokio::sync::Mutex<()>>);
+
+    impl Authority for TestAuthority {
+        async fn key(&self, _algorithm: &str, _key: &str) -> Option<String> {
+            None
+        }
+
+        async fn open(&self, _key: &str, _library: Uuid, _write: bool) -> Option<Access> {
+            None
+        }
+
+        fn write_lock(
+            &self,
+            _library: Uuid,
+        ) -> impl Future<Output = tokio::sync::OwnedMutexGuard<()>> + Send {
+            self.0.clone().lock_owned()
+        }
+
+        async fn recheck(&self, _key: &str, _access: &Access) -> bool {
+            false
+        }
+
+        async fn received(&self, _key: &str, _access: &Access, _updates: Vec<Update>) {}
+    }
+
+    fn make_service() -> (std::sync::Arc<Service<TestAuthority>>, tempfile::TempDir) {
+        let root =
+            tempfile::tempdir().unwrap_or_else(|error| panic!("temporary directory: {error}"));
+        let service = Service::new(
+            TestAuthority(std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+            root.path().join("socket"),
+            root.path().join("hooks"),
+            PathBuf::from("git"),
+        )
+        .unwrap_or_else(|error| panic!("could not create test service: {error}"));
+        (service, root)
+    }
+
+    #[tokio::test]
+    async fn git_sessions_enforce_account_global_and_identity_hourly_limits() {
+        let (service, _root) = make_service();
+        let account = Uuid::from_u128(1);
+        let mut account_slots = Vec::new();
+        for index in 0..4 {
+            account_slots.push(service.slot(account, &format!("ssh-key-account-{index}")));
+        }
+        assert!(account_slots.iter().all(Option::is_some));
+        assert!(service.slot(account, "ssh-key-account-overflow").is_none());
+        drop(account_slots);
+        assert!(service.slot(account, "ssh-key-account-released").is_some());
+
+        let mut global_slots = Vec::new();
+        for index in 0..32 {
+            let account = Uuid::from_u128(100 + index);
+            let key_id = format!("ssh-key-global-{index}");
+            let slot = service.slot(account, &key_id);
+            assert!(slot.is_some());
+            global_slots.push(slot);
+        }
+        assert!(
+            service
+                .slot(Uuid::from_u128(999), "ssh-key-global-overflow")
+                .is_none()
+        );
+        drop(global_slots);
+
+        let hourly_account = Uuid::from_u128(500);
+        for _ in 0..120 {
+            let slot = service.slot(hourly_account, "ssh-key-hourly");
+            assert!(slot.is_some());
+            drop(slot);
+        }
+        assert!(service.slot(hourly_account, "ssh-key-hourly").is_none());
+        assert!(
+            service
+                .slot(hourly_account, "ssh-key-hourly-other-identity")
+                .is_some()
+        );
+    }
 
     #[test]
     fn only_git_transport_commands_for_a_library_id_are_served() {

@@ -1050,3 +1050,45 @@ fn range(value: Option<&str>) -> Result<(u32, u32)> {
         count.parse().map_err(|_| Error::Git)?,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(count: usize, bytes: u64) -> BTreeMap<String, (Oid, u64)> {
+        let each = bytes / count as u64;
+        let remainder = bytes % count as u64;
+        (0..count)
+            .map(|index| {
+                (
+                    format!("file-{index:05}.txt"),
+                    (
+                        Oid::empty_tree(),
+                        each + u64::from((index as u64) < remainder),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn formal_tree_file_count_and_total_bytes_accept_boundary_and_reject_plus_one() {
+        assert_eq!(limits(&tree(content::MAX_FILES, 1)), Ok(()));
+        assert_eq!(limits(&tree(content::MAX_FILES + 1, 1)), Err(Error::Limit));
+
+        let at_bytes = tree(128, content::MAX_TREE_BYTES);
+        assert!(
+            at_bytes
+                .values()
+                .all(|(_, size)| *size <= content::MAX_FILE as u64)
+        );
+        assert_eq!(limits(&at_bytes), Ok(()));
+        let over_bytes = tree(129, content::MAX_TREE_BYTES + 1);
+        assert!(
+            over_bytes
+                .values()
+                .all(|(_, size)| *size <= content::MAX_FILE as u64)
+        );
+        assert_eq!(limits(&over_bytes), Err(Error::Limit));
+    }
+}

@@ -362,6 +362,9 @@ mod tests {
             .iter()
             .map(|(n, b)| (n.as_str(), b.as_slice()))
             .collect();
+        let exact = preview(&archive(&refs[..MAX_ENTRIES])?, &BTreeSet::new())
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(exact.added(), MAX_ENTRIES as u32);
         assert_eq!(
             preview(&archive(&refs)?, &BTreeSet::new()).err(),
             Some(Error::Limit)
@@ -380,6 +383,134 @@ mod tests {
             Some(Error::Limit)
         );
         Ok(())
+    }
+
+    fn stored_text_archive_with_size(target: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let empty: Vec<(String, Vec<u8>)> = (0..64)
+            .map(|index| (format!("f{index:02}.txt"), Vec::new()))
+            .collect();
+        let empty_refs: Vec<(&str, &[u8])> = empty
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        let overhead = archive(&empty_refs)?.len();
+        let payload = target
+            .checked_sub(overhead)
+            .ok_or("target below ZIP overhead")?;
+        let each = payload / empty.len();
+        let remainder = payload % empty.len();
+        if each > content::MAX_FILE || (each == content::MAX_FILE && remainder > 0) {
+            return Err("target requires files larger than the file limit".into());
+        }
+        let files: Vec<(String, Vec<u8>)> = empty
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| {
+                let size = each + usize::from(index < remainder);
+                (name.clone(), vec![b'x'; size])
+            })
+            .collect();
+        let refs: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        archive(&refs)
+    }
+
+    fn deflated_ascii_archive_with_sizes(
+        sizes: &[usize],
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut out = Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut out);
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(6));
+        let mut pattern = vec![0u8; 8192];
+        let mut state = 0x9e37_79b9_u32;
+        for byte in &mut pattern {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *byte = b' ' + (state % 95) as u8;
+        }
+        for (index, size) in sizes.iter().enumerate() {
+            zip.start_file(format!("f{index}.txt"), options)?;
+            let mut remaining = *size;
+            while remaining > 0 {
+                let count = remaining.min(pattern.len());
+                zip.write_all(&pattern[..count])?;
+                remaining -= count;
+            }
+        }
+        zip.finish()?;
+        Ok(out.into_inner())
+    }
+
+    #[test]
+    fn import_zip_archive_and_expansion_limits_accept_boundary_and_reject_plus_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let exact_archive = stored_text_archive_with_size(MAX_ARCHIVE as usize)?;
+        assert_eq!(exact_archive.len() as u64, MAX_ARCHIVE);
+        let exact_preview =
+            preview(&exact_archive, &BTreeSet::new()).map_err(|error| format!("{error:?}"))?;
+        assert_eq!(exact_preview.files.len(), 64);
+        assert_eq!(exact_preview.skipped(), 0);
+        assert!(
+            exact_preview
+                .files
+                .iter()
+                .all(|(_, text)| text.len() <= content::MAX_FILE)
+        );
+
+        let over_archive = stored_text_archive_with_size(MAX_ARCHIVE as usize + 1)?;
+        assert_eq!(over_archive.len() as u64, MAX_ARCHIVE + 1);
+        assert_eq!(
+            preview(&over_archive, &BTreeSet::new()).err(),
+            Some(Error::Limit)
+        );
+
+        let at_expanded = deflated_ascii_archive_with_sizes(&vec![content::MAX_FILE; 128])?;
+        assert!(at_expanded.len() as u64 <= MAX_ARCHIVE);
+        let at_preview =
+            preview(&at_expanded, &BTreeSet::new()).map_err(|error| format!("{error:?}"))?;
+        assert_eq!(at_preview.files.len(), 128);
+        assert_eq!(at_preview.skipped(), 0);
+        assert!(
+            at_preview
+                .files
+                .iter()
+                .all(|(_, text)| text.len() == content::MAX_FILE)
+        );
+
+        let mut over_sizes = vec![content::MAX_FILE; 128];
+        over_sizes.push(1);
+        let over_expanded = deflated_ascii_archive_with_sizes(&over_sizes)?;
+        assert_eq!(
+            preview(&over_expanded, &BTreeSet::new()).err(),
+            Some(Error::Limit)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_exactly_one_hundred_to_one() -> Result<(), Box<dyn std::error::Error>> {
+        // Measure the actual entry rather than assuming a specific Deflate encoding.
+        for compressed in 8..=64 {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file(
+                "ratio.txt",
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )?;
+            zip.write_all(&vec![b'a'; 100 * compressed])?;
+            let bytes = zip.finish()?.into_inner();
+            let mut archive = zip::ZipArchive::new(Cursor::new(&bytes))?;
+            if archive.by_index(0)?.compressed_size() == compressed as u64 {
+                let exact = preview(&bytes, &BTreeSet::new()).map_err(|e| format!("{e:?}"))?;
+                assert_eq!(exact.added(), 1);
+                return Ok(());
+            }
+        }
+        Err("could not construct a 100:1 entry".into())
     }
 
     #[test]

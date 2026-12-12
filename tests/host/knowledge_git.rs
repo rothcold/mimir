@@ -261,6 +261,194 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+fn synthetic_text(size: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    use std::io::Read as _;
+    let mut random = vec![0; size];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(random.into_iter().map(|byte| b'!' + byte % 90).collect())
+}
+
+fn incoming_pack_size(
+    h: &Harness,
+    work: &Path,
+    base: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let mut command = std::process::Command::new("git");
+    command
+        .current_dir(work)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").ok_or("PATH is unset")?)
+        .env("HOME", &h.root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["pack-objects", "--stdout", "--revs"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .ok_or("no pack-objects stdin")?
+        .write_all(format!("HEAD\n^{base}\n").as_bytes())?;
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err("git pack-objects failed".into());
+    }
+    Ok(output.stdout.len())
+}
+
+async fn create_empty_commits(h: &Harness, work: &Path, count: usize) -> Test {
+    let mut stream = String::new();
+    for i in 1..=count {
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{i}\nauthor Synthetic <synthetic@example.invalid> 0 +0000\ncommitter Synthetic <synthetic@example.invalid> 0 +0000\ndata 1\nx\n"
+        ));
+        if i == 1 {
+            stream.push_str("from refs/remotes/origin/main\n");
+        } else {
+            stream.push_str(&format!("from :{}\n", i - 1));
+        }
+        stream.push('\n');
+    }
+    let mut command = std::process::Command::new("git");
+    command
+        .current_dir(work)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").ok_or("PATH is unset")?)
+        .env("HOME", &h.root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .ok_or("no fast-import stdin")?
+        .write_all(stream.as_bytes())?;
+    let status = child.wait()?;
+    if !status.success() {
+        return Err("git fast-import failed".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn push_pack_size_limit_accepts_near_limit_and_rejects_over_limit() -> Test {
+    let h = Harness::start().await?;
+    let work = h.clone("user-key", h.global, "pack-limit").await?;
+    let before = h.head(h.global);
+    write(&work, "base.txt", b"base\n")?;
+    commit(&h, &work, "base").await?;
+    let seeded = h
+        .git(&work, "user-key", &["push", "--quiet", "origin", "main"])
+        .await?;
+    assert!(seeded.status.success(), "{}", stderr(&seeded));
+    let base = h.head(h.global).ok_or("no main after seed")?;
+
+    // Printable, high-entropy text keeps each file below 512 KiB while producing a pack near
+    // the 32 MiB receive limit. Report sizes only; generated content is never logged.
+    for i in 0..74 {
+        let path = format!("files/{i:03}.txt");
+        write(&work, &path, &synthetic_text(512 * 1024)?)?;
+    }
+    commit(&h, &work, "near pack limit").await?;
+    let accepted_pack_size = incoming_pack_size(&h, &work, &base)?;
+    assert!(accepted_pack_size < 32 * 1024 * 1024);
+    eprintln!("synthetic incoming pack below limit: {accepted_pack_size} bytes");
+    let accepted = h
+        .git(&work, "user-key", &["push", "--quiet", "origin", "main"])
+        .await?;
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    let accepted_local = h.git(&work, "user-key", &["rev-parse", "HEAD"]).await?;
+    assert!(accepted_local.status.success());
+    let accepted_local = String::from_utf8_lossy(&accepted_local.stdout)
+        .trim()
+        .to_owned();
+    let accepted_remote = h.head(h.global).ok_or("no main after successful push")?;
+    assert_eq!(accepted_remote, accepted_local);
+    assert_ne!(accepted_remote, base);
+
+    // Use a separate empty library so this one incoming pack exceeds 32 MiB while its
+    // resulting formal tree remains below the independent 64 MiB tree limit.
+    let rejected_h = Harness::start().await?;
+    let rejected_work = rejected_h
+        .clone("user-key", rejected_h.global, "over-pack-limit")
+        .await?;
+    write(&rejected_work, "base.txt", b"base\n")?;
+    commit(&rejected_h, &rejected_work, "base").await?;
+    let seed = rejected_h
+        .git(
+            &rejected_work,
+            "user-key",
+            &["push", "--quiet", "origin", "main"],
+        )
+        .await?;
+    assert!(seed.status.success(), "{}", stderr(&seed));
+    let rejected_base = rejected_h
+        .head(rejected_h.global)
+        .ok_or("no main after over-limit seed")?;
+    for i in 0..82 {
+        let path = format!("files/{i:03}.txt");
+        write(&rejected_work, &path, &synthetic_text(512 * 1024)?)?;
+    }
+    commit(&rejected_h, &rejected_work, "over pack limit").await?;
+    let rejected_pack_size = incoming_pack_size(&rejected_h, &rejected_work, &rejected_base)?;
+    eprintln!("synthetic incoming pack above-limit candidate: {rejected_pack_size} bytes");
+    assert!(rejected_pack_size > 32 * 1024 * 1024);
+    let rejected = rejected_h
+        .git(&rejected_work, "user-key", &["push", "origin", "main"])
+        .await?;
+    assert!(!rejected.status.success(), "over-limit push succeeded");
+    assert!(
+        stderr(&rejected).contains("pack exceeds maximum allowed size"),
+        "expected pack-size rejection, got: {}",
+        stderr(&rejected)
+    );
+    assert_eq!(
+        rejected_h.head(rejected_h.global).as_deref(),
+        Some(rejected_base.as_str())
+    );
+    assert_ne!(before, h.head(h.global));
+    Ok(())
+}
+
+#[tokio::test]
+async fn push_accepts_1000_new_commits_and_rejects_1001_atomically() -> Test {
+    let h = Harness::start().await?;
+    let work = h.clone("user-key", h.global, "commit-limit").await?;
+    let initial = h.head(h.global);
+    write(&work, "base.txt", b"base\n")?;
+    commit(&h, &work, "base").await?;
+    let base = h
+        .git(&work, "user-key", &["push", "--quiet", "origin", "main"])
+        .await?;
+    assert!(base.status.success(), "{}", stderr(&base));
+
+    create_empty_commits(&h, &work, 1000).await?;
+    let accepted = h
+        .git(&work, "user-key", &["push", "--quiet", "origin", "main"])
+        .await?;
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    let published = h.head(h.global).ok_or("no main after 1000 commits")?;
+    assert_ne!(initial.as_deref(), Some(published.as_str()));
+
+    create_empty_commits(&h, &work, 1001).await?;
+    let rejected = h
+        .git(&work, "user-key", &["push", "origin", "main"])
+        .await?;
+    assert!(!rejected.status.success(), "1001-commit push succeeded");
+    assert!(
+        stderr(&rejected).contains("more than 1000 new commits"),
+        "{}",
+        stderr(&rejected)
+    );
+    assert_eq!(h.head(h.global).as_deref(), Some(published.as_str()));
+    Ok(())
+}
+
 #[tokio::test]
 async fn user_pushes_text_and_invalid_pushes_are_rejected_whole() -> Test {
     let h = Harness::start().await?;
