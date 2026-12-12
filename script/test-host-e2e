@@ -37,7 +37,7 @@ node=''
 [ "$(uname -s)" = Linux ] || { echo 'Host E2E requires Linux network namespaces.' >&2; exit 1; }
 for command in bwrap docker ip nft nsenter openssl unshare timeout; do command -v "$command" >/dev/null; done
 if "$knowledge"; then
-    for command in git ssh-keygen; do command -v "$command" >/dev/null; done
+    for command in git ssh sshd ssh-keygen; do command -v "$command" >/dev/null; done
 fi
 for executable in "$binary" "$observer" "$core/venv/bin/python" "$core/venv/bin/hermes"; do
     test -x "$executable" || { echo "Missing executable: $executable" >&2; exit 1; }
@@ -113,7 +113,14 @@ YAML
         script/uv build --offline --wheel --no-sources --out-dir "$legacy" "$legacy/hermes-adapter"
         "$core/venv/bin/python" -B -I -S "$legacy/script/stage_wheel.py" "$legacy"/*.whl "$legacy/plugins"
         # Pairing starts after install; the knowledge tool appears only once the Host enables it.
-        echo '  mimir: [mimir_workspace, mimir_knowledge]' >> "$scratch/profile/config.yaml"
+        cat >> "$scratch/profile/config.yaml" <<'YAML'
+  mimir: [mimir_workspace, mimir_knowledge, terminal]
+  cron: [mimir_knowledge, terminal]
+  cli: [mimir_knowledge, terminal]
+kanban:
+  dispatch_in_gateway: true
+  dispatch_interval_seconds: 2
+YAML
     else
         echo '  mimir: [mimir_workspace]' >> "$scratch/profile/config.yaml"
     fi

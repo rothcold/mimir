@@ -1,19 +1,19 @@
 """Knowledge base with a real paired Hermes Gateway. Run only via script/test-host-e2e --knowledge.
 
-Covers the Gateway side of KB-04, KB-05 (read), KB-06 (Agent Git identity) and KB-14. Git runs
-through `git-auth` and its forced command on the Host's private socket, the same path sshd takes;
-real OpenSSH is covered by tests/host/knowledge_git.rs.
+The basic Git cases invoke git-auth and its forced command. Foreground, cron and Kanban tasks
+use OpenSSH with the original git-auth result, including after revocation.
 """
 import base64
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / g) for g in ('hermes', 'host')]
@@ -27,6 +27,7 @@ from fixture_model import (  # noqa: E402
 )
 from host_e2e import (  # noqa: E402
     CORE,
+    HOST_IP,
     PROFILE,
     ROOT,
     SCRATCH,
@@ -55,6 +56,7 @@ class KnowledgeSuite(Suite):
         self.word = 'kb' + secrets.token_hex(6)
         self.hermes = [str(CORE / 'venv' / 'bin' / 'hermes'), 'gateway', 'run']
         self.store = PROFILE / 'mimir' / 'knowledge'
+        self.log_canaries = [KNOWLEDGE_BODY.encode(), ATTACHMENT.strip(), b'BEGIN OPENSSH PRIVATE KEY']
 
     def host_environment(self):
         # Pairing needs the browser Origin; no Web process runs in this suite.
@@ -82,21 +84,22 @@ class KnowledgeSuite(Suite):
         self.release.touch()
 
     def helper(self, name, code, *args):
-        """Runs Python with the installed plugin inside the Hermes sandbox; returns its RESULT line."""
+        """Keep pairing codes and tool results out of process logs."""
         program = ('import json, sys\nfrom pathlib import Path\n'
-                   'sys.path.insert(0, str(Path("profile/plugins").resolve()))\n' + code)
+                   'sys.path.insert(0, str(Path("profile/plugins").resolve()))\n' + code +
+                   '\nwith Path("profile/helper-result").open("x") as f:\n    json.dump(result, f)')
         with self.gateway_process([sys.executable, '-B', '-c', program, *args], name) as child:
             status = child.wait(30)
-        log = (SCRATCH / f'{name}.log').read_text()
-        fail_unless(status == 0, f'{name} failed:\n{log}')
-        lines = [line for line in log.splitlines() if line.startswith('RESULT ')]
-        fail_unless(len(lines) == 1, f'{name} printed no result:\n{log}')
-        return json.loads(lines[0].removeprefix('RESULT '))
+        fail_unless(status == 0, f'{name} failed with exit code {status}')
+        result = PROFILE / 'helper-result'
+        data = json.loads(result.read_text())
+        result.unlink()
+        return data
 
     def worker(self, name, *calls):
         """A background worker: the plugin's tool handler with no chat, claim or connection."""
         code = ('from mimir import knowledge\n'
-                'print("RESULT " + json.dumps([json.loads(knowledge.invoke(c)) for c in json.loads(sys.argv[1])]))')
+                'result = [json.loads(knowledge.invoke(c)) for c in json.loads(sys.argv[1])]')
         return self.helper(name, code, json.dumps(list(calls)))
 
     def model_lines(self, prefix):
@@ -184,7 +187,8 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
                                        f'# Release\n\n{KNOWLEDGE_BODY} run the regression suite before {self.word}.\n')
         code = self.helper('pair-begin', 'import asyncio\nfrom mimir.pairing import PairStore\n'
                            '_, code = asyncio.run(PairStore(Path(sys.argv[1])).begin("Knowledge fixture"))\n'
-                           'print("RESULT " + json.dumps(code))', str(PROFILE))
+                           'result = code', str(PROFILE))
+        self.log_canaries.append(code.encode())
         fail_unless(not device.call('agent_connection')['bound'], 'A code alone granted access')
         preview = device.call('agent_pair_preview', user_code=code)
         choices = device.call('knowledge_pair_libraries', user_code=code)
@@ -195,6 +199,7 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         fail_unless(decided['type'] == 'ok', f'Approval with a new Agent library failed: {decided}')
         wait_for(lambda: self.agent_state(device)['key'] == 'registered', 'the Agent reported its Git public key', 90)
         self.registered = time.monotonic()
+        self.log_canaries.append(json.loads((PROFILE / 'mimir/state.json').read_text())['token'].encode())
         state = self.agent_state(device)
         _, agent = self.libraries(device)
         assert agent is not None, 'Pairing activated without an Agent library'
@@ -237,9 +242,9 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         report = json.loads(row['answer'])
         glob, agent = report['global'], report['agent']
         fail_unless(glob['status'] == 'ok' and self.word in glob['text'] and glob['commit'] == self.global_commit
-                    and glob['path'] == KNOWLEDGE_GLOBAL, f'Foreground read of the global library failed: {glob}')
+                    and glob['path'] == KNOWLEDGE_GLOBAL, 'Foreground read of the global library failed')
         fail_unless(agent['status'] == 'ok' and self.word in agent['text'] and agent['commit'] == self.agent_commit,
-                    f'Foreground read of the Agent library failed: {agent}')
+                    'Foreground read of the Agent library failed')
         fail_unless(any(hit['path'] == KNOWLEDGE_GLOBAL for hit in report['search']['results']),
                     'Search did not find the seeded file')
         kinds = sorted(lib['kind'] for lib in report['libraries']['libraries'])
@@ -253,6 +258,7 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
             'filename': 'evidence.txt', 'size': len(ATTACHMENT)})
         fail_unless(upload['type'] == 'upload_complete', f'Knowledge attachment upload failed: {upload}')
         attachment = upload['attachment']['id']
+        self.attachment = attachment
         linked = f'Evidence: [evidence](mimir://attachment/{attachment})\n'
         self.global_commit = self.save(device, glob['id'], 'guides/evidence.md', linked, base=self.global_commit)
         calls = [{'operation': 'read', 'library': glob['id'], 'path': KNOWLEDGE_GLOBAL},
@@ -269,13 +275,13 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         fail_unless(cached.is_relative_to(PROFILE) and cached.read_bytes() == ATTACHMENT, 'Attachment bytes differ')
         self.set_access(device, False)
         refused = self.worker('worker-revoked', *calls)
-        fail_unless(all(r.get('status') == 'disabled' for r in refused), f'Revoked reads were served: {refused}')
+        fail_unless(all(r.get('status') == 'disabled' for r in refused), 'Revoked reads were served')
         hints = len(self.model_lines('knowledge hints'))
         self.chat_turn(device, chat, 'Chat continues without knowledge ' + self.word)
         fail_unless(len(self.model_lines('knowledge hints')) == hints, 'A turn without knowledge access carried the hint')
         self.set_access(device, True)
         restored = self.worker('worker-restored', *calls)
-        fail_unless(all(r.get('status') == 'ok' for r in restored), f'Restored access did not read: {restored}')
+        fail_unless(all(r.get('status') == 'ok' for r in restored), 'Restored access did not read')
         print('KB-05: a background worker with no chat read both libraries and a linked attachment; revoking '
               'knowledge access refused every read while chat continued without the hint; restoring it read again.',
               flush=True)
@@ -284,6 +290,7 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         self.agent_transport(public)
         listing = self.worker('worker-libraries', {'operation': 'libraries'})[0]
         rows = {row['kind']: row for row in listing['libraries']}
+        self.prefix = rows['global']['branch_prefix']
         fail_unless(rows['agent']['clone_url'] == f'ssh://git@{GIT_AUTHORITY}/{agent["id"]}.git'
                     and 'core.sshCommand=' in rows['agent']['clone_command'], f'Unexpected clone command: {rows}')
         self.git('clone', '--quiet', rows['agent']['clone_url'], 'agent')
@@ -334,6 +341,106 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
               'lost to an owner edit was refused; stage_conflict kept it in a private ref and put it in front of the owner.',
               flush=True)
 
+    @contextmanager
+    def task_sshd(self, public):
+        # Keep the original forced command even after revocation, as on a reused SSH connection.
+        entry = self.git_auth(public)
+        fail_unless(entry.startswith('restrict,command='), 'Expected a restricted Agent Git identity')
+        keys = self.git_dir / 'authorized_keys'
+        keys.write_text(entry + '\n')
+        config = (ROOT / 'host-podman/git/sshd_config').read_text()
+        config = config.replace('Port 2222', f'Port 2222\nListenAddress {HOST_IP}')
+        config = config.replace('/etc/mimir-git/ssh_host_ed25519_key', str(self.git_dir / 'host_key'))
+        config = config.replace('AuthorizedKeysFile none', f'AuthorizedKeysFile {keys}')
+        path = self.git_dir / 'sshd_config'
+        path.write_text('\n'.join(line for line in config.splitlines() if not line.startswith('AuthorizedKeysCommand')) + '\n')
+        passwd = self.git_dir / 'passwd'
+        passwd.write_text(f'git:x:1000:1000:Git:{self.git_dir}:/bin/sh\n')
+        sshd = shutil.which('sshd')
+        assert sshd is not None
+        command = ['bwrap', '--unshare-user', '--uid', '1000', '--gid', '1000', '--unshare-pid', '--die-with-parent',
+                   '--ro-bind', '/', '/', '--tmpfs', os.environ['OWNER_HOME'], '--tmpfs', str(SCRATCH.parent), '--tmpfs', '/run',
+                   '--dev', '/dev', '--proc', '/proc', '--ro-bind', str(passwd), '/etc/passwd',
+                   '--ro-bind', str(self.git_dir), str(self.git_dir), '--ro-bind', str(SERVER), str(SERVER),
+                   '--chdir', str(self.git_dir), sshd, '-D', '-e', '-f', str(path)]
+        with process(command, 'git-entry') as child:
+            wait_for(lambda: 'Server listening on' in (SCRATCH / 'git-entry.log').read_text() or child.poll() is not None,
+                     'isolated SSH listener', 5)
+            fail_unless(child.poll() is None, 'The isolated SSH listener did not start')
+            control = self.store / 'control'
+            master = ['ssh', '-F', '/dev/null', '-MN', '-S', str(control), '-i', str(self.store / 'id_ed25519'),
+                      '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
+                      '-o', f'UserKnownHostsFile={self.store / "known_hosts"}', '-p', '2222', 'git@git.rothcold.test']
+            with self.gateway_process(master, 'ssh-master') as connection:
+                wait_for(control.is_socket, 'authenticated SSH control socket', 8)
+                yield
+                fail_unless(connection.poll() is None, 'Lost SSH connection during the task')
+            control.unlink(missing_ok=True)
+
+    def wait_for_task(self, device, marker):
+        # A real Gateway scheduler tick can take a minute, longer than the Noise idle timeout.
+        until = time.monotonic() + 100
+        while not self.model_lines(marker):
+            fail_unless(time.monotonic() < until, f'Timed out: {marker}')
+            device.call('status')
+            time.sleep(.5)
+
+    def task(self, device, name):
+        glob, agent = self.libraries(device)
+        assert agent is not None
+        task = {'name': name, 'agent': agent['id'], 'global': glob['id'], 'prefix': self.prefix,
+                'agent_commit': agent['head'], 'global_commit': glob['head'], 'attachment': self.attachment}
+        (PROFILE / 'knowledge-task.json').write_text(json.dumps(task))
+        cached = PROFILE / 'cache' / 'mimir-knowledge' / self.attachment
+        cached.unlink(missing_ok=True)
+        prompt = 'KNOWLEDGE_TASK ' + name
+        previous = {item['id'] for item in device.call('knowledge_pending', library=glob['id'])['page']['items']}
+        job = None
+        if name == 'foreground':
+            self.chat_turn(device, None, prompt)
+        elif name == 'kanban':
+            job = self.helper('kanban-create', 'from hermes_cli import kanban_db as kb\n'
+                              'from hermes_cli.kanban_db_connect import connect_closing\n'
+                              'kb.init_db()\nwith connect_closing() as db:\n'
+                              '    result = kb.create_task(db, title="Check references", body=sys.argv[1], assignee="default", '
+                              'created_by="fixture-planner", workspace_kind="scratch")', prompt)
+        else:
+            job = self.helper(name + '-create', 'from cron.jobs import create_job, trigger_job\n'
+                              'result = create_job(sys.argv[1], "in 60m", deliver="local", paused=True)["id"]\n'
+                              'assert trigger_job(result)', prompt)
+        marker = 'knowledge task ' + name
+        self.wait_for_task(device, marker + ' published')
+        fail_unless(cached.read_bytes() == ATTACHMENT, f'{name} did not download the attachment')
+        cached.unlink()
+        after, bound = self.libraries(device)
+        head = self.git('rev-parse', 'HEAD', cwd=PROFILE / f'{name}-agent').stdout.strip()
+        fail_unless(after['head'] == glob['head'] and bound is not None and bound['head'] == head != agent['head'],
+                    f'{name} changed global main or did not publish to the Agent library')
+        commit = device.call('knowledge_log', library=agent['id'])['page']['items'][0]
+        pending = device.call('knowledge_pending', library=glob['id'])['page']['items']
+        proposals = [item for item in pending if item['id'] not in previous]
+        fail_unless(commit['id'] == head and commit['pusher']['kind'] == 'agent' and len(proposals) == 1
+                    and proposals[0]['kind'] == 'proposal' and proposals[0]['origin']['kind'] == 'agent',
+                    f'{name} was not recorded as an Agent push and proposal')
+        if name != 'foreground':
+            assert job is not None
+            if name == 'rotation':
+                self.log_canaries.append(self.issue(device).encode())
+            else:
+                self.set_access(device, False)
+            (PROFILE / f'release-{name}').touch()
+            self.wait_for_task(device, marker + ' denied')
+            check = ('from hermes_cli.kanban_db_connect import connect_closing\nfrom hermes_cli.kanban_db import get_task\n'
+                     'with connect_closing() as db:\n    result = get_task(db, sys.argv[1]).status == "done"'
+                     if name == 'kanban' else 'from cron.jobs import get_job\nresult = get_job(sys.argv[1])["last_status"] == "ok"')
+            wait_for(lambda: self.helper(name + '-check', check, job), f'{name} completion', 20)
+            fail_unless(not cached.exists(), 'A revoked job downloaded the attachment')
+            if name != 'rotation':
+                self.set_access(device, True)
+            print(f'{name}: further reads, attachment, fetch and pushes over the same SSH connection refused.', flush=True)
+        print(f'KB-05/06: {name} task read both versions and the attachment, published only to its own library '
+              'and proposed a global change.', flush=True)
+
     def reconnect_and_deny(self, device, public):
         names = ('id_ed25519', 'id_ed25519.pub', 'request.json')
         before = {name: (self.store / name).read_bytes() for name in names}
@@ -359,6 +466,7 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
             self.chat_turn(device, chat, 'Still connected ' + self.word)
             print('KB-14: reconnect kept the key, the key request and the binding; a denied pairing changed nothing. '
                   'The owner opened the staged conflict while the Gateway was stopped.', flush=True)
+            self.private_key_stays_in_profile()
             self.regenerate(device, public, state)
 
     def regenerate(self, device, public, state):
@@ -418,7 +526,7 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
                                    's = key_store()\nr = json.loads(s.request.read_text())["request_id"]\n'
                                    'before = s.private.read_bytes()\npub = s.public.read_text().strip()\n'
                                    'same = all(s.public_key_for(r) == pub and s.private.read_bytes() == before for _ in range(2))\n'
-                                   'print("RESULT " + json.dumps(same))')
+                                   'result = same')
             fail_unless(repeated, 'A repeated key request changed the local key')
         print('KB-04/16: the pre-knowledge adapter chatted with a pending regeneration. The current Gateway '
               'replaced the lost key on the same binding and repeated requests reused the new key.', flush=True)
@@ -430,11 +538,17 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                                  serialization.NoEncryption())
         needles = (seed, seed.hex().encode(), base64.b64encode(seed).rstrip(b'='))
-        files = [p for root in (SCRATCH / 'host-data', self.git_dir) for p in root.rglob('*')
-                 if p.is_file() and not p.is_symlink()] + list(SCRATCH.glob('*.log'))
-        leaked = [str(p) for p in files if any(n in p.read_bytes() for n in needles)]
-        fail_unless(not leaked, f'The Agent private key left the profile: {leaked}')
-        print('The Agent private key stayed in the profile: not in Host data, Git storage or any log.', flush=True)
+        self.log_canaries.extend(needles)
+        for root in (SCRATCH / 'host-data', self.git_dir):
+            for path in root.rglob('*'):
+                if path.is_file() and not path.is_symlink():
+                    data = path.read_bytes()
+                    fail_unless(not any(n in data for n in needles), 'Private key in Host or Git data')
+        for path in SCRATCH.rglob('*.log*'):
+            if path.is_file() and not path.is_symlink():
+                data = path.read_bytes()
+                fail_unless(not any(n in data for n in self.log_canaries), f'Sensitive data in {path.name}')
+        print('Host and Git data contained no Agent key; process and profile logs contained no sensitive markers.', flush=True)
 
     def exercise(self):
         tls_certificate()
@@ -442,9 +556,16 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         model = [sys.executable, '-B', str(ROOT / 'tests' / 'hermes' / 'fixture_model.py')]
         with process(['unshare', '-n', 'sleep', '560'], 'hermes-netns') as keeper:
             self.network(keeper)
+            with (SCRATCH / 'hosts').open('a') as hosts:
+                hosts.write(f'{HOST_IP} git.rothcold.test\n')
+            run(*self.ns, 'nft', '-f', '-', input=f'''
+add rule inet host_e2e ingress ip saddr {HOST_IP} tcp sport 2222 tcp flags & (syn | ack) != syn accept
+add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport 2222 accept
+''', text=True)
             env = self.host_environment()
             pin = self.account(env)
             password = self.password
+            self.log_canaries.append(password.encode())
             with (process([SERVER], 'host', env=env), self.tls(), self.gateway_process(model, 'model'),
                   self.device(pin) as device):
                 with self.gateway_process(self.hermes, 'gateway', extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'}):
@@ -453,6 +574,10 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
                     self.foreground_reads(device)
                     self.background(device, chat, agent)
                     self.agent_git(device, public, agent)
+                    with self.task_sshd(public):
+                        self.task(device, 'foreground')
+                        self.task(device, 'kanban')
+                        self.task(device, 'cron')
                 self.reconnect_and_deny(device, public)
                 self.offline_recovery(device)
             # Reuse the paired profile, including its previous capability cache, with the feature off.
@@ -463,6 +588,15 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
                 fail_unless(CAPABILITY not in device.call('status')['capabilities'], 'Disabled Host advertised knowledge')
                 self.chat_without_knowledge(device, 'gateway-disabled')
                 print('KB-04: disabled Host, chat delivered without the tool or hint.', flush=True)
+            self.password = password
+            env['ROTHCOLD_HOST_KNOWLEDGE'] = '1'
+            public = (self.store / 'id_ed25519.pub').read_text().strip()
+            with (process([SERVER], 'host-rotation', env=env), self.tls(), self.gateway_process(model, 'model-rotation'),
+                  self.device(pin) as device, self.task_sshd(public),
+                  self.gateway_process(self.hermes, 'gateway-rotation', extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'})):
+                self.chat_turn(device, None, 'Before rotation ' + self.word)
+                self.task(device, 'rotation')
+                fail_unless(not self.git_auth(public), 'The old public key survived rotation')
             self.private_key_stays_in_profile()
 
 

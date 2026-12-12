@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shlex
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,6 +59,8 @@ class Handler(BaseHTTPRequestHandler):
         hints = sum(str(m.get('content')).count(KNOWLEDGE_HINT) for m in messages)
         if hints:
             print(f'knowledge hints {hints}', flush=True)
+        if 'KNOWLEDGE_TASK' in text:
+            return self.knowledge_task(request, messages[user_index + 1:])
         if 'KNOWLEDGE_FIXTURE' in text:
             return self.knowledge(request, messages[user_index + 1:], text)
         if KNOWLEDGE_BODY in json.dumps(messages):
@@ -127,6 +130,57 @@ class Handler(BaseHTTPRequestHandler):
         return self.completion(json.dumps({'libraries': results[0], 'global': results[1], 'agent': results[2],
                                            'search': results[3]}, ensure_ascii=False), stream=stream)
 
+    def knowledge_task(self, request, history):
+        profile = release.parent
+        task = json.loads((profile / 'knowledge-task.json').read_text())
+        name = task['name']
+        # Hermes may append a reminder after an error. Check the JSON tool result itself.
+        results = [json.JSONDecoder().raw_decode(m['content'])[0] for m in history if m['role'] == 'tool']
+        names = {t['function']['name'] for t in request.get('tools', [])}
+        stream = request.get('stream', False)
+        reads = [
+            {'operation': 'read', 'library': task['global'], 'path': KNOWLEDGE_GLOBAL},
+            {'operation': 'read', 'library': task['agent'], 'path': KNOWLEDGE_AGENT},
+            {'operation': 'attachment', 'library': task['global'], 'path': 'guides/evidence.md', 'id': task['attachment']},
+        ]
+        step = len(results)
+        print(f'knowledge task {name} step {step}', flush=True)
+        if step == 4:
+            for result, kind in zip(results[:2], ('global', 'agent'), strict=True):
+                assert result.get('commit') == task[kind + '_commit'] and KNOWLEDGE_BODY in result['text']
+            assert results[2].get('status') == 'ok' and results[2]['path'] == str(profile / 'cache' / 'mimir-knowledge' / task['attachment'])
+            assert results[3].get('exit_code') == 0 and 'Git checks passed' in results[3]['output']
+            print(f'knowledge task {name} published', flush=True)
+            if name != 'foreground':
+                until = time.monotonic() + 45
+                while not (profile / f'release-{name}').exists():
+                    if time.monotonic() >= until:
+                        return self.send_error(503)
+                    time.sleep(.05)
+        if step == 8:
+            for result in results[4:7]:
+                if name == 'rotation':
+                    assert result in ({'error': 'Mimir knowledge base did not answer. Retry later.'}, {'status': 'disabled'})
+                else:
+                    assert result == {'status': 'disabled'}
+            assert results[7].get('exit_code') == 0 and 'Git checks passed' in results[7]['output']
+            print(f'knowledge task {name} denied', flush=True)
+        if (step == 4 and name == 'foreground') or step >= 8:
+            if name == 'kanban' and step == 8:
+                return self.completion(None, stream=stream, tool=(step, {'summary': 'Knowledge checks passed.'}),
+                                       tool_name='kanban_complete')
+            return self.completion(ANSWER, stream=stream)
+        tool = 'mimir_knowledge'
+        if step % 4 == 3:
+            tool = 'terminal'
+            driver = Path(__file__).resolve().parents[1] / 'host' / 'knowledge_task_git.py'
+            command = shlex.join(['/usr/bin/python3', '-I', str(driver), str(profile), 'write' if step == 3 else 'denied'])
+            args = {'command': command, 'timeout': 60}
+        else:
+            args = reads[step % 4]
+        assert tool in names, f'{name}: missing {tool}'
+        return self.completion(None, stream=stream, tool=(step, args), tool_name=tool)
+
     def workspace(self, request, history, text):
         stream = request.get('stream', False)
         names = [t['function']['name'] for t in request.get('tools', [])]
@@ -189,12 +243,12 @@ class Handler(BaseHTTPRequestHandler):
             message['tool_calls'] = [dict(call, index=0) if stream else call]
             finish = 'tool_calls'
         if stream:
-            chunks = [dict(common, object='chat.completion.chunk', choices=[dict(index=0,delta=d,finish_reason=r)])
+            chunks = [dict(common, object='chat.completion.chunk', choices=[{'index': 0, 'delta': d, 'finish_reason': r}])
                       for d,r in [(message,None), ({},finish)]]
             self.respond(''.join('data: '+json.dumps(c)+'\n\n' for c in chunks)+'data: [DONE]\n\n', 'text/event-stream')
         else:
-            self.respond(dict(common, object='chat.completion', choices=[dict(index=0,message=message,finish_reason=finish)],
-                              usage=dict(prompt_tokens=10,completion_tokens=4,total_tokens=14)))
+            self.respond(dict(common, object='chat.completion', choices=[{'index': 0, 'message': message, 'finish_reason': finish}],
+                              usage={'prompt_tokens': 10, 'completion_tokens': 4, 'total_tokens': 14}))
 
 
 if __name__ == '__main__':
