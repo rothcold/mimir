@@ -207,6 +207,70 @@ fn agent_with_key(ingress: SocketAddr, owner: &mut Client, key: &str) -> io::Res
     Ok(token)
 }
 
+#[test]
+#[ignore = "requires script/test-host-knowledge disposable PG 17 and network namespace"]
+fn interrupted_global_upgrade_keeps_an_existing_repository() -> io::Result<()> {
+    let fixture = Knowledge::new("upgrade_rerun")?;
+    let workspace = &fixture.workspace;
+    let pin = workspace.pin()?;
+    workspace.administer(&["create-account", USERNAME], PASSWORD)?;
+    let (server, addr, _, _) = workspace.serve_with(fixture.command())?;
+    let (mut owner, _, _) = login(addr, pin, PASSWORD)?;
+    let library = global_library(&mut owner)?;
+    let text = "retained across interrupted upgrade\n";
+    let commit = save(&mut owner, &library, "existing.md", text)?;
+    drop((owner, server));
+
+    // Interrupt the global-library insert for a workspace without an Agent.
+    let mut db = fixture.db()?;
+    let account: Uuid = db
+        .query_one("SELECT id FROM rothcold_host.accounts", &[])
+        .map_err(io::Error::other)?
+        .get(0);
+    let other =
+        super::super::host_pg_schema::seed_password_account(&mut db, "new-workspace", account)
+            .map_err(io::Error::other)?;
+    let table = format!("rothcold_ws_{}.host_knowledge_libraries", other.simple());
+    db.batch_execute(&format!(
+        "ALTER TABLE {table} ADD CONSTRAINT stop_upgrade CHECK (kind <> 'global')"
+    ))
+    .map_err(io::Error::other)?;
+    assert!(!fixture.command().output()?.status.success());
+    db.batch_execute(&format!("ALTER TABLE {table} DROP CONSTRAINT stop_upgrade"))
+        .map_err(io::Error::other)?;
+    let (_running, addr, _, _) = workspace.serve_with(fixture.command())?;
+    let (mut owner, _, _) = login(addr, pin, PASSWORD)?;
+    assert_eq!(global_library(&mut owner)?, library);
+    let Outcome::KnowledgeFile {
+        commit: head,
+        text: body,
+        ..
+    } = request(
+        &mut owner,
+        Request::KnowledgeRead {
+            library,
+            path: "existing.md".into(),
+            commit: None,
+        },
+    )?
+    else {
+        return Err(io::Error::other(
+            "expected existing content after the rerun",
+        ));
+    };
+    assert_eq!(head, commit);
+    assert_eq!(body.as_deref(), Some(text));
+    let count: i64 = db
+        .query_one(
+            &format!("SELECT count(*) FROM {table} WHERE kind='global'"),
+            &[],
+        )
+        .map_err(io::Error::other)?
+        .get(0);
+    assert_eq!(count, 1);
+    Ok(())
+}
+
 // Use the deployment exclusions and a real, disposable local restic repository.
 fn backup_files(source: &Knowledge, staging: &Path) -> io::Result<PathBuf> {
     let restored = source.root.join("restored");
