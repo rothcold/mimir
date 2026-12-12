@@ -56,6 +56,7 @@ ATTACHMENT = KNOWLEDGE_ATTACHMENT
 CHECK_FN_TTL = 31
 INGRESS_AUDIT_FAILED = 'knowledge ingress audit failed'
 INGRESS_KEY_CHECKED = 'knowledge ingress public-key report checked'
+INGRESS_RETRY_CHECKED = 'knowledge ingress repeated key report matched'
 INGRESS_READ_CHECKED = 'knowledge ingress read checked'
 
 
@@ -104,7 +105,11 @@ def audit_connector_packet(packet):
         print(INGRESS_AUDIT_FAILED, flush=True)
         return
     if op == 'register_key':
-        print(INGRESS_KEY_CHECKED if is_public_key_report(decoded) else INGRESS_AUDIT_FAILED, flush=True)
+        if not is_public_key_report(decoded):
+            print(INGRESS_AUDIT_FAILED, flush=True)
+            return
+        print(INGRESS_KEY_CHECKED, flush=True)
+        return decoded
     elif op == 'read':
         print(INGRESS_READ_CHECKED, flush=True)
 
@@ -112,14 +117,25 @@ def audit_connector_packet(packet):
 def run_audited_ingress(args):
     import host_tls_ingress
 
-    # Inspect the one decrypted HTTP request the existing fixture forwards; do not change it.
+    address, port, backend, cert, key, ready, option = args
+    dropped = None
+    retry = Path(ready).name == 'ingress-ready'
+
     def inspect(packet):
+        nonlocal dropped, retry
         try:
-            audit_connector_packet(packet)
+            report = audit_connector_packet(packet)
         except (IndexError, AttributeError, TypeError, ValueError):
             print(INGRESS_AUDIT_FAILED, flush=True)
+            return
+        if report is not None and retry:
+            if dropped is None:
+                # Close before forwarding. The Host must reissue the unfulfilled key request.
+                dropped = report
+                raise ConnectionAbortedError
+            print(INGRESS_RETRY_CHECKED if dropped == report else INGRESS_AUDIT_FAILED, flush=True)
+            retry = False
 
-    address, port, backend, cert, key, ready, option = args
     fail_unless(option == '--connector-peer', 'The ingress audit requires the connector fixture')
     asyncio.run(host_tls_ingress.run(address, int(port), int(backend), cert, key, ready,
                                      connector_peer=True, audit=inspect))
@@ -582,10 +598,11 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
         fail_unless(commit['id'] == head and commit['pusher']['kind'] == 'agent' and len(proposals) == 1
                     and proposals[0]['kind'] == 'proposal' and proposals[0]['origin']['kind'] == 'agent',
                     f'{name} was not recorded as an Agent push and proposal')
+        grant = None
         if name != 'foreground':
             assert job is not None
             if name == 'rotation':
-                self.issue(device)  # The audited Noise client records the one-time grant.
+                grant = self.issue(device)
             else:
                 self.set_access(device, False)
             (PROFILE / f'release-{name}').touch()
@@ -600,6 +617,23 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
             print(f'{name}: further reads, attachment, fetch and pushes over the same SSH connection refused.', flush=True)
         print(f'KB-05/06: {name} task read both versions and the attachment, published only to its own library '
               'and proposed a global change.', flush=True)
+        return grant
+
+    def rotated_gateway(self, device, grant, public, previous):
+        with self.gateway_process(self.hermes, 'gateway-replacement', token=grant):
+            wait_for(lambda: self.agent_state(device)['key'] == 'registered', 'replacement key registration', 60)
+            self.remember_agent_key()
+            new = (self.store / 'id_ed25519.pub').read_text().strip()
+            glob, agent = self.libraries(device)
+            assert agent is not None
+            fail_unless(agent['id'] != previous and self.agent_state(device)['access'] and new != public
+                        and self.git_auth(new) and not self.git_auth(public), 'Wrong permissions after rotation')
+            self.agent_transport(new)
+            for library in (glob['id'], agent['id'], previous):
+                result = self.git('ls-remote', f'ssh://git@{GIT_AUTHORITY}/{library}.git', check=False)
+                fail_unless((result.returncode == 0) == (library != previous), 'Wrong repository access after rotation')
+            print('KB-13: replacement Gateway registered its own key, read global and new Agent repos, '
+                  'and was denied the previous Agent repo.', flush=True)
 
     def reconnect_and_deny(self, device, public):
         names = ('id_ed25519', 'id_ed25519.pub', 'request.json')
@@ -781,6 +815,8 @@ SSH_ORIGINAL_COMMAND="$last" exec $cmd
             lines = ingress.read_text(errors='replace').splitlines()
             fail_unless(INGRESS_KEY_CHECKED in lines and INGRESS_READ_CHECKED in lines,
                         'No decoded Gateway key report or knowledge read was audited')
+            fail_unless(lines.count(INGRESS_RETRY_CHECKED) == 1, 'No matching redelivered key report')
+            print('KB-15: the Gateway reused the request ID and public key after the first report was dropped.', flush=True)
         finally:
             # Asynchronous request handlers cannot fail this process by raising in their threads.
             # Read fixed verdicts after shutdown, even when another fixture check has failed.
@@ -839,12 +875,15 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport 2222 accept
             env['ROTHCOLD_HOST_KNOWLEDGE'] = '1'
             public = (self.store / 'id_ed25519.pub').read_text().strip()
             with (process([SERVER], 'host-rotation', env=env), self.tls(label='ingress-rotation', entrypoint=ingress),
-                  self.audited_model(model, 'model-rotation'),
-                  self.device(pin) as device, self.task_sshd(public),
-                  self.gateway_process(self.hermes, 'gateway-rotation', extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'})):
-                self.chat_turn(device, None, 'Before rotation ' + self.word)
-                self.task(device, 'rotation')
-                fail_unless(not self.git_auth(public), 'The old public key survived rotation')
+                  self.audited_model(model, 'model-rotation'), self.device(pin) as device):
+                previous = self.agent_state(device)['library']
+                with (self.task_sshd(public), self.gateway_process(self.hermes, 'gateway-rotation',
+                                                                   extra_env={'CUSTOM_API_KEY': 'synthetic-loopback-only'})):
+                    self.chat_turn(device, None, 'Before rotation ' + self.word)
+                    grant = self.task(device, 'rotation')
+                    fail_unless(not self.git_auth(public), 'The old public key survived rotation')
+                assert grant is not None
+                self.rotated_gateway(device, grant, public, previous)
 
 
 if __name__ == '__main__':
