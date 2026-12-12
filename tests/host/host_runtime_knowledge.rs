@@ -1984,7 +1984,14 @@ fn agent_attachment_budget_is_per_utc_day_and_survives_rotation_and_restart() ->
     use rothcold_host_store::postgres::{Client as PgClient, NoTls};
     const MIB: usize = 1024 * 1024;
     let host = KnowledgeHost::new()?;
-    let (server, addr, ingress) = host.serve()?;
+    let log = tempfile::tempfile()?;
+    let serve = || {
+        let stderr = log.try_clone()?;
+        host.serve_with(|command| {
+            command.stderr(stderr);
+        })
+    };
+    let (server, addr, ingress) = serve()?;
     let (mut owner, _, _) = login(addr, host.pin, PASSWORD)?;
     let library = global_library(&mut owner)?;
     let agent = pair_agent(ingress, &mut owner, &host.workspace.dsn, AGENT_KEY)?;
@@ -1997,9 +2004,11 @@ fn agent_attachment_budget_is_per_utc_day_and_survives_rotation_and_restart() ->
         mime: None,
     };
     denied(&mut owner, oversized, ErrorCode::Limit)?;
-    // A JSON number at the very end lets the real HTTP fixture check the complete body.
+    // A JSON string at the end checks the full transfer and acts as a log canary.
+    let marker = "synthetic-attachment-budget-content";
+    let quoted = format!("\"{marker}\"");
     let mut data = vec![b' '; 25 * MIB];
-    data[25 * MIB - 1] = b'7';
+    data[25 * MIB - quoted.len()..].copy_from_slice(quoted.as_bytes());
     let large = upload(&mut owner, &library, purpose, "large.txt", &data)?;
     let remainder = upload(
         &mut owner,
@@ -2028,9 +2037,9 @@ fn agent_attachment_budget_is_per_utc_day_and_survives_rotation_and_restart() ->
     };
     let start = std::time::Instant::now();
     for _ in 0..81 {
-        assert_eq!(get(ingress, &large)?, (200, json!(7)));
+        assert_eq!(get(ingress, &large)?, (200, json!(marker)));
     }
-    assert_eq!(get(ingress, &remainder)?, (200, json!(7)));
+    assert_eq!(get(ingress, &remainder)?, (200, json!(marker)));
     eprintln!("D12 attachment load: 2048 MiB in {:?}", start.elapsed());
     let exhausted = (429, json!({"status":"limit"}));
     assert_eq!(get(ingress, &byte)?, exhausted);
@@ -2045,7 +2054,7 @@ fn agent_attachment_budget_is_per_utc_day_and_survives_rotation_and_restart() ->
     )?;
     assert_eq!(get(ingress, &byte)?, exhausted);
     drop((owner, server));
-    let (_running, _, ingress) = host.serve()?;
+    let (running, _, ingress) = serve()?;
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let reply = get(ingress, &byte)?;
@@ -2071,7 +2080,11 @@ fn agent_attachment_budget_is_per_utc_day_and_survives_rotation_and_restart() ->
         .map_err(io::Error::other)?
         .get(0);
     assert_eq!(used, 1);
-    Ok(())
+    drop(running);
+    super::check_host_log(
+        log,
+        &[marker, &agent.token, &agent.connection, &large, &remainder],
+    )
 }
 
 // The shim gates only Repo::files for the armed fixture repository. Bash's bounded read

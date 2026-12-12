@@ -273,11 +273,21 @@ fn interrupted_global_upgrade_keeps_an_existing_repository() -> io::Result<()> {
     Ok(())
 }
 
+fn audited(command: &mut Command, markers: &[&str]) -> io::Result<Output> {
+    let result = command.output()?;
+    super::check_diagnostics(&result.stdout, markers);
+    super::check_diagnostics(&result.stderr, markers);
+    Ok(result)
+}
+
 // Use the deployment exclusions and a real, disposable local restic repository.
-fn backup_files(source: &Knowledge, staging: &Path) -> io::Result<PathBuf> {
+fn backup_files(source: &Knowledge, staging: &Path, markers: &[&str]) -> io::Result<PathBuf> {
     let restored = source.root.join("restored");
     let password = source.root.join("restic-password");
-    fs::write(&password, Uuid::new_v4().to_string())?;
+    let secret = Uuid::new_v4().to_string();
+    fs::write(&password, &secret)?;
+    let mut markers = markers.to_vec();
+    markers.push(&secret);
     let restic = || {
         let mut cmd = Command::new("restic");
         cmd.env_clear()
@@ -286,27 +296,36 @@ fn backup_files(source: &Knowledge, staging: &Path) -> io::Result<PathBuf> {
             .args(["--no-cache", "--quiet"]);
         cmd
     };
-    assert!(restic().arg("init").status()?.success());
+    assert!(audited(restic().arg("init"), &markers)?.status.success());
     assert!(
-        restic()
-            .args(["backup", "--exclude-file"])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../host-podman/bin/backup-excludes"))
-            .current_dir(&source.root)
-            .arg("workspace")
-            .arg(
-                staging
-                    .strip_prefix(&source.root)
-                    .map_err(io::Error::other)?
-            )
-            .status()?
-            .success()
+        audited(
+            restic()
+                .args(["backup", "--exclude-file"])
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../host-podman/bin/backup-excludes")
+                )
+                .current_dir(&source.root)
+                .arg("workspace")
+                .arg(
+                    staging
+                        .strip_prefix(&source.root)
+                        .map_err(io::Error::other)?
+                ),
+            &markers
+        )?
+        .status
+        .success()
     );
     assert!(
-        restic()
-            .args(["restore", "latest", "--target"])
-            .arg(&restored)
-            .status()?
-            .success()
+        audited(
+            restic()
+                .args(["restore", "latest", "--target"])
+                .arg(&restored),
+            &markers
+        )?
+        .status
+        .success()
     );
     Ok(restored)
 }
@@ -330,7 +349,13 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     super::super::host_pg_schema::seed_password_account(&mut db, OTHER, account)
         .map_err(io::Error::other)?;
     drop(db);
-    let (server, addr, ingress, _) = source.workspace.serve_with(source.command())?;
+    let log = tempfile::tempfile()?;
+    let serve = |fixture: &Knowledge| {
+        let mut command = fixture.command();
+        command.stderr(log.try_clone()?);
+        fixture.workspace.serve_with(command)
+    };
+    let (server, addr, ingress, _) = serve(&source)?;
     let other_owner = |addr| -> io::Result<Client> {
         let mut client = Client::connect(addr, pin)?;
         assert!(matches!(
@@ -404,14 +429,27 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     fs::DirBuilder::new().mode(0o700).create(&staging)?;
     let dump = staging.join("rothcold.pgdump");
     let stage = staging.join("knowledge");
+    let markers = [
+        token.as_str(),
+        "823741",
+        "second workspace",
+        "before dump",
+        "dismiss after dump",
+        "still pending",
+        "Synthetic reference",
+        "only in bundle",
+    ];
     assert!(
-        Command::new("pg_dump")
-            .env_clear()
-            .args(["--format=custom", "--no-owner", "--no-privileges", "--file"])
-            .arg(&dump)
-            .arg(&source.workspace.dsn)
-            .status()?
-            .success()
+        audited(
+            Command::new("pg_dump")
+                .env_clear()
+                .args(["--format=custom", "--no-owner", "--no-privileges", "--file"])
+                .arg(&dump)
+                .arg(&source.workspace.dsn),
+            &markers
+        )?
+        .status
+        .success()
     );
     let toc = Command::new("pg_restore")
         .env_clear()
@@ -433,27 +471,21 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
         return Err(io::Error::other("missing post-dump commit"));
     };
     let orphan = conflict(&mut owner, "only in bundle\n")?;
-    let snapshot = source
-        .command()
-        .args(["knowledge", "snapshot"])
-        .arg(&stage)
-        .output()?;
-    assert!(
-        snapshot.status.success(),
-        "snapshot failed: {}",
-        String::from_utf8_lossy(&snapshot.stderr)
-    );
+    let snapshot = audited(
+        source.command().args(["knowledge", "snapshot"]).arg(&stage),
+        &markers,
+    )?;
+    assert!(snapshot.status.success(), "snapshot failed");
     for key in [USER_KEY, AGENT_KEY] {
         assert!(!source.git_auth(key)?.is_empty());
     }
     assert!(
-        !source
-            .command()
-            .args(["knowledge", "restore"])
-            .arg(&stage)
-            .output()?
-            .status
-            .success()
+        !audited(
+            source.command().args(["knowledge", "restore"]).arg(&stage),
+            &markers
+        )?
+        .status
+        .success()
     );
     // A revocation after the dump must survive even though neither change is in the dump.
     request(&mut owner, Request::KnowledgeRemoveKey { id: key.id })?;
@@ -469,7 +501,7 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     for key in [USER_KEY, AGENT_KEY] {
         assert!(source.git_auth(key)?.is_empty());
     }
-    let recovered = backup_files(&source, &staging)?;
+    let recovered = backup_files(&source, &staging, &markers)?;
     let backup_data = recovered.join("workspace");
     let dump = recovered.join("backup-staging/rothcold.pgdump");
     let stage = recovered.join("backup-staging/knowledge");
@@ -480,18 +512,21 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     let load = || -> io::Result<Knowledge> {
         let target = Knowledge::new("snapshot_restore")?;
         assert!(
-            Command::new("pg_restore")
-                .env_clear()
-                .args([
-                    "--exit-on-error",
-                    "--no-owner",
-                    "--no-privileges",
-                    "--dbname"
-                ])
-                .arg(&target.workspace.dsn)
-                .arg(&dump)
-                .status()?
-                .success()
+            audited(
+                Command::new("pg_restore")
+                    .env_clear()
+                    .args([
+                        "--exit-on-error",
+                        "--no-owner",
+                        "--no-privileges",
+                        "--dbname"
+                    ])
+                    .arg(&target.workspace.dsn)
+                    .arg(&dump),
+                &markers
+            )?
+            .status
+            .success()
         );
         assert!(
             Command::new("cp")
@@ -506,11 +541,10 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     };
     let target = load()?;
     let restore = || {
-        target
-            .command()
-            .args(["knowledge", "restore"])
-            .arg(&stage)
-            .output()
+        audited(
+            target.command().args(["knowledge", "restore"]).arg(&stage),
+            &markers,
+        )
     };
     let bundle = stage.join(format!("{account}-{library}.bundle"));
     let bytes = fs::read(&bundle)?;
@@ -540,7 +574,7 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     fs::write(&manifest, original)?;
     fs::write(&bundle, b"incomplete")?;
     assert!(!restore()?.status.success());
-    let blocked = target.command().output()?;
+    let blocked = audited(&mut target.command(), &markers)?;
     assert!(
         !blocked.status.success()
             && String::from_utf8_lossy(&blocked.stderr).contains("Complete the knowledge restore")
@@ -574,11 +608,7 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     db.batch_execute(&format!("ALTER TABLE {links} DROP CONSTRAINT stop_restore"))
         .map_err(io::Error::other)?;
     let restored = restore()?;
-    assert!(
-        restored.status.success(),
-        "restore failed: {}",
-        String::from_utf8_lossy(&restored.stderr)
-    );
+    assert!(restored.status.success(), "restore failed");
     let indexed: String = db
         .query_one(
             &format!("SELECT commit_id FROM {links} WHERE ready AND library=$1"),
@@ -603,7 +633,7 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     let refs = String::from_utf8_lossy(&refs.stdout);
     assert!(refs.contains(&format!("refs/mimir/pending/{keep}")));
     assert!(!refs.contains(&orphan));
-    let (running, addr, ingress, _) = target.workspace.serve_with(target.command())?;
+    let (running, addr, ingress, _) = serve(&target)?;
     for key in [USER_KEY, AGENT_KEY] {
         assert!(target.git_auth(key)?.is_empty());
     }
@@ -687,14 +717,14 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
     drop((owner, server));
     let deleted = load()?;
     assert!(
-        deleted
-            .command()
-            .args(["knowledge", "restore"])
-            .arg(&stage)
-            .status()?
-            .success()
+        audited(
+            deleted.command().args(["knowledge", "restore"]).arg(&stage),
+            &markers
+        )?
+        .status
+        .success()
     );
-    let (_running, addr, ingress, _) = deleted.workspace.serve_with(deleted.command())?;
+    let (running, addr, ingress, _) = serve(&deleted)?;
     let mut other = other_owner(addr)?;
     assert!(
         matches!(request(&mut other, Request::KnowledgeRead { library: other_library, path: "reference.md".into(), commit: None })?, Outcome::KnowledgeFile {commit, ..} if commit==other_commit)
@@ -724,7 +754,8 @@ fn explicit_restore_checks_the_bundle_and_ledger_before_serving() -> io::Result<
         .0,
         401
     );
-    Ok(())
+    drop((other, running));
+    super::check_host_log(log, &markers)
 }
 
 struct LiveGitConnection {

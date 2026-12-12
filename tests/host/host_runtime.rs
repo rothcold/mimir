@@ -26,6 +26,29 @@ mod knowledge;
 #[path = "host_runtime_release.rs"]
 mod release;
 
+fn check_diagnostics(data: &[u8], markers: &[&str]) {
+    for marker in [PASSWORD, "PRIVATE KEY-----", "openssh-key-v1"]
+        .iter()
+        .chain(markers)
+    {
+        assert!(
+            !data
+                .windows(marker.len())
+                .any(|part| part == marker.as_bytes()),
+            "sensitive marker in Hosted fixture diagnostics"
+        );
+    }
+}
+
+fn check_host_log(mut file: fs::File, markers: &[&str]) -> io::Result<()> {
+    use std::io::Seek;
+    file.rewind()?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    check_diagnostics(&data, markers);
+    Ok(())
+}
+
 const USERNAME: &str = "fixture-owner";
 const PASSWORD: &str = "a synthetic fixture password (before reset)";
 const REPLACEMENT: &str = "a synthetic fixture password (after reset)";
