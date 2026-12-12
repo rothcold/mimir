@@ -29,10 +29,10 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -m 777 "$scratch/socket"
 container=$(docker run -d --pull=never --network none --name "rothcold-knowledge-${scratch##*.}" \
-    --mount "type=bind,source=$scratch/socket,target=/var/run/postgresql" \
-    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses=)
+    --mount "type=bind,source=$scratch/socket,target=/pg" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses= -c unix_socket_directories=/var/run/postgresql,/pg)
 for attempt in $(seq 1 60); do
-    if [ -S "$scratch/socket/.s.PGSQL.5432" ] && docker exec "$container" pg_isready -q -U postgres && \
+    if [ -S "$scratch/socket/.s.PGSQL.5432" ] && docker exec "$container" pg_isready -q -h /pg -U postgres && \
         docker exec "$container" sh -c 'test "$(cat /proc/1/comm)" = postgres'; then break; fi
     if [ "$attempt" -eq 60 ]; then echo 'Disposable PostgreSQL did not start' >&2; exit 1; fi
     sleep 1
@@ -40,7 +40,8 @@ done
 ROTHCOLD_HOST_TEST_PG_SOCKET="$scratch/socket" \
     cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --test host-store-pg -- knowledge::
 export ROTHCOLD_HOST_RUNTIME_TEST_PG_SOCKET="$scratch/socket"
-export ROTHCOLD_HOST_RUNTIME_TEST_NETNS="$(readlink /proc/self/ns/net)"
+ROTHCOLD_HOST_RUNTIME_TEST_NETNS=$(readlink /proc/self/ns/net)
+export ROTHCOLD_HOST_RUNTIME_TEST_NETNS
 timeout 300 unshare -Urn sh -ec '
     ip link set lo up
     exec cargo test --locked --offline --manifest-path server/Cargo.toml --test noise-v1 -- host_runtime::knowledge:: --ignored
