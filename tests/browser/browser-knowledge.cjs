@@ -54,6 +54,9 @@ async function browserPage(t, options) {
 const calls = (page, type) =>
   page.evaluate((type) => window.knowledgeFixture.calls.filter((call) => call.type === type), type);
 
+const rejectNextQuotaRequest = (page, type, code = 'limit') =>
+  page.evaluate((error) => { window.knowledgeFixture.nextQuotaError = error; }, { type, code });
+
 async function shot(page, name) {
   if (!process.env.SHOTS) return;
   await mkdir(process.env.SHOTS, { recursive: true });
@@ -62,6 +65,10 @@ async function shot(page, name) {
 
 async function openReadme(page) {
   await page.goto(origin);
+  await openReadmeFromLibraries(page);
+}
+
+async function openReadmeFromLibraries(page) {
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
   await page.getByRole('button', { name: 'work/', exact: true }).click();
   await page.getByRole('button', { name: 'README.md', exact: true }).click();
@@ -81,6 +88,59 @@ test('libraries separate Global, the bound Agent library and unbound ones', asyn
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await shot(page, `knowledge-libraries-390-${colorScheme}`);
   }
+});
+
+test('search shows distinct timeout and rate limits and preserves the query for retry', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  const search = page.getByRole('region', { name: 'Search', exact: true });
+  const query = search.getByRole('searchbox', { name: 'Search words' });
+  const submit = search.getByRole('button', { name: 'Search', exact: true });
+  await query.fill('release');
+  for (const [code, message] of [
+    ['limit', 'The search took too long. Use more specific words.'],
+    ['rate_limited', 'Too many searches. Wait a moment and try again.'],
+  ]) {
+    await rejectNextQuotaRequest(page, 'knowledge_search', code);
+    await submit.click();
+    await search.getByRole('alert').filter({ hasText: message }).waitFor();
+    assert.equal(await query.inputValue(), 'release');
+    assert.equal(await search.getByRole('status').count(), 0);
+  }
+  await submit.click();
+  await search.getByRole('status').filter({ hasText: '2 results' }).waitFor();
+  assert.equal(await search.getByRole('alert').count(), 0);
+  assert.deepEqual((await calls(page, 'knowledge_search')).map((call) => call.fields.query), [
+    'release', 'release', 'release',
+  ]);
+});
+
+test('a save rejected by a limit is not published and its draft survives reopening', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
+  await openReadme(page);
+  await page.getByText('Published · commit 1111111', { exact: true }).waitFor();
+  const draft = '# Release work\n\nKeep this draft.\n';
+  const editor = page.locator('#knowledge-text');
+  await editor.fill(draft);
+  await rejectNextQuotaRequest(page, 'knowledge_save');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: 'Workspace limit exceeded Nothing was published.' }).waitFor();
+  await shot(page, 'knowledge-save-limit-1280');
+  await page.getByText('Unpublished', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Published · commit 2222222', { exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Retry save' }).count(), 0);
+  assert.equal(await editor.inputValue(), draft);
+  assert.equal((await calls(page, 'knowledge_save')).length, 1);
+
+  await page.getByRole('button', { name: '← All libraries', exact: true }).click();
+  await openReadmeFromLibraries(page);
+  assert.equal(await editor.inputValue(), draft);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('Published · commit 2222222', { exact: true }).waitFor();
+  const [rejected, saved] = await calls(page, 'knowledge_save');
+  assert.notEqual(saved.fields.request, rejected.fields.request);
+  assert.deepEqual(saved.fields.changes, rejected.fields.changes);
 });
 
 test('an explicit save sends one request; a lost receipt retries the same request ID', async (t) => {
@@ -147,6 +207,24 @@ test('Settings 10 rejects private keys in the browser and adds a public key', as
   await shot(page, 'knowledge-git-keys-390');
 });
 
+test('Settings 10 reports a public key limit without adding the rejected key', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 390, height: 844 } });
+  await page.goto(`${origin}/?view=keys`);
+  const input = page.getByLabel('Public key', { exact: true });
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA quota@example.invalid';
+  await page.getByText('1 of 10', { exact: true }).waitFor();
+  await input.fill(key);
+  await rejectNextQuotaRequest(page, 'knowledge_add_key');
+  await page.getByRole('button', { name: 'Add key', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: 'You can add up to 10 keys. Remove one first.' }).waitFor();
+  assert.equal(await page.locator('#git-public-key').inputValue(), key);
+  await shot(page, 'knowledge-key-limit-390');
+  assert.equal(await page.getByText('1 of 10', { exact: true }).isVisible(), true);
+  assert.equal(await page.getByText('quota@example.invalid', { exact: true }).count(), 0);
+  const [rejected] = await calls(page, 'knowledge_add_key');
+  assert.equal(rejected.fields.public_key, key);
+});
+
 test('pairing requires a library choice and confirms replacing a bound one', async (t) => {
   const { page } = await browserPage(t, { viewport: { width: 1280, height: 900 } });
   await page.goto(`${origin}/?view=pair`);
@@ -181,6 +259,28 @@ test('an import preview confirms once or cancels without a write', async (t) => 
   assert.equal(confirms.length, 1);
   assert.equal(confirms[0].fields.preview, 'preview-1');
   assert.deepEqual(await calls(page, 'knowledge_import_cancel'), []);
+});
+
+test('an import limit does not report success or discard the reviewed preview', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await page.locator('#knowledge-zip').setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+  const confirm = page.getByRole('button', { name: 'Confirm import' });
+  await confirm.waitFor();
+  await rejectNextQuotaRequest(page, 'knowledge_import_confirm');
+  await confirm.click();
+  await page.getByRole('alert').filter({ hasText: 'Workspace limit exceeded' }).waitFor();
+  assert.equal(await page.getByText('Imported as one commit').count(), 0);
+  assert.equal(await page.getByText('2 text files').isVisible(), true);
+  const [rejected] = await calls(page, 'knowledge_import_confirm');
+  assert.equal(rejected.fields.preview, 'preview-1');
+
+  await confirm.click();
+  await page.getByText('Imported as one commit').waitFor();
+  const [, confirmed] = await calls(page, 'knowledge_import_confirm');
+  assert.equal(confirmed.fields.preview, rejected.fields.preview);
+  assert.notEqual(confirmed.fields.request, rejected.fields.request);
 });
 
 const debugLines = (line5, line10) =>

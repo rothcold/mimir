@@ -62,8 +62,17 @@ const previewCommits = [
 	"5555555555555555555555555555555555555555",
 	"6666666666666666666666666666666666666666",
 ];
+type QuotaError = {
+	type:
+		| "knowledge_search"
+		| "knowledge_save"
+		| "knowledge_import_confirm"
+		| "knowledge_add_key";
+	code: "limit" | "rate_limited";
+};
 const fixture = {
 	calls: [] as { type: string; fields: object }[],
+	nextQuotaError: undefined as QuotaError | undefined,
 	drafts: new Map<string, Record<string, unknown>>(),
 	current: c2,
 	previews: 0,
@@ -94,6 +103,16 @@ function draft(path: string) {
 async function knowledge(type: string, fields: Record<string, unknown>) {
 	fixture.calls.push({ type, fields });
 	await new Promise((resolve) => setTimeout(resolve, 30));
+	const quotaError = fixture.nextQuotaError;
+	if (quotaError?.type === type) {
+		fixture.nextQuotaError = undefined;
+		throw new NoiseError(
+			quotaError.code,
+			quotaError.code === "limit"
+				? "Workspace limit exceeded"
+				: "Try again later",
+		);
+	}
 	switch (type) {
 		case "knowledge_libraries":
 			return {
