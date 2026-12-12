@@ -8,6 +8,7 @@ use postgres::Transaction;
 use uuid::Uuid;
 
 pub mod agent;
+pub mod backup;
 
 pub const MAX_USER_KEYS: i64 = 10;
 pub const MAX_OPEN_CONFLICTS: i64 = 20;

@@ -26,6 +26,9 @@ mod invites;
 #[path = "host_store_knowledge.rs"]
 mod knowledge;
 
+#[path = "host_store_backup.rs"]
+mod backup;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn new_database() -> TestResult<Config> {

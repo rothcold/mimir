@@ -45,6 +45,8 @@ PRD 用公钥识别用户和 Agent，所以用 SSH 传输。比较四个选项�
 - 路径：`<data>/workspaces/<账号 UUID>/knowledge/<库 UUID>.git`，裸仓库。迁移来的所有者账号也使用这个路径，不放进 `data/attachments/`。阶段 R 修改删号逻辑，让它对该账号也删除 `workspaces/<账号 UUID>/`。
 - 只有服务端进程写仓库（D1 选 B 时成立）。每座库有一把进程内锁，ref 更新和备份快照都持有它。
 - 备份：restic 在推送进行中复制仓库，可能得到 ref 指向未复制对象的坏仓库。restic 排除 `workspaces/*/knowledge/`；在 `pg_dump` 之后运行 `rothcold-agent knowledge snapshot <staging>`，逐库持锁写 `git bundle create --all`，再由 restic 备份 staging。这样每座库内部一致，且仓库快照不早于数据库快照。
+- 恢复识别（2026-12-12，用户确认）：采用显式恢复。运行中的服务逐库持锁生成 bundle，区分空库和缺失的 bundle。恢复清单只随备份保存，正常备份不写线上密钥状态。不用数据库和磁盘双标记自动判定恢复：两次写入之间中断会把正常启动误判为回滚。
+- 恢复时先停服。恢复命令先重放独立保存的删号台账，再按恢复清单核对账号、库和 bundle。缺少必要证据、校验失败或对账中断时不开放访问；不能把缺失的仓库当作空库新建。
 - 恢复后对账（Git 正式分支是唯一事实来源）：
   - 正式提交指针、附件关联按 Git `main` 重建。
   - 数据库中有记录、Git 中没有 ref 的提议和冲突项标为失效。

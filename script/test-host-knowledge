@@ -38,7 +38,7 @@ for attempt in $(seq 1 60); do
     sleep 1
 done
 ROTHCOLD_HOST_TEST_PG_SOCKET="$scratch/socket" \
-    cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --test host-store-pg -- knowledge::
+    cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --test host-store-pg -- knowledge:: backup::
 export ROTHCOLD_HOST_RUNTIME_TEST_PG_SOCKET="$scratch/socket"
 ROTHCOLD_HOST_RUNTIME_TEST_NETNS=$(readlink /proc/self/ns/net)
 export ROTHCOLD_HOST_RUNTIME_TEST_NETNS
