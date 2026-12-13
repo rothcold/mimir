@@ -17,10 +17,9 @@ from uuid import uuid4
 
 from ios_reconnect import FixtureControl, background, reconnect_fixture
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "noise"))
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / g) for g in ('noise',)]
-
-from noise_fixture import NoiseFixture  # noqa: E402
+from noise_fixture import NoiseFixture
 
 UI_SUITE = "RothcoldUITests/IOSWorkspaceUITests"
 UI_TRANSFER = f"{UI_SUITE}/testVerifiedWorkspaceRestoreAndFilePreview"
@@ -257,7 +256,7 @@ def check_timeline(binary, driver, simulator, output):
         with background(FixtureControl(fixture)) as control:
             simulator_test(simulator, {**env, "IOS_NOISE_TEST_TIMELINE": f"http://127.0.0.1:{control.server_address[1]}"},
                            output, only_testing=UI_TIMELINE)
-    print("iPhone 27.2 UI: newest position, fixed reply composer, earlier reading, Inbox target, and read receipt geometry passed.")
+    print("iPhone UI: newest position, fixed reply composer, earlier reading, Inbox target, and read receipt geometry passed.")
 
 
 class CategoryDirectoryFixture:
@@ -309,7 +308,7 @@ def check_category(binary, driver, simulator, output, payload):
             client.call("logout")
         finally:
             client.close()
-    print("iPhone 27.2 UI: scrollable category, fixed keyboard-aware composer, scoped drafts, archive and attachment-only start passed.")
+    print("iPhone UI: scrollable category, fixed keyboard-aware composer, scoped drafts, archive and attachment-only start passed.")
 
 
 def check_hosted(harness, driver, simulator, output):
@@ -341,15 +340,21 @@ def check_hosted(harness, driver, simulator, output):
             }, output, only_testing=UI_HOSTED)
         finally:
             stop_process(process)
-    print("iPhone 27.2 hosted UI fixture: verified account and Keychain restore, Hermes lifecycle, history paging, times, and password change receipts passed.")
+    print("iPhone hosted UI fixture: verified account and Keychain restore, Hermes lifecycle, history paging, times, and password change receipts passed.")
 
 
 def simulator_test(simulator, env, output, only_testing=None):
     simulator_data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "-j"]))
+    dedicated = {
+        "com.apple.CoreSimulator.SimRuntime.iOS-26-2": "Rothcold Noise Disposable 26.2",
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-2": "Rothcold Noise Disposable 27.2",
+    }
     matches = [device for runtime, devices in simulator_data["devices"].items() for device in devices
-               if runtime == "com.apple.CoreSimulator.SimRuntime.iOS-27-2" and device["udid"] == simulator]
-    assert len(matches) == 1 and matches[0]["name"] == "Rothcold Noise Disposable 27.2", "supply the dedicated simulator described in docs/noise-ios.md"
-    assert matches[0]["state"] == "Booted", "boot the dedicated simulator first"
+               if runtime in dedicated and device["udid"] == simulator and device["name"] == dedicated[runtime]]
+    if len(matches) != 1:
+        raise ValueError("Supply a dedicated Rothcold Noise Disposable 26.2 or 27.2 on the matching runtime")
+    if matches[0]["state"] != "Booted":
+        raise ValueError("Boot the dedicated simulator first")
     subprocess.run(["xcrun", "simctl", "uninstall", simulator, "org.rothcold.agent.ios"],
                    capture_output=True, check=False)
     if only_testing == UI_HOSTED:
@@ -366,7 +371,7 @@ def simulator_test(simulator, env, output, only_testing=None):
         xcresult, raw_log = scratch / "ios-ui.xcresult", scratch / "log"
         with raw_log.open("w") as log:
             result = subprocess.run([*base, *selection, "-resultBundlePath", str(xcresult), "test"],
-                                    env={**os.environ, **runner_env}, stdout=log, stderr=subprocess.STDOUT, timeout=360)
+                                    env={**os.environ, **runner_env}, stdout=log, stderr=subprocess.STDOUT, timeout=360, check=False)
         log_text = raw_log.read_text(errors="replace")
         for name in ("IOS_NOISE_TEST_OWNER", "IOS_HOSTED_TEST_PASSWORD", "IOS_HOSTED_TEST_NEW_PASSWORD",
                      "IOS_HOSTED_TEST_FINAL_PASSWORD"):
@@ -434,14 +439,14 @@ def main(binary, harness, driver, artifacts, simulator=None):
             finally:
                 client.call("logout")
                 client.close()
-            print("iPhone 27.2 UI: Keychain relaunch, final/read receipt, local Files export/re-import, four-record upload/download, new thread, avatar and logout passed.")
+            print("iPhone UI: Keychain relaunch, final/read receipt, local Files export/re-import, four-record upload/download, new thread, avatar and logout passed.")
         authorization = artifacts / "authorization"
         authorization.mkdir()
         with reconnect_fixture(lambda: server(binary), lambda env, label: fixture_client(driver, env, label),
                                lambda env, adapter, art: seed_simulator(driver, env, adapter, art, manifest=authorization),
                                artifacts, simulator) as env:
             simulator_test(simulator, env, authorization, only_testing=UI_REVOCATION)
-        print("iPhone 27.2 UI: live revocation, protected preview dismissal, cold sign-in, swapped pin/endpoint scope, and explicit receipt recovery passed.")
+        print("iPhone UI: live revocation, protected preview dismissal, cold sign-in, swapped pin/endpoint scope, and explicit receipt recovery passed.")
         check_timeline(binary, driver, simulator, artifacts / "timeline")
         check_category(binary, driver, simulator, artifacts / "category", (artifacts / "ios-cross-client.bin").read_bytes())
         check_hosted(harness, driver, simulator, artifacts / "hosted")
