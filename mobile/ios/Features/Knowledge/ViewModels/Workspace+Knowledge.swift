@@ -106,7 +106,7 @@ extension Workspace {
 
     func openKnowledgeFile(library: String, path: String) async {
         await use { api in
-            guard case .file(let id, let read, let commit, _, let text, let download, _) =
+            guard case .file(let id, let read, let commit, _, let text, let download, let references) =
                     try await api.knowledge(.read(library: library, path: path, commit: nil)),
                   id == library, read == path else { throw APIError.incompatible }
             let body: String
@@ -114,6 +114,7 @@ extension Workspace {
             else if let download { body = try await api.knowledgeText(download: download) }
             else { throw APIError.incompatible }
             knowledge.openEditor(.init(library: library, path: path, commit: commit, text: body))
+            knowledge.links = .init(commit: commit, references: references)
             knowledge.commitDiff = nil
             try await loadFileHistory(api)
             if knowledge.route != .file { knowledge.push(.file) }
@@ -123,9 +124,23 @@ extension Workspace {
     func newKnowledgeFile(library: String, directory: String = "") {
         let base = knowledge.library(library)?.head
         knowledge.openEditor(.init(library: library, directory: directory, base: base))
+        knowledge.links = nil
         knowledge.history = []
         knowledge.commitDiff = nil
         if knowledge.route != .file { knowledge.push(.file) }
+    }
+
+    func refreshKnowledgeLinks() async {
+        await use { try await loadKnowledgeLinks($0) }
+    }
+
+    /// Link metadata belongs to current main, not to a possibly older local draft.
+    private func loadKnowledgeLinks(_ api: NativeAPI) async throws {
+        guard let editor = knowledge.editor, let path = editor.originalPath else { return }
+        guard case .file(let id, let read, let commit, _, _, _, let references) =
+                try await api.knowledge(.read(library: editor.library, path: path, commit: nil)),
+              id == editor.library, read == path else { throw APIError.incompatible }
+        knowledge.links = .init(commit: commit, references: references)
     }
 
     private func loadFileHistory(_ api: NativeAPI) async throws {
@@ -170,10 +185,12 @@ extension Workspace {
                 throw error
             }
             if case .published? = knowledge.editor?.publish {
+                knowledge.links = nil
                 if deleting {
                     knowledge.editor = nil
                     await knowledgeBackAfterDelete()
                 } else {
+                    try await loadKnowledgeLinks(api)
                     try await loadFileHistory(api)
                 }
             }

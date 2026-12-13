@@ -141,6 +141,13 @@ final class KnowledgeBase {
         editor = drafts.removeValue(forKey: DraftKey(fresh)) ?? fresh
     }
 
+    struct Links: Equatable {
+        let commit: String
+        let references: [KnowledgeReference]?
+        var rebuilding: Bool { references == nil }
+        var heading: String { "Attachment references · \(shortCommit(commit))" }
+    }
+    var links: Links?
     var history: [KnowledgeCommit] = []
     var commitDiff: (commit: KnowledgeCommit, hunks: [KnowledgeHunk])?
     var importing: ImportState?
@@ -192,6 +199,7 @@ final class KnowledgeBase {
         searchError = nil
         importError = nil
         drafts.removeAll()
+        links = nil
         editor = nil
         history = []
         commitDiff = nil

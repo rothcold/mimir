@@ -17,6 +17,7 @@ extension IOSNoiseHarness {
         try verify(groups.current[0].head == nil && groups.global[0].cloneUrl.hasPrefix("ssh://git@"), "empty library and clone address")
 
         try await knowledgeLimits(command: command, workspace: workspace, global: global, empty: groups.current[0].id)
+        try await knowledgeLinks(command: command, workspace: workspace, library: groups.current[0].id)
         await workspace.browse(library: global)
         try verify(knowledge.listing?.items.map(\.path) == ["archive", "notes", "work", "b.md"], "root lists folders first")
         await workspace.browse(library: global, path: "work")
@@ -194,6 +195,45 @@ extension IOSNoiseHarness {
         await reverify(workspace)
         try verify(!workspace.knowledgeAvailable, "knowledge hidden when not advertised")
         print("Hosted knowledge: libraries, browse, save receipts, stale base, CJK search, proposal, server-built conflict regions, merge preview, empty-library proposal and Git keys passed")
+    }
+
+    @MainActor private static func knowledgeLinks(command: (String) async throws -> Void, workspace: Workspace, library: String) async throws {
+        let state = workspace.knowledge
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appending(path: "notes.pdf")
+        try Data(repeating: 42, count: 98_345).write(to: source)
+        workspace.newKnowledgeFile(library: library)
+        state.editor?.edit(text: "# Links\n[mistake](mimir://attachment/00000000-0000-4000-b000-000000001234)", path: "links.md")
+        let cursor = await workspace.attachToKnowledgeFile(source, at: NSRange(location: 8, length: 0))
+        try verify(cursor != nil && state.editor?.text.hasPrefix("# Links\n[notes.pdf](mimir://attachment/") == true && state.links == nil,
+                   "Noise upload inserts a link but does not grant a reference before publishing")
+        await workspace.saveKnowledge()
+        guard let head = state.editor?.publishedCommit, let linked = state.links, let items = linked.references else {
+            throw CheckFailed(description: "Missing committed links")
+        }
+        try verify(linked.commit == head && items.count == 2 && items[0].attachment?.filename == "notes.pdf"
+                   && items[0].attachment?.size == 98_345 && items[1].attachment == nil, "valid and invalid links on the formal version")
+        try await command("knowledge/rebuilding")
+        await workspace.knowledgeBack()
+        await workspace.openKnowledgeFile(library: library, path: "links.md")
+        try verify(state.links?.rebuilding == true && state.links?.commit == head && state.editor?.text.contains("notes.pdf") == true,
+                   "missing links during rebuild do not hide the published document")
+        state.editor?.edit(text: "local draft", path: "renamed.md")
+        let draft = state.editor
+        try await command("knowledge/ready")
+        await workspace.refreshKnowledgeLinks()
+        try verify(state.links == linked && state.editor == draft, "refresh uses original path and preserves unpublished text and move")
+        try await asPeer(workspace) { peer in
+            _ = try await peer.knowledge(.save(request: UUID().uuidString.lowercased(), library: library, base: head,
+                                                changes: [.write(path: "links.md", content: .inline(text: "no links"))]))
+        }
+        await workspace.refreshKnowledgeLinks()
+        try verify(state.links?.references == [] && state.links?.commit != head && state.editor == draft,
+                   "refresh drops removed references without rebasing the draft when main moves")
+        state.editor?.discard()
+        await workspace.openKnowledgeHome()
     }
 
     @MainActor private static func knowledgeLimits(command: (String) async throws -> Void, workspace: Workspace,

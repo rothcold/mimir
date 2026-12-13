@@ -255,6 +255,8 @@ struct KnowledgeChecks {
     confirms: usize,
     uploads: usize,
     key_adds: usize,
+    rebuilding: bool,
+    attachment: Option<(String, String, String, u64)>,
 }
 
 struct Fixture {
@@ -281,7 +283,7 @@ struct Fixture {
 
 enum Dispatch {
     Result(Outcome),
-    Upload(v1::Attachment),
+    Upload(String, v1::KnowledgeUploadPurpose, v1::Attachment),
     Error(ErrorCode, &'static str),
     Drop,
 }
@@ -484,7 +486,19 @@ impl Fixture {
                 return Ok(Dispatch::invalid("Unsupported capability"));
             }
             return Ok(match answer {
-                Ok(outcome) => outcome.into(),
+                Ok(mut outcome) => {
+                    if let Outcome::KnowledgeFile {
+                        library,
+                        text: Some(body),
+                        references,
+                        ..
+                    } = &mut outcome
+                    {
+                        *references =
+                            (!self.checks.rebuilding).then(|| self.references(library, body));
+                    }
+                    outcome.into()
+                }
                 Err((code, message)) => Dispatch::Error(code, message),
             });
         }
@@ -842,6 +856,33 @@ impl Fixture {
         Ok(Ok((true, Some(now))))
     }
 
+    fn references(&self, library: &str, body: &str) -> Vec<v1::KnowledgeReference> {
+        let mut result = Vec::new();
+        for tail in body.split("mimir://attachment/").skip(1) {
+            let Some(id) = tail.get(..36) else { continue };
+            if result.iter().any(|r: &v1::KnowledgeReference| r.id == id) {
+                continue;
+            }
+            let attachment = self
+                .checks
+                .attachment
+                .as_ref()
+                .filter(|(scope, uploaded, ..)| scope == library && uploaded == id)
+                .map(|(_, _, name, size)| v1::Attachment {
+                    id: id.into(),
+                    filename: name.clone(),
+                    size: *size,
+                    kind: "file".into(),
+                    mime: "application/octet-stream".into(),
+                });
+            result.push(v1::KnowledgeReference {
+                id: id.into(),
+                attachment,
+            });
+        }
+        result
+    }
+
     // Inject typed failures only after device authentication. A denied mutation never reaches the store.
     fn knowledge_check(&mut self, request: &Request) -> Option<Dispatch> {
         let checks = &mut self.checks;
@@ -873,6 +914,7 @@ impl Fixture {
                 }
             }
             Request::KnowledgeUpload {
+                library,
                 purpose,
                 size,
                 filename,
@@ -889,13 +931,17 @@ impl Fixture {
                     v1::KnowledgeUploadPurpose::Import | v1::KnowledgeUploadPurpose::Attachment
                 ) && (1..=32 * 1024 * 1024).contains(size)
                 {
-                    return Some(Dispatch::Upload(v1::Attachment {
-                        id: uuid(500_000 + checks.uploads),
-                        filename: filename.clone(),
-                        mime: "application/octet-stream".into(),
-                        kind: "file".into(),
-                        size: *size,
-                    }));
+                    return Some(Dispatch::Upload(
+                        library.clone(),
+                        *purpose,
+                        v1::Attachment {
+                            id: uuid(500_000 + checks.uploads),
+                            filename: filename.clone(),
+                            mime: "application/octet-stream".into(),
+                            kind: "file".into(),
+                            size: *size,
+                        },
+                    ));
                 }
             }
             Request::KnowledgeImportPreview { .. } => {
@@ -946,6 +992,8 @@ impl Fixture {
                     json!({"live": self.devices.values().any(|device| device.id == *id && device.expires_at > self.now)}),
                 );
             }
+            ["knowledge", "rebuilding"] => self.checks.rebuilding = true,
+            ["knowledge", "ready"] => self.checks.rebuilding = false,
             ["knowledge", "search-timeout"] => self.checks.search_error = Some(ErrorCode::Limit),
             ["knowledge", "search-rate"] => self.checks.search_error = Some(ErrorCode::RateLimited),
             ["knowledge", "save-limit"] => self.checks.refuse_save = true,
@@ -1200,7 +1248,7 @@ fn native(mut stream: TcpStream, key: Key, shared: &Shared) -> Result<(), AnyErr
         let result = fixture(shared)?.dispatch(&mut session, request)?;
         match result {
             Dispatch::Drop => return Ok(()),
-            Dispatch::Upload(attachment) => {
+            Dispatch::Upload(library, purpose, attachment) => {
                 write_packet(
                     &mut stream,
                     &v1::seal_control(&mut link, &Reply::UploadReady).map_err(invalid)?,
@@ -1231,6 +1279,14 @@ fn native(mut stream: TcpStream, key: Key, shared: &Shared) -> Result<(), AnyErr
                     Record::Control(Request::UploadFinish)
                 ) {
                     return Err("expected upload finish".into());
+                }
+                if purpose == v1::KnowledgeUploadPurpose::Attachment {
+                    fixture(shared)?.checks.attachment = Some((
+                        library,
+                        attachment.id.clone(),
+                        attachment.filename.clone(),
+                        attachment.size,
+                    ));
                 }
                 let reply = Reply::UploadComplete { attachment };
                 write_packet(

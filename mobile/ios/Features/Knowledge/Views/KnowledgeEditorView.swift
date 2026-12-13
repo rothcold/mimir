@@ -21,6 +21,9 @@ struct KnowledgeEditorView: View {
             WorkspaceHeading(segments.last ?? "New file", palette: palette,
                              section: (["Knowledge", name] + segments.dropLast()).joined(separator: " / "))
             stateCard(editor)
+            if let links = knowledge.links, links.rebuilding || links.references?.isEmpty == false {
+                linkCard(links)
+            }
             WorkspaceCard(palette: palette) {
                 InstrumentLabel(text: "Path in \(name)", palette: palette)
                 TextField("Path", text: Binding(get: { editor.path }, set: { knowledge.editor?.edit(path: $0) }))
@@ -113,6 +116,31 @@ struct KnowledgeEditorView: View {
                         Text("Deleting creates one commit on main. Earlier versions stay in the library history.")
                     }
             }
+        }
+    }
+
+    private func linkCard(_ links: KnowledgeBase.Links) -> some View {
+        WorkspaceCard(palette: palette) {
+            Text(verbatim: links.heading).font(.headline).foregroundStyle(palette.foreground).accessibilityAddTraits(.isHeader)
+            if let references = links.references {
+                ForEach(references, id: \.id) { reference in
+                    HStack(alignment: .firstTextBaseline, spacing: MeridianSize.space2) {
+                        Text(verbatim: String(reference.id.prefix(8))).font(.caption.monospaced()).foregroundStyle(palette.mutedForeground)
+                        if let file = reference.attachment {
+                            Text(verbatim: file.filename).font(.callout).foregroundStyle(palette.body)
+                        } else {
+                            MeridianBadge(text: "Invalid reference", emphasized: true, palette: palette)
+                        }
+                    }
+                }
+            } else {
+                MeridianAlert(text: "Attachment links are being rebuilt. Reload later to check them.", tone: .warning, palette: palette)
+                    .accessibilityIdentifier("knowledgeRebuilding")
+            }
+            Button("Refresh links") { Task { await workspace.refreshKnowledgeLinks() } }
+                .buttonStyle(ActionStyle(palette: palette))
+                .disabled(workspace.busy)
+                .accessibilityIdentifier("knowledgeRefreshLinks")
         }
     }
 

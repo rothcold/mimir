@@ -211,6 +211,11 @@ extension IOSNoiseHarness {
 
     /// An uploaded attachment is inserted at the cursor as an image or a link, with its name escaped.
     private static func attachmentReferences() throws {
+        let rebuilding = KnowledgeBase.Links(commit: "abcdef123", references: nil)
+        let empty = KnowledgeBase.Links(commit: rebuilding.commit, references: [])
+        let invalid = KnowledgeBase.Links(commit: rebuilding.commit, references: [.init(id: "unlinked", attachment: nil)])
+        try verify(rebuilding.rebuilding && rebuilding.heading == "Attachment references · abcdef1" && !empty.rebuilding
+                   && !invalid.rebuilding && empty != invalid, "missing, empty and invalid links are distinct at the same version")
         let image = knowledgeAttachmentMarkdown(filename: "a[1].png", id: "i1", kind: "image")
         let file = knowledgeAttachmentMarkdown(filename: "notes\\v2.pdf", id: "i2", kind: "file")
         try verify(image == "![a\\[1\\].png](mimir://attachment/i1)" && file == "[notes\\\\v2.pdf](mimir://attachment/i2)",
