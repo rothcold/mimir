@@ -36,13 +36,16 @@ struct KnowledgeView: View {
 struct KnowledgeLibrariesView: View {
     let workspace: Workspace
     let palette: Palette
-    @State private var importTarget: String?
+    @State private var choosingImport = false
     private var knowledge: KnowledgeBase { workspace.knowledge }
 
     var body: some View {
         let groups = knowledge.groups
         WorkspaceHeading("Knowledge", palette: palette, section: "Workspace / Knowledge")
         KnowledgeSearchField(workspace: workspace, palette: palette, library: nil)
+        if let error = knowledge.importError {
+            MeridianAlert(text: error, tone: .error, palette: palette).accessibilityIdentifier("knowledgeImportError")
+        }
         if !knowledge.pending.isEmpty || knowledge.pendingNext != nil {
             Button { Task { await workspace.openPending() } } label: {
                 MeridianListRow(index: nil, title: "Pending", detail: pendingDetail, palette: palette)
@@ -79,10 +82,9 @@ struct KnowledgeLibrariesView: View {
         }
         Text("Libraries are private Git repositories. Clone addresses contain no credentials; add your public key in Settings › 10 Git keys.")
             .font(.caption).foregroundStyle(palette.mutedForeground)
-            .fileImporter(isPresented: Binding(get: { importTarget != nil }, set: { if !$0 { importTarget = nil } }),
-                          allowedContentTypes: [.zip]) { result in
-                guard let target = importTarget else { return }
-                importTarget = nil
+            .fileImporter(isPresented: $choosingImport, allowedContentTypes: [.zip]) { result in
+                guard let target = knowledge.importTarget else { return }
+                knowledge.importTarget = nil
                 switch result {
                 case .success(let url): Task { await workspace.importArchive(url, library: target) }
                 case .failure(let error): workspace.report(error)
@@ -125,7 +127,10 @@ struct KnowledgeLibrariesView: View {
             HStack(spacing: MeridianSize.space2) {
                 Button("New text") { workspace.newKnowledgeFile(library: library.id) }
                     .buttonStyle(ActionStyle(palette: palette, variant: library.head == nil ? .primary : .outline))
-                Button("Import") { importTarget = library.id }
+                Button("Import") {
+                    knowledge.importTarget = library.id
+                    choosingImport = true
+                }
                     .buttonStyle(ActionStyle(palette: palette))
             }
             InstrumentLabel(text: "Clone address", palette: palette)
@@ -139,22 +144,22 @@ struct KnowledgeSearchField: View {
     let workspace: Workspace
     let palette: Palette
     let library: String?
-    @State private var query = ""
     @FocusState private var focused: Bool
 
     var body: some View {
+        @Bindable var knowledge = workspace.knowledge
         HStack(spacing: MeridianSize.space2) {
             Image(systemName: "magnifyingglass").foregroundStyle(palette.mutedForeground).accessibilityHidden(true)
-            TextField("Search", text: $query, prompt: Text(library == nil ? "Search all libraries" : "Search this library")
+            TextField("Search", text: $knowledge.query, prompt: Text(library == nil ? "Search all libraries" : "Search this library")
                 .foregroundStyle(palette.mutedForeground))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .focused($focused)
-                .onSubmit { Task { await workspace.search(query, library: library) } }
+                .onSubmit { Task { await workspace.search(knowledge.query, library: library) } }
                 .accessibilityIdentifier("knowledgeSearch")
         }
         .modifier(InputStyle(palette: palette, focused: focused))
-        .onAppear { if query.isEmpty { query = workspace.knowledge.searched ?? "" } }
+        .disabled(workspace.busy)
     }
 }

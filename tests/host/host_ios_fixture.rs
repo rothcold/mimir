@@ -241,6 +241,22 @@ struct Pairing {
     status: Option<v1::AgentPairProgress>,
 }
 
+#[derive(Default)]
+struct KnowledgeChecks {
+    search_error: Option<ErrorCode>,
+    searches: usize,
+    saves: usize,
+    rejected_save: Option<String>,
+    refuse_save: bool,
+    disk_full: bool,
+    refuse_import: bool,
+    refuse_attachment: bool,
+    previews: usize,
+    confirms: usize,
+    uploads: usize,
+    key_adds: usize,
+}
+
 struct Fixture {
     pin: Key,
     capabilities: Vec<Capability>,
@@ -260,10 +276,12 @@ struct Fixture {
     password_receipt: PasswordReceipt,
     drop_send_receipt: bool,
     knowledge: knowledge::Knowledge,
+    checks: KnowledgeChecks,
 }
 
 enum Dispatch {
     Result(Outcome),
+    Upload(v1::Attachment),
     Error(ErrorCode, &'static str),
     Drop,
 }
@@ -313,6 +331,7 @@ impl Fixture {
             password_receipt: PasswordReceipt::default(),
             drop_send_receipt: false,
             knowledge: knowledge::Knowledge::default(),
+            checks: KnowledgeChecks::default(),
         }
     }
 
@@ -457,6 +476,9 @@ impl Fixture {
             }
             request => request,
         };
+        if knowledge && let Some(result) = self.knowledge_check(&request) {
+            return Ok(result);
+        }
         if let Some(answer) = self.knowledge.handle(&request) {
             if !knowledge {
                 return Ok(Dispatch::invalid("Unsupported capability"));
@@ -820,6 +842,83 @@ impl Fixture {
         Ok(Ok((true, Some(now))))
     }
 
+    // Inject typed failures only after device authentication. A denied mutation never reaches the store.
+    fn knowledge_check(&mut self, request: &Request) -> Option<Dispatch> {
+        let checks = &mut self.checks;
+        let limit = || Dispatch::Error(ErrorCode::Limit, "Workspace limit exceeded");
+        match request {
+            Request::KnowledgeSearch { .. } => {
+                checks.searches += 1;
+                if let Some(code) = checks.search_error.take() {
+                    return Some(if code == ErrorCode::RateLimited {
+                        Dispatch::Error(code, "Try again later")
+                    } else {
+                        limit()
+                    });
+                }
+            }
+            Request::KnowledgeSave {
+                request, changes, ..
+            } => {
+                checks.saves += 1;
+                if checks.rejected_save.as_ref() == Some(request) {
+                    return Some(Dispatch::invalid("Reused a rejected save ID"));
+                }
+                let deletion = changes
+                    .iter()
+                    .all(|c| matches!(c, v1::KnowledgeEdit::Delete { .. }));
+                if std::mem::take(&mut checks.refuse_save) || checks.disk_full && !deletion {
+                    checks.rejected_save = Some(request.clone());
+                    return Some(limit());
+                }
+            }
+            Request::KnowledgeUpload {
+                purpose,
+                size,
+                filename,
+                ..
+            } => {
+                checks.uploads += 1;
+                if *purpose == v1::KnowledgeUploadPurpose::Attachment
+                    && std::mem::take(&mut checks.refuse_attachment)
+                {
+                    return Some(limit());
+                }
+                if matches!(
+                    purpose,
+                    v1::KnowledgeUploadPurpose::Import | v1::KnowledgeUploadPurpose::Attachment
+                ) && (1..=32 * 1024 * 1024).contains(size)
+                {
+                    return Some(Dispatch::Upload(v1::Attachment {
+                        id: uuid(500_000 + checks.uploads),
+                        filename: filename.clone(),
+                        mime: "application/octet-stream".into(),
+                        kind: "file".into(),
+                        size: *size,
+                    }));
+                }
+            }
+            Request::KnowledgeImportPreview { .. } => {
+                checks.previews += 1;
+                if std::mem::take(&mut checks.refuse_import) {
+                    return Some(limit());
+                }
+            }
+            Request::KnowledgeImportConfirm { .. } => checks.confirms += 1,
+            Request::KnowledgeAddKey { .. } => {
+                checks.key_adds += 1;
+                if let Some(Ok(Outcome::KnowledgeKeys { keys, .. })) =
+                    self.knowledge.handle(&Request::KnowledgeKeys {})
+                    && keys.len() >= 10
+                {
+                    return Some(limit());
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
     fn control(&mut self, target: &str) -> Result<Value, AnyError> {
         let parts: Vec<_> = target.split('/').skip(1).collect();
         match parts.as_slice() {
@@ -846,6 +945,46 @@ impl Fixture {
                 return Ok(
                     json!({"live": self.devices.values().any(|device| device.id == *id && device.expires_at > self.now)}),
                 );
+            }
+            ["knowledge", "search-timeout"] => self.checks.search_error = Some(ErrorCode::Limit),
+            ["knowledge", "search-rate"] => self.checks.search_error = Some(ErrorCode::RateLimited),
+            ["knowledge", "save-limit"] => self.checks.refuse_save = true,
+            ["knowledge", "disk-full"] => self.checks.disk_full = true,
+            ["knowledge", "disk-ready"] => self.checks.disk_full = false,
+            ["knowledge", "import-limit"] => self.checks.refuse_import = true,
+            ["knowledge", "attachment-limit"] => self.checks.refuse_attachment = true,
+            ["knowledge", "full-keys"] => {
+                for i in 1..=9 {
+                    self.knowledge
+                        .handle(&Request::KnowledgeAddKey {
+                            request: uuid(600_000 + i),
+                            public_key: format!("ssh-ed25519 SyntheticPublicBody{i} test-{i}"),
+                        })
+                        .ok_or("missing key handler")?
+                        .map_err(|(_, message)| message)?;
+                }
+            }
+            [
+                "knowledge",
+                "counts",
+                search,
+                save,
+                upload,
+                preview,
+                confirm,
+                key,
+            ] => {
+                let c = &self.checks;
+                let expected =
+                    [search, save, upload, preview, confirm, key].map(|n| n.parse::<usize>().ok());
+                if expected
+                    != [
+                        c.searches, c.saves, c.uploads, c.previews, c.confirms, c.key_adds,
+                    ]
+                    .map(Some)
+                {
+                    return Err("unexpected knowledge request counts".into());
+                }
             }
             ["knowledge", "empty-global"] => self
                 .knowledge
@@ -1061,6 +1200,44 @@ fn native(mut stream: TcpStream, key: Key, shared: &Shared) -> Result<(), AnyErr
         let result = fixture(shared)?.dispatch(&mut session, request)?;
         match result {
             Dispatch::Drop => return Ok(()),
+            Dispatch::Upload(attachment) => {
+                write_packet(
+                    &mut stream,
+                    &v1::seal_control(&mut link, &Reply::UploadReady).map_err(invalid)?,
+                )?;
+                let mut left = usize::try_from(attachment.size)?;
+                let mut expected = 0;
+                while left > 0 {
+                    let packet = read_packet(&mut stream)?;
+                    let Record::Chunk { sequence, data } =
+                        v1::open::<Request>(&mut link, &packet).map_err(invalid)?
+                    else {
+                        return Err("expected upload chunk".into());
+                    };
+                    if sequence != expected || data.len() != left.min(v1::CHUNK_BYTES) {
+                        return Err("invalid upload chunk".into());
+                    }
+                    left -= data.len();
+                    expected += 1;
+                    let ack = Reply::UploadChunkAccepted { sequence };
+                    write_packet(
+                        &mut stream,
+                        &v1::seal_control(&mut link, &ack).map_err(invalid)?,
+                    )?;
+                }
+                let packet = read_packet(&mut stream)?;
+                if !matches!(
+                    v1::open::<Request>(&mut link, &packet).map_err(invalid)?,
+                    Record::Control(Request::UploadFinish)
+                ) {
+                    return Err("expected upload finish".into());
+                }
+                let reply = Reply::UploadComplete { attachment };
+                write_packet(
+                    &mut stream,
+                    &v1::seal_control(&mut link, &reply).map_err(invalid)?,
+                )?;
+            }
             Dispatch::Error(code, message) => {
                 let reply = Reply::Error {
                     code,

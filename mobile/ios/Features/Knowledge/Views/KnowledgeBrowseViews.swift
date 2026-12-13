@@ -68,9 +68,16 @@ struct KnowledgeSearchView: View {
     var body: some View {
         WorkspaceHeading("Search", palette: palette, section: "Workspace / Knowledge / Search")
         KnowledgeSearchField(workspace: workspace, palette: palette, library: knowledge.searchLibrary)
+        if let error = knowledge.searchError {
+            MeridianAlert(text: error, tone: .error, palette: palette).accessibilityIdentifier("knowledgeSearchError")
+        }
+        if let query = knowledge.searched { results(query) }
+    }
+
+    @ViewBuilder private func results(_ query: String) -> some View {
         let scope = knowledge.searchLibrary.map { knowledge.libraryName($0) } ?? "All libraries"
         InstrumentLabel(text: "\(knowledge.hits.count)\(knowledge.hitsNext == nil ? "" : "+") results · \(scope)", palette: palette)
-        if knowledge.hits.isEmpty, let query = knowledge.searched {
+        if knowledge.hits.isEmpty {
             Text("No file name, path or text matches “\(query)” in the published version.")
                 .font(.callout).foregroundStyle(palette.mutedForeground)
         }

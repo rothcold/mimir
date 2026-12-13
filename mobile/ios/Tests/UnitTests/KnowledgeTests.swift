@@ -5,6 +5,7 @@ extension IOSNoiseHarness {
     /// receipt, import grouping, proposal binding and private key rejection.
     @MainActor static func knowledgeUnitTests() async throws {
         try editSessionStates()
+        try quotaRules()
         try importAndDecisions()
         try await privateKeysStayLocal()
         try knowledgeVectors()
@@ -69,6 +70,61 @@ extension IOSNoiseHarness {
                                                                              changes: [.delete(path: "old.md")]), "delete is one save")
         doomed.finish(.saved(library: "lib", commit: "c6"))
         try verify(!doomed.isPublishedFile && doomed.publish == .published(commit: "c6"), "deleted file leaves the library")
+    }
+
+    @MainActor private static func quotaRules() throws {
+        try verify(KnowledgeLimits.search(.rateLimited) == "Too many searches. Wait a moment and try again."
+                   && KnowledgeLimits.search(.limit) == "The search took too long. Use more specific words."
+                   && KnowledgeLimits.search(.unauthorized) == nil, "only search limits replace the server error")
+        let boundary = String(repeating: "é", count: 256 * 1024)
+        try KnowledgeLimits.checkText(boundary, path: "a.md")
+        do {
+            try KnowledgeLimits.checkText(boundary + "a", path: "a.md")
+            throw CheckFailed(description: "Accepted more than 512 KiB")
+        } catch APIError.rejected(.limit, let detail) {
+            try verify(detail == "a.md is larger than 512 KiB.", "the UTF-8 byte limit names the path only")
+        }
+        let state = KnowledgeBase()
+        let file = KnowledgeEditSession(library: "a", path: "note.md", commit: "c0", text: "published")
+        state.openEditor(file)
+        state.editor?.edit(text: "private draft", path: "move.md")
+        _ = state.editor?.beginSave(newID: { "denied" })
+        state.editor?.rejected(limit: "Workspace limit exceeded")
+        state.openEditor(.init(library: "b", path: "note.md", commit: "c1", text: "other"))
+        try verify(state.editor?.text == "other", "same path in another library has no draft")
+        state.openEditor(.init(library: "a", path: "note.md", commit: "c2", text: "peer"))
+        guard var draft = state.editor else { throw CheckFailed(description: "Lost rejected draft") }
+        try verify(draft.publish == .unpublished && draft.base == "c0" && draft.path == "move.md" && draft.text == "private draft"
+                   && !draft.awaitingReceipt && !draft.receiptLost && draft.rejection == "Workspace limit exceeded Nothing was published.",
+                   "tree and disk rejection preserve the draft and original base without offering a receipt retry")
+        draft.discard()
+        try verify(draft.rejection == nil && draft.beginSave(delete: true, newID: { "delete" }) == .save(
+            request: "delete", library: "a", base: "c0", changes: [.delete(path: "note.md")]), "pure deletion remains available")
+        state.openEditor(.init(library: "b", directory: "", base: nil))
+        state.reset()
+        state.openEditor(file)
+        try verify(state.editor == file, "sign-out drops all drafts")
+
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data([1]).write(to: url)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        for (limit, message) in [(Workspace.importLimit, KnowledgeLimits.archive), (Workspace.knowledgeAttachmentLimit, KnowledgeLimits.attachment)] {
+            try handle.truncate(atOffset: limit)
+            let accepted = try AttachmentInput(url: URL(filePath: url.path), limit: limit, oversized: message)
+            try verify(accepted.size == limit, "exact transfer limit is allowed")
+            try accepted.handle.close()
+            try handle.truncate(atOffset: limit + 1)
+            do {
+                _ = try AttachmentInput(url: URL(filePath: url.path), limit: limit, oversized: message)
+                throw CheckFailed(description: "Oversized transfer accepted")
+            } catch APIError.rejected(.limit, let detail) {
+                try verify(detail == message, "oversized archive and attachment fail before upload")
+            }
+        }
+        try verify(KnowledgeLimits.preview.contains("Nothing was written.") && KnowledgeLimits.keyCount == 10
+                   && KnowledgeLimits.keys == "You can add up to 10 keys. Remove one first.", "import and personal key limits")
     }
 
     private static func importAndDecisions() throws {

@@ -16,6 +16,7 @@ extension IOSNoiseHarness {
                    "libraries split into global, current Agent and unbound, with pending items")
         try verify(groups.current[0].head == nil && groups.global[0].cloneUrl.hasPrefix("ssh://git@"), "empty library and clone address")
 
+        try await knowledgeLimits(command: command, workspace: workspace, global: global, empty: groups.current[0].id)
         await workspace.browse(library: global)
         try verify(knowledge.listing?.items.map(\.path) == ["archive", "notes", "work", "b.md"], "root lists folders first")
         await workspace.browse(library: global, path: "work")
@@ -155,6 +156,15 @@ extension IOSNoiseHarness {
         try verify(added && knowledge.keys.count == 2, "public key added")
         if let key = knowledge.keys.last { await workspace.removeGitKey(key.id) }
         try verify(knowledge.keys.count == 1, "key removed")
+        // The list reached ten on a different device between viewing the list and submitting.
+        try await command("knowledge/full-keys")
+        let extra = "ssh-ed25519 SyntheticBodyOverLimit extra"
+        let refusedByServer = await workspace.addGitKey(extra)
+        try verify(!refusedByServer && knowledge.keyRequest == nil && knowledge.keys.count == 10
+                   && knowledge.keyNotice == "You can add up to 10 keys. Remove one first." && workspace.message == nil,
+                   "the server limit refreshes personal keys and explains how to proceed")
+        let refusedLocally = await workspace.addGitKey(extra)
+        try verify(!refusedLocally && knowledge.keyRequest == nil && knowledge.keys.count == 10, "a full list prevents an eleventh key")
 
         // Pairing requires an explicit library choice; a bound library is replaced only on explicit confirmation.
         try await command("pair-code/KMNP-2345/kb-host")
@@ -184,6 +194,103 @@ extension IOSNoiseHarness {
         await reverify(workspace)
         try verify(!workspace.knowledgeAvailable, "knowledge hidden when not advertised")
         print("Hosted knowledge: libraries, browse, save receipts, stale base, CJK search, proposal, server-built conflict regions, merge preview, empty-library proposal and Git keys passed")
+    }
+
+    @MainActor private static func knowledgeLimits(command: (String) async throws -> Void, workspace: Workspace,
+                                                   global: String, empty: String) async throws {
+        let state = workspace.knowledge
+        let query = "release"
+        for (action, notice) in [("search-timeout", "The search took too long. Use more specific words."),
+                                 ("search-rate", "Too many searches. Wait a moment and try again.")] {
+            try await command("knowledge/\(action)")
+            await workspace.search(query, library: global)
+            try verify(state.route == .search && state.searchError == notice && state.query == query && state.searchLibrary == global
+                       && state.searched == nil && state.hitsNext == nil && workspace.message == nil, "a failed search is not an empty result")
+        }
+        await workspace.search(state.query, library: state.searchLibrary)
+        try verify(state.searchError == nil && state.searched == query && !state.hits.isEmpty, "explicit search retry succeeds")
+        await workspace.openKnowledgeHome()
+        workspace.newKnowledgeFile(library: empty)
+        state.editor?.edit(text: String(repeating: "a", count: 512 * 1024 + 1), path: "large.md")
+        await workspace.saveKnowledge()
+        try verify(state.editor?.rejection == "large.md is larger than 512 KiB. Nothing was published."
+                   && state.editor?.receiptLost == false, "oversize text is never staged")
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "note.md")
+        let archive = folder.appending(path: "notes.zip")
+        try Data("synthetic attachment".utf8).write(to: file)
+        let zip = Process()
+        zip.executableURL = URL(filePath: "/usr/bin/zip")
+        zip.currentDirectoryURL = folder
+        zip.arguments = ["-q", "notes.zip", "note.md"]
+        try zip.run()
+        zip.waitUntilExit()
+        try verify(zip.terminationStatus == 0, "create synthetic ZIP")
+        let large = folder.appending(path: "large.zip")
+        try Data([0]).write(to: large)
+        let handle = try FileHandle(forWritingTo: large)
+        try handle.truncate(atOffset: Workspace.importLimit + 1)
+        try handle.close()
+        state.editor?.edit(text: "keep draft", path: "note.md")
+        let cursor = NSRange(location: 0, length: 0)
+        let oversized = await workspace.attachToKnowledgeFile(large, at: cursor)
+        try verify(oversized == nil && state.editor?.attachmentError == "File exceeds the transfer limit.", "25 MiB attachment cap")
+        try await command("knowledge/attachment-limit")
+        let denied = await workspace.attachToKnowledgeFile(file, at: cursor)
+        try verify(denied == nil && state.editor?.attachmentError == "Workspace limit exceeded" && state.editor?.text == "keep draft",
+                   "attachment rejection inserts no link")
+        await workspace.knowledgeBack()
+        await workspace.importArchive(large, library: empty)
+        try verify(state.importing == nil && state.importError == "The ZIP archive is larger than 32 MiB.", "ZIP size checked before upload")
+        try await command("knowledge/import-limit")
+        await workspace.importArchive(archive, library: empty)
+        await workspace.confirmImport()
+        try verify(state.importing == nil && state.route == .libraries && state.importError == KnowledgeLimits.preview,
+                   "refused ZIP preview cannot be confirmed")
+        // Counts: search, save, upload, preview, confirm, add key. No automatic retries or local oversize uploads.
+        try await command("knowledge/counts/3/0/2/1/0/0")
+        await workspace.openKnowledgeHome()
+        try verify(state.library(empty)?.head == nil, "no commit for failed preview")
+        workspace.newKnowledgeFile(library: empty)
+        try verify(state.editor?.text == "keep draft", "new file draft restored")
+        await workspace.saveKnowledge()
+        guard let first = state.editor?.publishedCommit else { throw CheckFailed(description: "Create in empty library") }
+        await workspace.showCommitDiff(state.history[0])
+        try verify(state.commitDiff?.commit.id == first, "recent commit has the published version")
+        state.editor?.edit(path: "moved.md")
+        await workspace.saveKnowledge()
+        guard let moved = state.editor?.publishedCommit, moved != first else { throw CheckFailed(description: "Move note") }
+        await workspace.knowledgeBack()
+        await workspace.browse(library: empty)
+        try verify(state.listing?.items.map(\.path) == ["moved.md"] && state.listing?.commit == moved, "move keeps one path")
+        await workspace.openKnowledgeFile(library: empty, path: "moved.md")
+        state.editor?.edit(text: "unpublished synthetic text")
+        try await command("knowledge/save-limit")
+        await workspace.saveKnowledge()
+        try verify(state.editor?.publish == .unpublished && state.editor?.rejection == "Workspace limit exceeded Nothing was published."
+                   && state.editor?.receiptLost == false && state.editor?.request == nil, "tree limit is not a lost receipt")
+        await workspace.knowledgeBack()
+        await workspace.openKnowledgeFile(library: global, path: "b.md")
+        await workspace.openKnowledgeFile(library: empty, path: "moved.md")
+        try verify(state.editor?.text == "unpublished synthetic text" && state.editor?.base == moved, "reopening preserves original base")
+        try await command("knowledge/counts/3/3/2/1/0/0")
+        await workspace.saveKnowledge()
+        guard let published = state.editor?.publishedCommit, published != moved else { throw CheckFailed(description: "Fresh save ID") }
+        try await command("knowledge/disk-full")
+        state.editor?.edit(text: "blocked by disk quota")
+        await workspace.saveKnowledge()
+        try verify(state.editor?.rejection == "Workspace limit exceeded Nothing was published." && state.editor?.publish == .unpublished,
+                   "disk and account quotas refuse writes")
+        state.editor?.discard()
+        await workspace.openKnowledgeFile(library: empty, path: "moved.md")
+        try verify(state.editor?.publishedCommit == published && state.editor?.text == "unpublished synthetic text", "read while full")
+        await workspace.saveKnowledge(delete: true)
+        await workspace.browse(library: empty)
+        try verify(state.listing?.items.isEmpty == true && state.listing?.commit != published, "pure deletion while full")
+        try await command("knowledge/disk-ready")
+        await workspace.openKnowledgeHome()
     }
 
     /// Runs `body` as a second signed-in device of the same account.

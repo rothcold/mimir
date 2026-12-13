@@ -35268,6 +35268,1569 @@
               "height": 4
             }
           ]
+        },
+        {
+          "type": "frame",
+          "id": "IKQ6",
+          "x": 1500,
+          "y": 9304,
+          "name": "I.K2b · Knowledge / Search limits / iPhone",
+          "theme": {
+            "Chart": "Night"
+          },
+          "clip": true,
+          "width": 390,
+          "height": 844,
+          "fill": "$background",
+          "layout": "none",
+          "children": [
+            {
+              "type": "rectangle",
+              "id": "IKQ7",
+              "x": 0,
+              "y": 0,
+              "name": "System status bar",
+              "fill": "$masthead",
+              "width": 390,
+              "height": 46
+            },
+            {
+              "type": "text",
+              "id": "IKQ8",
+              "x": 26,
+              "y": 12,
+              "name": "System time",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 80,
+              "content": "9:41",
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "650"
+            },
+            {
+              "type": "path",
+              "id": "IKQ9",
+              "x": 303,
+              "y": 17,
+              "name": "Cellular signal",
+              "geometry": "M1 11v-2m4 2v-4m4 4v-7m4 7v-10",
+              "viewBox": [
+                0,
+                0,
+                17,
+                12
+              ],
+              "fill": "#00000000",
+              "width": 17,
+              "height": 12,
+              "stroke": "$foreground",
+              "strokeWidth": 2,
+              "strokeLinejoin": "round",
+              "strokeLinecap": "round"
+            },
+            {
+              "type": "icon",
+              "id": "IKQ10",
+              "x": 326,
+              "y": 13,
+              "name": "wifi",
+              "width": 17,
+              "height": 17,
+              "icon": "wifi",
+              "library": "lucide",
+              "fill": "$foreground"
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 3,
+              "id": "IKQ11",
+              "x": 351,
+              "y": 17,
+              "name": "Battery outline",
+              "fill": "#00000000",
+              "width": 22,
+              "height": 11,
+              "stroke": "$muted-foreground",
+              "strokeWidth": 1
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 1,
+              "id": "IKQ12",
+              "x": 353,
+              "y": 19,
+              "name": "Battery charge",
+              "fill": "$foreground",
+              "width": 16,
+              "height": 7
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 1,
+              "id": "IKQ13",
+              "x": 374,
+              "y": 20,
+              "name": "Battery terminal",
+              "fill": "$muted-foreground",
+              "width": 2,
+              "height": 5
+            },
+            {
+              "type": "rectangle",
+              "id": "IKQ14",
+              "x": 0,
+              "y": 46,
+              "name": "Native navigation bar",
+              "fill": "$masthead",
+              "width": 390,
+              "height": 56
+            },
+            {
+              "id": "IKQ15",
+              "type": "ref",
+              "ref": "UsmBm",
+              "name": "Meridian sign",
+              "x": 16,
+              "y": 58
+            },
+            {
+              "type": "text",
+              "id": "IKQ16",
+              "x": 55,
+              "y": 62,
+              "name": "Workspace directory / app brand",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 204,
+              "content": "Mimir",
+              "fontFamily": "Inter",
+              "fontSize": 19,
+              "fontWeight": "600",
+              "letterSpacing": -0.45
+            },
+            {
+              "type": "rectangle",
+              "id": "IKQ17",
+              "x": 0,
+              "y": 101,
+              "name": "Divider",
+              "fill": "$border",
+              "width": 390,
+              "height": 1
+            },
+            {
+              "id": "IKQ18",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Inbox · 44 pt",
+              "width": 44,
+              "height": 44,
+              "x": 288,
+              "y": 51,
+              "descendants": {
+                "Nui19": {
+                  "fill": "$foreground",
+                  "icon": "inbox"
+                }
+              }
+            },
+            {
+              "type": "text",
+              "id": "IKQ19",
+              "x": 18,
+              "y": 121,
+              "name": "Breadcrumb",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 320,
+              "content": "WORKSPACE / KNOWLEDGE / SEARCH",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500"
+            },
+            {
+              "type": "text",
+              "id": "IKQ20",
+              "x": 16,
+              "y": 140,
+              "name": "Page heading",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 277,
+              "content": "Search",
+              "fontFamily": "Inter",
+              "fontSize": 28,
+              "fontWeight": "600"
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 2,
+              "id": "IKQ21",
+              "x": 130,
+              "y": 832,
+              "name": "Home indicator",
+              "fill": "$foreground",
+              "width": 130,
+              "height": 4
+            },
+            {
+              "id": "IKQ22",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Settings · 44 pt",
+              "x": 339,
+              "y": 51,
+              "width": 44,
+              "height": 44,
+              "descendants": {
+                "Nui19": {
+                  "icon": "settings",
+                  "fill": "$foreground"
+                }
+              }
+            },
+            {
+              "id": "IKQ23",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Knowledge · 44 pt",
+              "x": 237,
+              "y": 51,
+              "width": 44,
+              "height": 44,
+              "fill": "$accent",
+              "cornerRadius": "$radius-control",
+              "descendants": {
+                "Nui19": {
+                  "icon": "library-big",
+                  "fill": "$foreground"
+                }
+              }
+            },
+            {
+              "type": "frame",
+              "id": "IKQ24",
+              "x": 16,
+              "y": 190,
+              "name": "Content",
+              "width": 358,
+              "layout": "vertical",
+              "gap": 12,
+              "children": [
+                {
+                  "id": "IKQ1",
+                  "type": "ref",
+                  "ref": "Nui31",
+                  "name": "Search field",
+                  "descendants": {
+                    "Nui30": {
+                      "content": "release",
+                      "fill": "$foreground"
+                    }
+                  }
+                },
+                {
+                  "id": "IKQ2",
+                  "name": "Feedback",
+                  "type": "ref",
+                  "ref": "Nui42",
+                  "width": 358,
+                  "height": 76,
+                  "fill": "$destructive-surface",
+                  "descendants": {
+                    "Nui40": {
+                      "icon": "circle-alert",
+                      "fill": "$destructive"
+                    },
+                    "Nui41": {
+                      "content": "Too many searches. Wait a moment and try again.",
+                      "width": 304,
+                      "fill": "$destructive"
+                    }
+                  }
+                },
+                {
+                  "type": "text",
+                  "id": "IKQ3",
+                  "name": "TIMEOUT · ALTERNATE STATE",
+                  "fill": "$foreground",
+                  "content": "TIMEOUT · ALTERNATE STATE",
+                  "fontFamily": "IBM Plex Mono",
+                  "fontSize": 13,
+                  "fontWeight": "600",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container"
+                },
+                {
+                  "id": "IKQ4",
+                  "type": "ref",
+                  "ref": "Nui31",
+                  "name": "Search field",
+                  "descendants": {
+                    "Nui30": {
+                      "content": "release",
+                      "fill": "$foreground"
+                    }
+                  }
+                },
+                {
+                  "id": "IKQ5",
+                  "name": "Feedback",
+                  "type": "ref",
+                  "ref": "Nui42",
+                  "width": 358,
+                  "height": 76,
+                  "fill": "$destructive-surface",
+                  "descendants": {
+                    "Nui40": {
+                      "icon": "circle-alert",
+                      "fill": "$destructive"
+                    },
+                    "Nui41": {
+                      "content": "The search took too long. Use more specific words.",
+                      "width": 304,
+                      "fill": "$destructive"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "IKQ82",
+          "x": 1950,
+          "y": 9304,
+          "name": "I.K3c · Knowledge / Rejected save / iPhone",
+          "theme": {
+            "Chart": "Day"
+          },
+          "clip": true,
+          "width": 390,
+          "height": 844,
+          "fill": "$background",
+          "layout": "none",
+          "children": [
+            {
+              "type": "rectangle",
+              "id": "IKQ83",
+              "x": 0,
+              "y": 0,
+              "name": "System status bar",
+              "fill": "$masthead",
+              "width": 390,
+              "height": 46
+            },
+            {
+              "type": "text",
+              "id": "IKQ84",
+              "x": 26,
+              "y": 12,
+              "name": "System time",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 80,
+              "content": "9:41",
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "650"
+            },
+            {
+              "type": "path",
+              "id": "IKQ85",
+              "x": 303,
+              "y": 17,
+              "name": "Cellular signal",
+              "geometry": "M1 11v-2m4 2v-4m4 4v-7m4 7v-10",
+              "viewBox": [
+                0,
+                0,
+                17,
+                12
+              ],
+              "fill": "#00000000",
+              "width": 17,
+              "height": 12,
+              "stroke": "$foreground",
+              "strokeWidth": 2,
+              "strokeLinejoin": "round",
+              "strokeLinecap": "round"
+            },
+            {
+              "type": "icon",
+              "id": "IKQ86",
+              "x": 326,
+              "y": 13,
+              "name": "wifi",
+              "width": 17,
+              "height": 17,
+              "icon": "wifi",
+              "library": "lucide",
+              "fill": "$foreground"
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 3,
+              "id": "IKQ87",
+              "x": 351,
+              "y": 17,
+              "name": "Battery outline",
+              "fill": "#00000000",
+              "width": 22,
+              "height": 11,
+              "stroke": "$muted-foreground",
+              "strokeWidth": 1
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 1,
+              "id": "IKQ88",
+              "x": 353,
+              "y": 19,
+              "name": "Battery charge",
+              "fill": "$foreground",
+              "width": 16,
+              "height": 7
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 1,
+              "id": "IKQ89",
+              "x": 374,
+              "y": 20,
+              "name": "Battery terminal",
+              "fill": "$muted-foreground",
+              "width": 2,
+              "height": 5
+            },
+            {
+              "type": "rectangle",
+              "id": "IKQ90",
+              "x": 0,
+              "y": 46,
+              "name": "Native navigation bar",
+              "fill": "$masthead",
+              "width": 390,
+              "height": 56
+            },
+            {
+              "id": "IKQ91",
+              "type": "ref",
+              "ref": "UsmBm",
+              "name": "Meridian sign",
+              "x": 16,
+              "y": 58
+            },
+            {
+              "type": "text",
+              "id": "IKQ92",
+              "x": 55,
+              "y": 62,
+              "name": "Workspace directory / app brand",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 204,
+              "content": "Mimir",
+              "fontFamily": "Inter",
+              "fontSize": 19,
+              "fontWeight": "600",
+              "letterSpacing": -0.45
+            },
+            {
+              "type": "rectangle",
+              "id": "IKQ93",
+              "x": 0,
+              "y": 101,
+              "name": "Divider",
+              "fill": "$border",
+              "width": 390,
+              "height": 1
+            },
+            {
+              "id": "IKQ94",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Inbox · 44 pt",
+              "width": 44,
+              "height": 44,
+              "x": 288,
+              "y": 51,
+              "descendants": {
+                "Nui19": {
+                  "fill": "$foreground",
+                  "icon": "inbox"
+                }
+              }
+            },
+            {
+              "type": "text",
+              "id": "IKQ95",
+              "x": 18,
+              "y": 121,
+              "name": "Breadcrumb",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 320,
+              "content": "KNOWLEDGE / GLOBAL / WORK",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500"
+            },
+            {
+              "type": "text",
+              "id": "IKQ96",
+              "x": 16,
+              "y": 140,
+              "name": "Page heading",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 277,
+              "content": "README.md",
+              "fontFamily": "Inter",
+              "fontSize": 28,
+              "fontWeight": "600"
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 2,
+              "id": "IKQ97",
+              "x": 130,
+              "y": 832,
+              "name": "Home indicator",
+              "fill": "$foreground",
+              "width": 130,
+              "height": 4
+            },
+            {
+              "id": "IKQ98",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Settings · 44 pt",
+              "x": 339,
+              "y": 51,
+              "width": 44,
+              "height": 44,
+              "descendants": {
+                "Nui19": {
+                  "icon": "settings",
+                  "fill": "$foreground"
+                }
+              }
+            },
+            {
+              "id": "IKQ99",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Knowledge · 44 pt",
+              "x": 237,
+              "y": 51,
+              "width": 44,
+              "height": 44,
+              "fill": "$accent",
+              "cornerRadius": "$radius-control",
+              "descendants": {
+                "Nui19": {
+                  "icon": "library-big",
+                  "fill": "$foreground"
+                }
+              }
+            },
+            {
+              "type": "frame",
+              "id": "IKQ100",
+              "x": 16,
+              "y": 190,
+              "name": "Content",
+              "width": 358,
+              "layout": "vertical",
+              "gap": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "IKQ59",
+                  "name": "Draft retained",
+                  "width": "fill_container",
+                  "fill": "$card",
+                  "cornerRadius": "$radius-panel",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "IKQ51",
+                      "name": "Group",
+                      "width": "fill_container",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "IKQ52",
+                          "name": "work/README.md",
+                          "fill": "$foreground",
+                          "content": "work/README.md",
+                          "fontFamily": "IBM Plex Mono",
+                          "fontSize": 13,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "IKQ53",
+                          "name": "Spacer",
+                          "width": "fill_container",
+                          "height": 1
+                        }
+                      ]
+                    },
+                    {
+                      "id": "IKQ54",
+                      "type": "ref",
+                      "ref": "zTk7b",
+                      "name": "Publish state",
+                      "fill": "$warning-surface",
+                      "descendants": {
+                        "bkY4i": {
+                          "content": "Unpublished",
+                          "fill": "$warning"
+                        }
+                      }
+                    },
+                    {
+                      "id": "IKQ55",
+                      "name": "Feedback",
+                      "type": "ref",
+                      "ref": "Nui42",
+                      "width": 326,
+                      "height": 76,
+                      "fill": "$warning-surface",
+                      "descendants": {
+                        "Nui40": {
+                          "icon": "triangle-alert",
+                          "fill": "$warning"
+                        },
+                        "Nui41": {
+                          "content": "Workspace limit exceeded Nothing was published.",
+                          "width": 272,
+                          "fill": "$warning"
+                        }
+                      }
+                    },
+                    {
+                      "type": "frame",
+                      "id": "IKQ56",
+                      "name": "Group",
+                      "width": "fill_container",
+                      "gap": 10,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "id": "IKQ57",
+                          "type": "ref",
+                          "ref": "Mdn85",
+                          "name": "Discard",
+                          "width": "fill_container",
+                          "descendants": {
+                            "Mdn86": {
+                              "content": "Discard"
+                            }
+                          }
+                        },
+                        {
+                          "id": "IKQ58",
+                          "type": "ref",
+                          "ref": "Mdn83",
+                          "name": "Save",
+                          "width": "fill_container",
+                          "descendants": {
+                            "Mdn84": {
+                              "content": "Save"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "IKQ73",
+                  "name": "File text",
+                  "width": "fill_container",
+                  "fill": "$card",
+                  "cornerRadius": "$radius-panel",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "IKQ68",
+                      "name": "PATH IN GLOBAL",
+                      "fill": "$foreground",
+                      "content": "PATH IN GLOBAL",
+                      "fontFamily": "IBM Plex Mono",
+                      "fontSize": 13,
+                      "fontWeight": "600",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container"
+                    },
+                    {
+                      "type": "text",
+                      "id": "IKQ69",
+                      "name": "work/README.md",
+                      "fill": "$foreground",
+                      "content": "work/README.md",
+                      "fontFamily": "IBM Plex Mono",
+                      "fontSize": 13,
+                      "fontWeight": "600",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container"
+                    },
+                    {
+                      "type": "text",
+                      "id": "IKQ70",
+                      "name": "# Release work\n\nKeep this draft.",
+                      "fill": "$foreground",
+                      "content": "# Release work\n\nKeep this draft.",
+                      "fontFamily": "IBM Plex Mono",
+                      "fontSize": 13,
+                      "fontWeight": "600",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container"
+                    },
+                    {
+                      "id": "IKQ71",
+                      "name": "Attach file",
+                      "type": "ref",
+                      "ref": "Mdn85",
+                      "width": "fill_container",
+                      "descendants": {
+                        "Mdn86": {
+                          "content": "Attach file"
+                        }
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "id": "IKQ72",
+                      "name": "Inserts a link at the cursor. Up t",
+                      "fill": "$body",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Inserts a link at the cursor. Up to 25 MiB.",
+                      "lineHeight": 1.4,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "IKQ153",
+          "x": 2400,
+          "y": 9304,
+          "name": "I.K3d · Knowledge / Attachment links / iPhone",
+          "theme": {
+            "Chart": "Night"
+          },
+          "clip": true,
+          "width": 390,
+          "height": 844,
+          "fill": "$background",
+          "layout": "none",
+          "children": [
+            {
+              "type": "rectangle",
+              "id": "IKQ154",
+              "x": 0,
+              "y": 0,
+              "name": "System status bar",
+              "fill": "$masthead",
+              "width": 390,
+              "height": 46
+            },
+            {
+              "type": "text",
+              "id": "IKQ155",
+              "x": 26,
+              "y": 12,
+              "name": "System time",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 80,
+              "content": "9:41",
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "650"
+            },
+            {
+              "type": "path",
+              "id": "IKQ156",
+              "x": 303,
+              "y": 17,
+              "name": "Cellular signal",
+              "geometry": "M1 11v-2m4 2v-4m4 4v-7m4 7v-10",
+              "viewBox": [
+                0,
+                0,
+                17,
+                12
+              ],
+              "fill": "#00000000",
+              "width": 17,
+              "height": 12,
+              "stroke": "$foreground",
+              "strokeWidth": 2,
+              "strokeLinejoin": "round",
+              "strokeLinecap": "round"
+            },
+            {
+              "type": "icon",
+              "id": "IKQ157",
+              "x": 326,
+              "y": 13,
+              "name": "wifi",
+              "width": 17,
+              "height": 17,
+              "icon": "wifi",
+              "library": "lucide",
+              "fill": "$foreground"
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 3,
+              "id": "IKQ158",
+              "x": 351,
+              "y": 17,
+              "name": "Battery outline",
+              "fill": "#00000000",
+              "width": 22,
+              "height": 11,
+              "stroke": "$muted-foreground",
+              "strokeWidth": 1
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 1,
+              "id": "IKQ159",
+              "x": 353,
+              "y": 19,
+              "name": "Battery charge",
+              "fill": "$foreground",
+              "width": 16,
+              "height": 7
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 1,
+              "id": "IKQ160",
+              "x": 374,
+              "y": 20,
+              "name": "Battery terminal",
+              "fill": "$muted-foreground",
+              "width": 2,
+              "height": 5
+            },
+            {
+              "type": "rectangle",
+              "id": "IKQ161",
+              "x": 0,
+              "y": 46,
+              "name": "Native navigation bar",
+              "fill": "$masthead",
+              "width": 390,
+              "height": 56
+            },
+            {
+              "id": "IKQ162",
+              "type": "ref",
+              "ref": "UsmBm",
+              "name": "Meridian sign",
+              "x": 16,
+              "y": 58
+            },
+            {
+              "type": "text",
+              "id": "IKQ163",
+              "x": 55,
+              "y": 62,
+              "name": "Workspace directory / app brand",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 204,
+              "content": "Mimir",
+              "fontFamily": "Inter",
+              "fontSize": 19,
+              "fontWeight": "600",
+              "letterSpacing": -0.45
+            },
+            {
+              "type": "rectangle",
+              "id": "IKQ164",
+              "x": 0,
+              "y": 101,
+              "name": "Divider",
+              "fill": "$border",
+              "width": 390,
+              "height": 1
+            },
+            {
+              "id": "IKQ165",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Inbox · 44 pt",
+              "width": 44,
+              "height": 44,
+              "x": 288,
+              "y": 51,
+              "descendants": {
+                "Nui19": {
+                  "fill": "$foreground",
+                  "icon": "inbox"
+                }
+              }
+            },
+            {
+              "type": "text",
+              "id": "IKQ166",
+              "x": 18,
+              "y": 121,
+              "name": "Breadcrumb",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 320,
+              "content": "KNOWLEDGE / GLOBAL / WORK",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500"
+            },
+            {
+              "type": "text",
+              "id": "IKQ167",
+              "x": 16,
+              "y": 140,
+              "name": "Page heading",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 277,
+              "content": "README.md",
+              "fontFamily": "Inter",
+              "fontSize": 28,
+              "fontWeight": "600"
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 2,
+              "id": "IKQ168",
+              "x": 130,
+              "y": 832,
+              "name": "Home indicator",
+              "fill": "$foreground",
+              "width": 130,
+              "height": 4
+            },
+            {
+              "id": "IKQ169",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Settings · 44 pt",
+              "x": 339,
+              "y": 51,
+              "width": 44,
+              "height": 44,
+              "descendants": {
+                "Nui19": {
+                  "icon": "settings",
+                  "fill": "$foreground"
+                }
+              }
+            },
+            {
+              "id": "IKQ170",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Knowledge · 44 pt",
+              "x": 237,
+              "y": 51,
+              "width": 44,
+              "height": 44,
+              "fill": "$accent",
+              "cornerRadius": "$radius-control",
+              "descendants": {
+                "Nui19": {
+                  "icon": "library-big",
+                  "fill": "$foreground"
+                }
+              }
+            },
+            {
+              "type": "frame",
+              "id": "IKQ171",
+              "x": 16,
+              "y": 190,
+              "name": "Content",
+              "width": 358,
+              "layout": "vertical",
+              "gap": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "IKQ130",
+                  "name": "Rebuilding",
+                  "width": "fill_container",
+                  "fill": "$card",
+                  "cornerRadius": "$radius-panel",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "IKQ127",
+                      "name": "Attachment references · 4f2a9c2",
+                      "fill": "$foreground",
+                      "content": "Attachment references · 4f2a9c2",
+                      "fontFamily": "IBM Plex Mono",
+                      "fontSize": 13,
+                      "fontWeight": "600",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container"
+                    },
+                    {
+                      "id": "IKQ128",
+                      "name": "Feedback",
+                      "type": "ref",
+                      "ref": "Nui42",
+                      "width": 326,
+                      "height": 76,
+                      "fill": "$warning-surface",
+                      "descendants": {
+                        "Nui40": {
+                          "icon": "triangle-alert",
+                          "fill": "$warning"
+                        },
+                        "Nui41": {
+                          "content": "Attachment links are being rebuilt. Reload later to check them.",
+                          "width": 272,
+                          "fill": "$warning"
+                        }
+                      }
+                    },
+                    {
+                      "id": "IKQ129",
+                      "name": "Refresh links",
+                      "type": "ref",
+                      "ref": "Mdn85",
+                      "width": "fill_container",
+                      "descendants": {
+                        "Mdn86": {
+                          "content": "Refresh links"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "IKQ139",
+                  "name": "AFTER REFRESH",
+                  "fill": "$foreground",
+                  "content": "AFTER REFRESH",
+                  "fontFamily": "IBM Plex Mono",
+                  "fontSize": 13,
+                  "fontWeight": "600",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container"
+                },
+                {
+                  "type": "frame",
+                  "id": "IKQ144",
+                  "name": "Ready",
+                  "width": "fill_container",
+                  "fill": "$card",
+                  "cornerRadius": "$radius-panel",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "IKQ140",
+                      "name": "Attachment references · 4f2a9c2",
+                      "fill": "$foreground",
+                      "content": "Attachment references · 4f2a9c2",
+                      "fontFamily": "IBM Plex Mono",
+                      "fontSize": 13,
+                      "fontWeight": "600",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container"
+                    },
+                    {
+                      "type": "text",
+                      "id": "IKQ141",
+                      "name": "00000000   release-notes.pdf",
+                      "fill": "$body",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "00000000   release-notes.pdf",
+                      "lineHeight": 1.4,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "text",
+                      "id": "IKQ142",
+                      "name": "ff21875a   Invalid reference",
+                      "fill": "$body",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "ff21875a   Invalid reference",
+                      "lineHeight": 1.4,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "id": "IKQ143",
+                      "name": "Refresh links",
+                      "type": "ref",
+                      "ref": "Mdn85",
+                      "width": "fill_container",
+                      "descendants": {
+                        "Mdn86": {
+                          "content": "Refresh links"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "IKQ232",
+          "x": 2850,
+          "y": 9304,
+          "name": "I.K10b · Knowledge / Transfer and key limits / iPhone",
+          "theme": {
+            "Chart": "Day"
+          },
+          "clip": true,
+          "width": 390,
+          "height": 844,
+          "fill": "$background",
+          "layout": "none",
+          "children": [
+            {
+              "type": "rectangle",
+              "id": "IKQ233",
+              "x": 0,
+              "y": 0,
+              "name": "System status bar",
+              "fill": "$masthead",
+              "width": 390,
+              "height": 46
+            },
+            {
+              "type": "text",
+              "id": "IKQ234",
+              "x": 26,
+              "y": 12,
+              "name": "System time",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 80,
+              "content": "9:41",
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "650"
+            },
+            {
+              "type": "path",
+              "id": "IKQ235",
+              "x": 303,
+              "y": 17,
+              "name": "Cellular signal",
+              "geometry": "M1 11v-2m4 2v-4m4 4v-7m4 7v-10",
+              "viewBox": [
+                0,
+                0,
+                17,
+                12
+              ],
+              "fill": "#00000000",
+              "width": 17,
+              "height": 12,
+              "stroke": "$foreground",
+              "strokeWidth": 2,
+              "strokeLinejoin": "round",
+              "strokeLinecap": "round"
+            },
+            {
+              "type": "icon",
+              "id": "IKQ236",
+              "x": 326,
+              "y": 13,
+              "name": "wifi",
+              "width": 17,
+              "height": 17,
+              "icon": "wifi",
+              "library": "lucide",
+              "fill": "$foreground"
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 3,
+              "id": "IKQ237",
+              "x": 351,
+              "y": 17,
+              "name": "Battery outline",
+              "fill": "#00000000",
+              "width": 22,
+              "height": 11,
+              "stroke": "$muted-foreground",
+              "strokeWidth": 1
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 1,
+              "id": "IKQ238",
+              "x": 353,
+              "y": 19,
+              "name": "Battery charge",
+              "fill": "$foreground",
+              "width": 16,
+              "height": 7
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 1,
+              "id": "IKQ239",
+              "x": 374,
+              "y": 20,
+              "name": "Battery terminal",
+              "fill": "$muted-foreground",
+              "width": 2,
+              "height": 5
+            },
+            {
+              "type": "rectangle",
+              "id": "IKQ240",
+              "x": 0,
+              "y": 46,
+              "name": "Native navigation bar",
+              "fill": "$masthead",
+              "width": 390,
+              "height": 56
+            },
+            {
+              "id": "IKQ241",
+              "type": "ref",
+              "ref": "UsmBm",
+              "name": "Meridian sign",
+              "x": 16,
+              "y": 58
+            },
+            {
+              "type": "text",
+              "id": "IKQ242",
+              "x": 55,
+              "y": 62,
+              "name": "Workspace directory / app brand",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 204,
+              "content": "Mimir",
+              "fontFamily": "Inter",
+              "fontSize": 19,
+              "fontWeight": "600",
+              "letterSpacing": -0.45
+            },
+            {
+              "type": "rectangle",
+              "id": "IKQ243",
+              "x": 0,
+              "y": 101,
+              "name": "Divider",
+              "fill": "$border",
+              "width": 390,
+              "height": 1
+            },
+            {
+              "id": "IKQ244",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Inbox · 44 pt",
+              "width": 44,
+              "height": 44,
+              "x": 288,
+              "y": 51,
+              "descendants": {
+                "Nui19": {
+                  "fill": "$foreground",
+                  "icon": "inbox"
+                }
+              }
+            },
+            {
+              "type": "text",
+              "id": "IKQ245",
+              "x": 18,
+              "y": 121,
+              "name": "Breadcrumb",
+              "fill": "$muted-foreground",
+              "textGrowth": "fixed-width",
+              "width": 320,
+              "content": "KNOWLEDGE / FEEDBACK",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500"
+            },
+            {
+              "type": "text",
+              "id": "IKQ246",
+              "x": 16,
+              "y": 140,
+              "name": "Page heading",
+              "fill": "$foreground",
+              "textGrowth": "fixed-width",
+              "width": 277,
+              "content": "Limits",
+              "fontFamily": "Inter",
+              "fontSize": 28,
+              "fontWeight": "600"
+            },
+            {
+              "type": "rectangle",
+              "cornerRadius": 2,
+              "id": "IKQ247",
+              "x": 130,
+              "y": 832,
+              "name": "Home indicator",
+              "fill": "$foreground",
+              "width": 130,
+              "height": 4
+            },
+            {
+              "id": "IKQ248",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Settings · 44 pt",
+              "x": 339,
+              "y": 51,
+              "width": 44,
+              "height": 44,
+              "descendants": {
+                "Nui19": {
+                  "icon": "settings",
+                  "fill": "$foreground"
+                }
+              }
+            },
+            {
+              "id": "IKQ249",
+              "type": "ref",
+              "ref": "Nui20",
+              "name": "Knowledge · 44 pt",
+              "x": 237,
+              "y": 51,
+              "width": 44,
+              "height": 44,
+              "fill": "$accent",
+              "cornerRadius": "$radius-control",
+              "descendants": {
+                "Nui19": {
+                  "icon": "library-big",
+                  "fill": "$foreground"
+                }
+              }
+            },
+            {
+              "type": "frame",
+              "id": "IKQ250",
+              "x": 16,
+              "y": 190,
+              "name": "Content",
+              "width": 358,
+              "layout": "vertical",
+              "gap": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "IKQ200",
+                  "name": "Import",
+                  "width": "fill_container",
+                  "fill": "$card",
+                  "cornerRadius": "$radius-panel",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "IKQ198",
+                      "name": "ZIP IMPORT",
+                      "fill": "$foreground",
+                      "content": "ZIP IMPORT",
+                      "fontFamily": "IBM Plex Mono",
+                      "fontSize": 13,
+                      "fontWeight": "600",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container"
+                    },
+                    {
+                      "id": "IKQ199",
+                      "name": "Feedback",
+                      "type": "ref",
+                      "ref": "Nui42",
+                      "width": 326,
+                      "height": 76,
+                      "fill": "$destructive-surface",
+                      "descendants": {
+                        "Nui40": {
+                          "icon": "circle-alert",
+                          "fill": "$destructive"
+                        },
+                        "Nui41": {
+                          "content": "The ZIP archive is larger than 32 MiB.",
+                          "width": 272,
+                          "fill": "$destructive"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "IKQ212",
+                  "name": "Attachment",
+                  "width": "fill_container",
+                  "fill": "$card",
+                  "cornerRadius": "$radius-panel",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "IKQ209",
+                      "name": "ATTACH FILE",
+                      "fill": "$foreground",
+                      "content": "ATTACH FILE",
+                      "fontFamily": "IBM Plex Mono",
+                      "fontSize": 13,
+                      "fontWeight": "600",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container"
+                    },
+                    {
+                      "id": "IKQ210",
+                      "name": "Feedback",
+                      "type": "ref",
+                      "ref": "Nui42",
+                      "width": 326,
+                      "height": 76,
+                      "fill": "$destructive-surface",
+                      "descendants": {
+                        "Nui40": {
+                          "icon": "circle-alert",
+                          "fill": "$destructive"
+                        },
+                        "Nui41": {
+                          "content": "File exceeds the transfer limit.",
+                          "width": 272,
+                          "fill": "$destructive"
+                        }
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "id": "IKQ211",
+                      "name": "Inserts a link at the cursor. Up t",
+                      "fill": "$body",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Inserts a link at the cursor. Up to 25 MiB.",
+                      "lineHeight": 1.4,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "IKQ223",
+                  "name": "Key quota",
+                  "width": "fill_container",
+                  "fill": "$card",
+                  "cornerRadius": "$radius-panel",
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 8,
+                  "padding": 16,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "IKQ221",
+                      "name": "YOUR KEYS · 10 OF 10",
+                      "fill": "$foreground",
+                      "content": "YOUR KEYS · 10 OF 10",
+                      "fontFamily": "IBM Plex Mono",
+                      "fontSize": 13,
+                      "fontWeight": "600",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container"
+                    },
+                    {
+                      "id": "IKQ222",
+                      "name": "Feedback",
+                      "type": "ref",
+                      "ref": "Nui42",
+                      "width": 326,
+                      "height": 76,
+                      "fill": "$destructive-surface",
+                      "descendants": {
+                        "Nui40": {
+                          "icon": "circle-alert",
+                          "fill": "$destructive"
+                        },
+                        "Nui41": {
+                          "content": "You can add up to 10 keys. Remove one first.",
+                          "width": 272,
+                          "fill": "$destructive"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
         }
       ]
     }

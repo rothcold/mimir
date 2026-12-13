@@ -7,10 +7,11 @@ struct AttachmentInput: Sendable {
 
     init(url: URL, purpose: UploadPurpose) throws { try self.init(url: url, limit: purpose.limit) }
 
-    init(url: URL, limit: UInt64) throws {
+    init(url: URL, limit: UInt64, oversized: String? = nil) throws {
         guard url.isFileURL,
               let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true, let length = values.fileSize, length >= 0 else { throw APIError.localFile }
+        if UInt64(length) > limit, let oversized { throw APIError.rejected(.limit, oversized) }
         guard length > 0, UInt64(length) <= limit else {
             throw APIError.rejected(.limit, "Choose a nonempty file up to \(limit / 1_048_576) MiB.")
         }

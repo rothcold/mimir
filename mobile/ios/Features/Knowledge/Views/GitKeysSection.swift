@@ -14,6 +14,7 @@ struct GitKeysSection: View {
     private static let fileLimit = 16 * 1024
 
     var body: some View {
+        let full = knowledge.keys.count >= KnowledgeLimits.keyCount
         let problem = input.isEmpty ? nil : GitKeyInput.problem(input)
         VStack(alignment: .leading, spacing: MeridianSize.space3) {
             Text("Add your own Git client's public key. Agent keys are not listed here.")
@@ -22,7 +23,7 @@ struct GitKeysSection: View {
             PlainTextEditor(text: $input, palette: palette, accessibilityLabel: "Public key", accessibilityIdentifier: "gitPublicKey")
                 .frame(minHeight: 88)
                 .modifier(InputStyle(palette: palette, focused: false))
-            if let message = problem ?? knowledge.keyNotice {
+            if let message = problem ?? knowledge.keyNotice ?? (full ? KnowledgeLimits.keys : nil) {
                 MeridianAlert(text: message, tone: .error, palette: palette).accessibilityIdentifier("gitKeyError")
             }
             HStack(spacing: MeridianSize.space2) {
@@ -32,13 +33,13 @@ struct GitKeysSection: View {
                     Task { if await workspace.addGitKey(input) { input = "" } }
                 }
                 .buttonStyle(ActionStyle(palette: palette, variant: .primary))
-                .disabled(input.isEmpty || problem != nil)
+                .disabled(input.isEmpty || problem != nil || full)
                 .accessibilityIdentifier("addGitKey")
             }
             HStack {
                 Text("Your keys").font(.headline).foregroundStyle(palette.foreground).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Text("\(knowledge.keys.count) of 10").font(.caption.monospaced()).foregroundStyle(palette.mutedForeground)
+                Text("\(knowledge.keys.count) of \(KnowledgeLimits.keyCount)").font(.caption.monospaced()).foregroundStyle(palette.mutedForeground)
             }
             if knowledge.keysLoaded && knowledge.keys.isEmpty {
                 Text("No personal keys yet.").font(.callout).foregroundStyle(palette.mutedForeground)

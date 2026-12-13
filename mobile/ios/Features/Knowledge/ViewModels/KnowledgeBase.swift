@@ -117,7 +117,30 @@ final class KnowledgeBase {
     var hits: [KnowledgeHit] = []
     var hitsNext: String?
     var searched: String?
+    var searchError: String?
+    var importError: String?
     var editor: KnowledgeEditSession?
+    private struct DraftKey: Hashable {
+        let library: String
+        let path: String?
+        let directory: String?
+
+        init(_ editor: KnowledgeEditSession) {
+            library = editor.library
+            path = editor.originalPath
+            directory = editor.newDirectory
+        }
+    }
+    private var drafts: [DraftKey: KnowledgeEditSession] = [:]
+
+    /// Keep drafts in this session only. Moves still belong to the original path.
+    func openEditor(_ fresh: KnowledgeEditSession) {
+        if let editor, editor.awaitingReceipt || (editor.publish == .unpublished && editor.isDirty) {
+            drafts[DraftKey(editor)] = editor
+        }
+        editor = drafts.removeValue(forKey: DraftKey(fresh)) ?? fresh
+    }
+
     var history: [KnowledgeCommit] = []
     var commitDiff: (commit: KnowledgeCommit, hunks: [KnowledgeHunk])?
     var importing: ImportState?
@@ -166,6 +189,9 @@ final class KnowledgeBase {
         hits = []
         hitsNext = nil
         searched = nil
+        searchError = nil
+        importError = nil
+        drafts.removeAll()
         editor = nil
         history = []
         commitDiff = nil

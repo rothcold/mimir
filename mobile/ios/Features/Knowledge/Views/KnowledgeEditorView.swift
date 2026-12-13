@@ -41,6 +41,10 @@ struct KnowledgeEditorView: View {
                 .disabled(workspace.busy)
                 .accessibilityHint("Uploads a file and inserts its link at the cursor")
                 .accessibilityIdentifier("knowledgeAttach")
+                Text("Inserts a link at the cursor. Up to 25 MiB.").font(.caption).foregroundStyle(palette.mutedForeground)
+                if let problem = editor.attachmentError {
+                    MeridianAlert(text: problem, tone: .error, palette: palette).accessibilityIdentifier("knowledgeAttachmentError")
+                }
             }
             .disabled(editor.awaitingReceipt)
             .fileImporter(isPresented: $attaching, allowedContentTypes: [.item]) { result in
@@ -129,10 +133,14 @@ struct KnowledgeEditorView: View {
             case .unpublished:
                 MeridianBadge(text: editor.receiptLost ? "Not confirmed" : "Unpublished", emphasized: true, palette: palette)
                     .accessibilityIdentifier("knowledgePublishState")
-                Text(editor.receiptLost
-                     ? "The save was sent but its result was not received. Retry sends the same save; it cannot publish twice."
-                     : "Changes are not saved. Save creates one commit on main.")
-                    .font(.callout).foregroundStyle(palette.body)
+                if let problem = editor.rejection {
+                    MeridianAlert(text: problem, tone: .warning, palette: palette).accessibilityIdentifier("knowledgeSaveError")
+                } else {
+                    Text(editor.receiptLost
+                         ? "The save was sent but its result was not received. Retry sends the same save; it cannot publish twice."
+                         : "Changes are not saved. Save creates one commit on main.")
+                        .font(.callout).foregroundStyle(palette.body)
+                }
                 HStack(spacing: MeridianSize.space2) {
                     if !editor.awaitingReceipt && editor.isPublishedFile {
                         Button("Discard") { knowledge.editor?.discard() }

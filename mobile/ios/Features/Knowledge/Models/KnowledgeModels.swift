@@ -77,6 +77,28 @@ extension KnowledgeKeyState {
     }
 }
 
+enum KnowledgeLimits {
+    static let keyCount = 10
+    static let keys = "You can add up to \(keyCount) keys. Remove one first."
+    static let archive = "The ZIP archive is larger than 32 MiB."
+    static let attachment = "File exceeds the transfer limit."
+    static let preview = "Workspace limit exceeded. Check the ZIP limits: 64 MiB expanded, 5,000 entries and 100:1 compression. Nothing was written."
+
+    static func search(_ code: Rejection) -> String? {
+        switch code {
+        case .rateLimited: "Too many searches. Wait a moment and try again."
+        case .limit: "The search took too long. Use more specific words."
+        default: nil
+        }
+    }
+
+    static func checkText(_ text: String, path: String) throws {
+        if text.utf8.count > 512 * 1024 {
+            throw APIError.rejected(.limit, "\(path) is larger than 512 KiB.")
+        }
+    }
+}
+
 /// The publish state of one file in the editor, and the request ID reused after a lost receipt.
 struct KnowledgeEditSession: Equatable {
     enum Publish: Equatable {
@@ -88,6 +110,7 @@ struct KnowledgeEditSession: Equatable {
     let library: String
     /// Path at the base commit; `nil` for a file that is not published yet.
     private(set) var originalPath: String?
+    private(set) var newDirectory: String?
     private(set) var base: String?
     private(set) var savedText: String
     var path: String
@@ -97,6 +120,8 @@ struct KnowledgeEditSession: Equatable {
     private(set) var request: String?
     private(set) var receiptLost = false
     private(set) var deleting = false
+    private(set) var rejection: String?
+    var attachmentError: String?
     private var sentChanges: [KnowledgeEditInput]?
 
     init(library: String, path: String, commit: String, text: String) {
@@ -113,6 +138,7 @@ struct KnowledgeEditSession: Equatable {
     init(library: String, directory: String, base: String?) {
         self.library = library
         self.base = base
+        newDirectory = directory
         savedText = ""
         path = directory.isEmpty ? "untitled.md" : "\(directory)/untitled.md"
         text = ""
@@ -137,6 +163,7 @@ struct KnowledgeEditSession: Equatable {
 
     mutating func edit(text: String? = nil, path: String? = nil) {
         guard request == nil else { return }
+        rejection = nil
         if let text { self.text = text }
         if let path { self.path = path }
         if case .needsResolution = publish { return }
@@ -156,6 +183,8 @@ struct KnowledgeEditSession: Equatable {
 
     mutating func discard() {
         guard request == nil else { return }
+        rejection = nil
+        attachmentError = nil
         text = savedText
         path = originalPath ?? path
         publish = base.map { originalPath == nil ? .unpublished : .published(commit: $0) } ?? .unpublished
@@ -172,6 +201,8 @@ struct KnowledgeEditSession: Equatable {
         deleting = delete && originalPath != nil
         let edits = changes
         guard !edits.isEmpty else { deleting = false; return nil }
+        rejection = nil
+        attachmentError = nil
         let id = newID()
         request = id
         sentChanges = edits
@@ -195,6 +226,7 @@ struct KnowledgeEditSession: Equatable {
             } else {
                 savedText = text
                 originalPath = normalizedPath
+                newDirectory = nil
             }
             publish = .published(commit: commit)
         case .needsResolution(let library, let pending) where library == self.library:
@@ -210,7 +242,11 @@ struct KnowledgeEditSession: Equatable {
     }
 
     /// The server refused the save, so nothing was recorded under this ID.
-    mutating func rejected() {
+    mutating func rejected(limit: String? = nil) {
+        if let limit {
+            rejection = "\(limit) Nothing was published."
+            publish = .unpublished
+        }
         request = nil
         sentChanges = nil
         receiptLost = false

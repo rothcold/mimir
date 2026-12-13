@@ -70,30 +70,36 @@ extension Workspace {
         }
     }
 
-    func search(_ query: String, library: String?) async {
+    func search(_ query: String, library: String?, after: String? = nil) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         await use { api in
-            guard case .search(let items, let next) = try await api.knowledge(.search(library: library, query: trimmed, after: nil)) else {
-                throw APIError.incompatible
+            knowledge.searchError = nil
+            if after == nil {
+                knowledge.query = query
+                knowledge.searchLibrary = library
+                knowledge.searched = nil
+                knowledge.hits = []
+                knowledge.hitsNext = nil
             }
-            knowledge.hits = items
-            knowledge.hitsNext = next
-            knowledge.searched = trimmed
-            knowledge.searchLibrary = library
+            do {
+                guard case .search(let items, let next) = try await api.knowledge(.search(library: library, query: trimmed, after: after)) else {
+                    throw APIError.incompatible
+                }
+                knowledge.hits += items
+                knowledge.hitsNext = next
+                knowledge.searched = trimmed
+            } catch APIError.rejected(let code, let detail) {
+                guard let error = KnowledgeLimits.search(code) else { throw APIError.rejected(code, detail) }
+                knowledge.searchError = error
+            }
             if knowledge.route != .search { knowledge.push(.search) }
         }
     }
 
     func loadMoreHits() async {
         guard let query = knowledge.searched, let after = knowledge.hitsNext else { return }
-        await use { api in
-            guard case .search(let items, let next) = try await api.knowledge(.search(library: knowledge.searchLibrary, query: query, after: after)) else {
-                throw APIError.incompatible
-            }
-            knowledge.hits += items
-            knowledge.hitsNext = next
-        }
+        await search(query, library: knowledge.searchLibrary, after: after)
     }
 
     // MARK: Editor
@@ -107,7 +113,7 @@ extension Workspace {
             if let text { body = text }
             else if let download { body = try await api.knowledgeText(download: download) }
             else { throw APIError.incompatible }
-            knowledge.editor = KnowledgeEditSession(library: library, path: path, commit: commit, text: body)
+            knowledge.openEditor(.init(library: library, path: path, commit: commit, text: body))
             knowledge.commitDiff = nil
             try await loadFileHistory(api)
             if knowledge.route != .file { knowledge.push(.file) }
@@ -116,7 +122,7 @@ extension Workspace {
 
     func newKnowledgeFile(library: String, directory: String = "") {
         let base = knowledge.library(library)?.head
-        knowledge.editor = KnowledgeEditSession(library: library, directory: directory, base: base)
+        knowledge.openEditor(.init(library: library, directory: directory, base: base))
         knowledge.history = []
         knowledge.commitDiff = nil
         if knowledge.route != .file { knowledge.push(.file) }
@@ -124,7 +130,7 @@ extension Workspace {
 
     private func loadFileHistory(_ api: NativeAPI) async throws {
         guard let editor = knowledge.editor, editor.isPublishedFile else { knowledge.history = []; return }
-        guard case .log(_, let items, _) = try await api.knowledge(.log(library: editor.library, path: editor.normalizedPath, after: nil)) else {
+        guard case .log(_, let items, _) = try await api.knowledge(.log(library: editor.library, path: editor.originalPath, after: nil)) else {
             throw APIError.incompatible
         }
         knowledge.history = Array(items.prefix(5))
@@ -138,38 +144,40 @@ extension Workspace {
         }
         await use { api in
             guard case .diff(_, _, _, _, let hunks) = try await api.knowledge(
-                .diff(library: editor.library, base: parent, head: commit.id, path: editor.normalizedPath)) else { throw APIError.incompatible }
+                .diff(library: editor.library, base: parent, head: commit.id, path: editor.originalPath ?? editor.normalizedPath)) else { throw APIError.incompatible }
             knowledge.commitDiff = (commit, hunks)
         }
     }
 
     /// One explicit Save is one `knowledge_save`; after a lost receipt it resends the same request.
     func saveKnowledge(delete: Bool = false) async {
-        guard var editor = knowledge.editor, var call = editor.beginSave(delete: delete) else { return }
-        knowledge.editor = editor
-        let library = editor.library
         await use { api in
+            guard let library = knowledge.editor?.library, var call = knowledge.editor?.beginSave(delete: delete) else { return }
+            let deleting = knowledge.editor?.deleting == true
             do {
                 call = try await stageTexts(call, library: library, api: api)
                 knowledge.editor?.sent(call)
                 let outcome = try await api.knowledge(call)
                 knowledge.editor?.finish(outcome)
-                guard let finished = knowledge.editor else { return }
-                switch finished.publish {
-                case .published where delete:
-                    knowledge.editor = nil
-                    await knowledgeBackAfterDelete()
-                case .published: try await loadFileHistory(api)
-                default: break
-                }
-                try? await loadLibraries(api)
-            } catch APIError.rejected(let code, let detail) {
+            } catch APIError.rejected(.limit, let detail) {
+                knowledge.editor?.rejected(limit: detail)
+                return
+            } catch APIError.rejected(let code, let detail) where code != .storage {
                 knowledge.editor?.rejected()
                 throw APIError.rejected(code, detail)
             } catch {
                 knowledge.editor?.lostReceipt()
                 throw error
             }
+            if case .published? = knowledge.editor?.publish {
+                if deleting {
+                    knowledge.editor = nil
+                    await knowledgeBackAfterDelete()
+                } else {
+                    try await loadFileHistory(api)
+                }
+            }
+            try? await loadLibraries(api)
         }
     }
 
@@ -181,12 +189,17 @@ extension Workspace {
         await use(transfer: true) { api in
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
-            let input = try AttachmentInput(url: url, limit: Self.knowledgeAttachmentLimit)
-            defer { try? input.handle.close() }
-            let item = try await api.knowledgeUpload(.upload(library: editor.library, purpose: .attachment, filename: input.filename,
-                                                             size: input.size, mime: nil), source: .file(input))
-            guard knowledge.editor?.library == editor.library else { return }
-            cursor = knowledge.editor?.insert(knowledgeAttachmentMarkdown(filename: item.filename, id: item.id, kind: item.kind), at: range)
+            knowledge.editor?.attachmentError = nil
+            do {
+                let input = try AttachmentInput(url: url, limit: Self.knowledgeAttachmentLimit, oversized: KnowledgeLimits.attachment)
+                defer { try? input.handle.close() }
+                let item = try await api.knowledgeUpload(.upload(library: editor.library, purpose: .attachment, filename: input.filename,
+                                                                 size: input.size, mime: nil), source: .file(input))
+                guard knowledge.editor?.library == editor.library else { return }
+                cursor = knowledge.editor?.insert(knowledgeAttachmentMarkdown(filename: item.filename, id: item.id, kind: item.kind), at: range)
+            } catch APIError.rejected(.limit, let detail) {
+                knowledge.editor?.attachmentError = detail
+            }
         }
         return cursor
     }
@@ -198,6 +211,13 @@ extension Workspace {
 
     /// Replaces inline texts that do not fit one record with staged `text` uploads.
     private func stageTexts(_ call: KnowledgeCall, library: String, api: NativeAPI) async throws -> KnowledgeCall {
+        switch call {
+        case .save(_, _, _, let changes):
+            for case .write(let path, .inline(let text)) in changes { try KnowledgeLimits.checkText(text, path: path) }
+        case .resolveFile(_, let path, _, .content(.inline(let text))):
+            try KnowledgeLimits.checkText(text, path: path)
+        default: break
+        }
         let indexes = Set(knowledgeStaging(call: call).map(Int.init))
         guard !indexes.isEmpty else { return call }
         func stage(_ content: KnowledgeContentInput, path: String) async throws -> KnowledgeContentInput {
@@ -228,17 +248,24 @@ extension Workspace {
         await use(transfer: true) { api in
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
-            let input = try AttachmentInput(url: url, limit: Self.importLimit)
-            defer { try? input.handle.close() }
-            let item = try await api.knowledgeUpload(.upload(library: library, purpose: .import, filename: input.filename, size: input.size,
-                                                             mime: "application/zip"), source: .file(input))
-            guard case .importPreview(let preview, let target, let base, let files, let skipped, let items, let next) =
-                    try await api.knowledge(.importPreview(library: library, upload: item.id)), target == library else {
-                throw APIError.incompatible
+            guard knowledge.importing == nil else { return }
+            knowledge.importError = nil
+            knowledge.notice = nil
+            do {
+                let input = try AttachmentInput(url: url, limit: Self.importLimit, oversized: KnowledgeLimits.archive)
+                defer { try? input.handle.close() }
+                let item = try await api.knowledgeUpload(.upload(library: library, purpose: .import, filename: input.filename, size: input.size,
+                                                                 mime: "application/zip"), source: .file(input))
+                guard case .importPreview(let preview, let target, let base, let files, let skipped, let items, let next) =
+                        try await api.knowledge(.importPreview(library: library, upload: item.id)), target == library else {
+                    throw APIError.incompatible
+                }
+                knowledge.importing = .init(filename: input.filename, preview: preview, library: library, base: base, files: files,
+                                            skipped: skipped, entries: items, next: next)
+                knowledge.push(.importPreview)
+            } catch APIError.rejected(.limit, let detail) {
+                knowledge.importError = detail == "Workspace limit exceeded" ? KnowledgeLimits.preview : detail
             }
-            knowledge.importing = .init(filename: input.filename, preview: preview, library: library, base: base, files: files,
-                                        skipped: skipped, entries: items, next: next)
-            if knowledge.route != .importPreview { knowledge.push(.importPreview) }
         }
     }
 
@@ -591,6 +618,10 @@ extension Workspace {
             knowledge.keyNotice = problem
             return false
         }
+        guard knowledge.keys.count < KnowledgeLimits.keyCount else {
+            knowledge.keyNotice = KnowledgeLimits.keys
+            return false
+        }
         let request = knowledge.keyRequest.flatMap { $0.key == key ? $0.request : nil } ?? newRequestID()
         knowledge.keyRequest = (key, request)
         knowledge.keyNotice = nil
@@ -600,12 +631,14 @@ extension Workspace {
                 guard case .keyAdded = try await api.knowledge(.addKey(request: request, publicKey: key)) else { throw APIError.incompatible }
                 knowledge.keyRequest = nil
                 added = true
-                try await loadGitKeys(api)
-            } catch APIError.rejected(let code, let detail) {
+            } catch APIError.rejected(.limit, _) {
                 knowledge.keyRequest = nil
-                knowledge.keyNotice = detail
+                knowledge.keyNotice = KnowledgeLimits.keys
+            } catch APIError.rejected(let code, let detail) {
+                if code != .storage { knowledge.keyRequest = nil }
                 throw APIError.rejected(code, detail)
             }
+            try await loadGitKeys(api)
         }
         return added
     }
@@ -613,6 +646,7 @@ extension Workspace {
     func removeGitKey(_ id: String) async {
         await use { api in
             _ = try await api.knowledge(.removeKey(id: id))
+            knowledge.keyNotice = nil
             try await loadGitKeys(api)
         }
     }
