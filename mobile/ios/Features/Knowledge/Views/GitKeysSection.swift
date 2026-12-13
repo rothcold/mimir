@@ -20,7 +20,8 @@ struct GitKeysSection: View {
             Text("Add your own Git client's public key. Agent keys are not listed here.")
                 .font(.callout).foregroundStyle(palette.mutedForeground)
             Text("Public key").font(.callout.weight(.semibold)).foregroundStyle(palette.foreground)
-            PlainTextEditor(text: $input, palette: palette, accessibilityLabel: "Public key", accessibilityIdentifier: "gitPublicKey")
+            PlainTextEditor(text: Binding(get: { input }, set: accept), palette: palette,
+                            accessibilityLabel: "Public key", accessibilityIdentifier: "gitPublicKey")
                 .frame(minHeight: 88)
                 .modifier(InputStyle(palette: palette, focused: false))
             if let message = problem ?? knowledge.keyNotice ?? (full ? KnowledgeLimits.keys : nil) {
@@ -68,13 +69,17 @@ struct GitKeysSection: View {
             }
         }
         .disabled(workspace.busy)
-        .onChange(of: input) { knowledge.keyNotice = nil }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.data, .text]) { result in
             switch result {
-            case .success(let url): input = Self.read(url) ?? ""
+            case .success(let url):
+                guard let value = Self.read(url), !value.isEmpty else {
+                    input = ""
+                    knowledge.keyNotice = "Choose a public key file (.pub) of at most 16 KB."
+                    return
+                }
+                accept(value)
             case .failure(let error): workspace.report(error)
             }
-            if input.isEmpty { knowledge.keyNotice = "Choose a public key file (.pub) of at most 16 KB." }
         }
         .confirmationDialog(removing.map { "Remove \($0.comment.isEmpty ? $0.fingerprint : $0.comment)?" } ?? "Remove key?",
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
@@ -83,6 +88,16 @@ struct GitKeysSection: View {
             }
         } message: {
             Text("Git clients using this key lose access. You can add it again later.")
+        }
+    }
+
+    private func accept(_ value: String) {
+        if knowledgePublicKeyProblem(input: value) == .privateKey {
+            input = ""
+            knowledge.keyNotice = GitKeyInput.problem(value)
+        } else {
+            input = value
+            knowledge.keyNotice = nil
         }
     }
 

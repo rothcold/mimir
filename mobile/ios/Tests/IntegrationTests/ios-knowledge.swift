@@ -61,9 +61,25 @@ extension IOSNoiseHarness {
         try verify(knowledge.proposal?.changes.count == 2, "proposal lists its file changes")
         await workspace.loadProposalDiff(path: "work/release-checklist.md")
         try verify(knowledge.proposal?.diffs["work/release-checklist.md"]?.isEmpty == false, "proposal diff loads")
+        try await command("knowledge/disk-full")
+        await workspace.decideProposal(approve: true)
+        try verify(knowledge.proposal != nil && knowledge.decision == nil && !knowledge.decisionLost
+                   && workspace.message == "Workspace limit exceeded Nothing was published.", "disk quota refuses approval without losing review")
+        try await command("knowledge/disk-ready")
         await workspace.decideProposal(approve: true)
         try verify(knowledge.proposal == nil && !knowledge.pending.contains { $0.kind == .proposal }, "approval applies once")
 
+        try await knowledgeResolution(workspace, global: global, command: command)
+        try await knowledgeSettings(command: command, workspace: workspace)
+        try await command("capabilities/hosted")
+        await reverify(workspace)
+        try verify(!workspace.knowledgeAvailable, "knowledge hidden when not advertised")
+        print("Hosted knowledge: limits, drafts, links, CJK search, proposals, merge previews, Git keys and pairing passed")
+    }
+
+    @MainActor private static func knowledgeResolution(_ workspace: Workspace, global: String,
+                                                       command: (String) async throws -> Void) async throws {
+        let knowledge = workspace.knowledge
         let conflictID = "00000000-0000-4000-b000-0000000000f2"
         await workspace.openConflict(conflictID)
         await workspace.openConflictFile("work/gate.md")
@@ -72,6 +88,9 @@ extension IOSNoiseHarness {
             throw CheckFailed(description: "Conflict file did not load its region and texts")
         }
         try verify(knowledge.conflict?.ready == false, "publish waits for every file")
+        await workspace.resolveConflictFile(.content(content: .inline(text: String(repeating: "a", count: 524_289))))
+        try verify(workspace.message == "work/gate.md is larger than 512 KiB." && knowledge.conflictFile?.draft == nil,
+                   "oversized manual resolution is not staged")
         // Main moves while the regions are on screen: the choice is refused and the file reloads.
         try await asPeer(workspace) { other in
             guard case .saved = try await other.knowledge(.save(request: UUID().uuidString.lowercased(), library: global, base: file.current,
@@ -104,6 +123,11 @@ extension IOSNoiseHarness {
         await workspace.publishResolution()
         try verify(knowledge.conflict != nil && workspace.message == nil, "publish needs a merge preview first")
 
+        try await command("knowledge/disk-full")
+        await workspace.previewResolution()
+        try verify(knowledge.resolutionPreview == nil && workspace.message == "Workspace limit exceeded Nothing was published.",
+                   "disk limit prevents a merge preview")
+        try await command("knowledge/disk-ready")
         // The final review is the whole merge, including b.md, which only the Agent changed.
         await workspace.previewResolution()
         guard let first = knowledge.resolutionPreview,
@@ -129,10 +153,19 @@ extension IOSNoiseHarness {
         }
         try verify(workspace.message == nil && knowledge.notice?.contains("Nothing was published") == true,
                    "nothing is published until the new preview is confirmed")
+        try await command("knowledge/disk-full")
+        await workspace.publishResolution()
+        try verify(knowledge.resolutionPreview == second && knowledge.publishRequest == nil
+                   && workspace.message == "Workspace limit exceeded Nothing was published.", "refusal keeps the reviewed preview")
+        try await command("knowledge/disk-ready")
         await workspace.publishResolution()
         try verify(knowledge.conflict == nil && knowledge.notice?.hasPrefix("Resolution published") == true,
                    "the confirmed new preview is published: \(workspace.message ?? "")")
 
+    }
+
+    @MainActor private static func knowledgeSettings(command: (String) async throws -> Void, workspace: Workspace) async throws {
+        let knowledge = workspace.knowledge
         // A global library without a formal commit reviews its first proposal against the empty tree.
         try await command("knowledge/empty-global")
         await workspace.openKnowledgeHome()
@@ -153,6 +186,7 @@ extension IOSNoiseHarness {
         try verify(knowledge.keysLoaded && knowledge.keys.count == 1 && knowledge.hostKeys.count == 1, "Settings 10 lists keys")
         let refused = await workspace.addGitKey("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----")
         try verify(!refused && knowledge.keys.count == 1, "private key never sent")
+        try await command("knowledge/key-adds/0")
         let added = await workspace.addGitKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISyntheticPublicKeyBodyForFixture01 phone@example.invalid")
         try verify(added && knowledge.keys.count == 2, "public key added")
         if let key = knowledge.keys.last { await workspace.removeGitKey(key.id) }
@@ -167,6 +201,12 @@ extension IOSNoiseHarness {
         let refusedLocally = await workspace.addGitKey(extra)
         try verify(!refusedLocally && knowledge.keyRequest == nil && knowledge.keys.count == 10, "a full list prevents an eleventh key")
 
+        try await command("knowledge/key-adds/2")
+        try await knowledgePairing(command: command, workspace: workspace)
+    }
+
+    @MainActor private static func knowledgePairing(command: (String) async throws -> Void, workspace: Workspace) async throws {
+        let knowledge = workspace.knowledge
         // Pairing requires an explicit library choice; a bound library is replaced only on explicit confirmation.
         try await command("pair-code/KMNP-2345/kb-host")
         let pairing = HermesPairing(workspace: workspace, code: "KMNP-2345")
@@ -183,18 +223,44 @@ extension IOSNoiseHarness {
         try await command("pair-activate")
         await workspace.navigate(.settings)
         try verify(workspace.agentConnection?.bound == true, "agent connected for the Connect panel checks")
-        do {
-            try verify(knowledge.agent?.key == .registered && knowledge.agent?.access == true, "Connect panel shows the agent key")
-            await workspace.regenerateAgentKey()
-            try verify(knowledge.agent?.key == .waiting, "regenerate revokes and waits for the agent")
-            await workspace.setAgentKnowledgeAccess(false)
-            try verify(knowledge.agent?.access == false, "knowledge access can be turned off separately")
+        try verify(knowledge.agent?.key == .registered && knowledge.agent?.access == true, "Connect panel shows the agent key")
+        let generation = workspace.agentConnection?.generation
+        let keys = knowledge.keys
+        await workspace.regenerateAgentKey()
+        try verify(knowledge.agent?.key == .waiting && knowledge.agent?.library == bound, "regenerate waits without changing the library")
+        await workspace.setAgentKnowledgeAccess(false)
+        try verify(knowledge.agent?.access == false, "knowledge access can be turned off separately")
+        await workspace.setAgentKnowledgeAccess(true)
+        await workspace.navigate(.settings)
+        try verify(knowledge.agent?.access == true && knowledge.agent?.library == bound && knowledge.keys == keys
+                   && workspace.agentConnection?.bound == true && workspace.agentConnection?.generation == generation,
+                   "restore preserves the connection, bound library and personal keys")
+        try await command("pair-code/JKLM-2345/kb-host")
+        let cancel = HermesPairing(workspace: workspace, code: "JKLM-2345")
+        try await settle(cancel) { $0.preview != nil }
+        try verify(!cancel.canAllow && cancel.libraryChoice == nil, "matching instance name does not inherit a library")
+        cancel.libraryChoice = .new
+        await cancel.act(.allow)
+        try await settle(cancel) { $0.status == .waiting }
+        await cancel.act(.cancel)
+        await workspace.openKnowledgeHome()
+        try verify(knowledge.groups.current.first?.id == bound && knowledge.libraries.count == 3, "cancel before activation keeps binding")
+        for (code, choice) in [("MPQR-2345", KnowledgePairChoiceInput.new),
+                               ("PQRS-2345", .existing(id: "00000000-0000-4000-b000-000000000003", replace: false))] {
+            try await command("pair-code/\(code)/kb-host")
+            let next = HermesPairing(workspace: workspace, code: code)
+            try await settle(next) { $0.preview != nil }
+            next.libraryChoice = choice
+            await next.act(.allow)
+            try await settle(next) { $0.status == .waiting }
+            try await command("pair-activate")
+            await workspace.openKnowledgeHome()
+            try verify(knowledge.groups.current.count == 1 && knowledge.libraries.count == 4, "one binding after activation")
+            switch choice {
+            case .new: try verify(knowledge.groups.current[0].head == nil && knowledge.groups.current[0].id != bound, "new empty library")
+            case .existing(let id, _): try verify(knowledge.groups.current[0].id == id, "link the chosen unbound library")
+            }
         }
-
-        try await command("capabilities/hosted")
-        await reverify(workspace)
-        try verify(!workspace.knowledgeAvailable, "knowledge hidden when not advertised")
-        print("Hosted knowledge: libraries, browse, save receipts, stale base, CJK search, proposal, server-built conflict regions, merge preview, empty-library proposal and Git keys passed")
     }
 
     @MainActor private static func knowledgeLinks(command: (String) async throws -> Void, workspace: Workspace, library: String) async throws {
@@ -264,7 +330,10 @@ extension IOSNoiseHarness {
         let zip = Process()
         zip.executableURL = URL(filePath: "/usr/bin/zip")
         zip.currentDirectoryURL = folder
-        zip.arguments = ["-q", "notes.zip", "note.md"]
+        try FileManager.default.createDirectory(at: folder.appending(path: "archive"), withIntermediateDirectories: false)
+        try Data("old note".utf8).write(to: folder.appending(path: "archive/note.md"))
+        try Data([0, 255]).write(to: folder.appending(path: "photo.bin"))
+        zip.arguments = ["-q", "notes.zip", "note.md", "archive/note.md", "photo.bin"]
         try zip.run()
         zip.waitUntilExit()
         try verify(zip.terminationStatus == 0, "create synthetic ZIP")
@@ -330,6 +399,36 @@ extension IOSNoiseHarness {
         await workspace.browse(library: empty)
         try verify(state.listing?.items.isEmpty == true && state.listing?.commit != published, "pure deletion while full")
         try await command("knowledge/disk-ready")
+        await workspace.openKnowledgeHome()
+        try await knowledgeImport(archive, library: empty, workspace: workspace, command: command)
+        try await command("knowledge/counts/3/6/4/3/1/0")
+    }
+
+    @MainActor private static func knowledgeImport(_ archive: URL, library: String, workspace: Workspace,
+                                                   command: (String) async throws -> Void) async throws {
+        let state = workspace.knowledge
+        let before = state.library(library)?.head
+        await workspace.importArchive(archive, library: library)
+        try verify(state.route == .importPreview && state.importing?.base == before && state.importing?.summary.added.map(\.path) == ["note.md", "archive/note.md"]
+                   && state.importing?.summary.skipped.first?.rule == .binary && state.importError == nil, "a new archive can be previewed after rejection")
+        await workspace.cancelImport()
+        await workspace.openKnowledgeHome()
+        try verify(state.importing == nil && state.library(library)?.head == before, "cancel leaves the head unchanged")
+        await workspace.importArchive(archive, library: library)
+        try await command("knowledge/disk-full")
+        await workspace.confirmImport()
+        try verify(state.importing != nil && state.importing?.request == nil && workspace.message == "Workspace limit exceeded Nothing was published.",
+                   "a refused confirmation does not become a receipt retry")
+        try await command("knowledge/disk-ready")
+        await workspace.confirmImport()
+        await workspace.confirmImport()
+        await workspace.openKnowledgeFile(library: library, path: "note.md")
+        try verify(state.editor?.text == "synthetic attachment" && state.history.first?.parents.first == before,
+                   "one confirmed preview publishes one new commit")
+        await workspace.openKnowledgeFile(library: library, path: "archive/note.md")
+        try verify(state.editor?.text == "old note", "same name in a different folder stays distinct")
+        await workspace.browse(library: library)
+        try verify(state.listing?.items.map(\.path) == ["archive", "note.md"], "skipped binary absent from listing")
         await workspace.openKnowledgeHome()
     }
 

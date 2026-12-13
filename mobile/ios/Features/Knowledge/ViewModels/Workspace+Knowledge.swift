@@ -259,13 +259,25 @@ extension Workspace {
         }
     }
 
+    // Qualify only the mutation receipt, never a failed read after a successful publish.
+    private func publishKnowledge(_ call: KnowledgeCall, api: NativeAPI) async throws -> KnowledgeOutcome {
+        knowledge.notice = nil
+        do { return try await api.knowledge(call) }
+        catch APIError.rejected(.limit, let detail) {
+            throw APIError.rejected(.limit, "\(detail) Nothing was published.")
+        }
+    }
+
     // MARK: Import
 
     func importArchive(_ url: URL, library: String) async {
         await use(transfer: true) { api in
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
-            guard knowledge.importing == nil else { return }
+            if knowledge.importing != nil {
+                if knowledge.route != .importPreview { knowledge.push(.importPreview) }
+                return
+            }
             knowledge.importError = nil
             knowledge.notice = nil
             do {
@@ -305,7 +317,7 @@ extension Workspace {
         knowledge.importing?.request = request
         await use { api in
             do {
-                let outcome = try await api.knowledge(.importConfirm(request: request, preview: state.preview))
+                let outcome = try await publishKnowledge(.importConfirm(request: request, preview: state.preview), api: api)
                 switch outcome {
                 case .saved(let library, let commit) where library == state.library:
                     knowledge.notice = "Imported \(state.files) files in one commit \(shortCommit(commit))."
@@ -398,7 +410,7 @@ extension Workspace {
         knowledge.decisionLost = false
         await use { api in
             do {
-                let outcome = try await api.knowledge(decision.call)
+                let outcome = try await publishKnowledge(decision.call, api: api)
                 switch (approve, outcome) {
                 case (true, .saved(let library, let commit)) where library == review.library:
                     knowledge.notice = "Proposal approved and published as \(shortCommit(commit))."
@@ -496,6 +508,7 @@ extension Workspace {
     func resolveConflictFile(_ resolution: KnowledgeResolutionInput) async {
         guard let conflict = knowledge.conflict, let file = knowledge.conflictFile else { return }
         await use { api in
+            knowledge.notice = nil
             let call = try await stageTexts(.resolveFile(id: conflict.id, path: file.path, current: file.current, resolution: resolution),
                                             library: conflict.library, api: api)
             var notice = "Draft saved. Nothing was published."
@@ -519,8 +532,11 @@ extension Workspace {
     func previewResolution() async {
         guard let conflict = knowledge.conflict, conflict.ready else { return }
         await use { api in
+            knowledge.notice = nil
             do { try await loadResolutionPreview(conflict.id, api: api) }
-            catch APIError.rejected(.conflict, _) {
+            catch APIError.rejected(.limit, let detail) {
+                throw APIError.rejected(.limit, "\(detail) Nothing was published.")
+            } catch APIError.rejected(.conflict, _) {
                 // main moved: choices made on the older main expired; show what to resolve again.
                 try await loadConflict(conflict.id, api: api)
                 try await reloadConflictFile(api)
@@ -568,8 +584,8 @@ extension Workspace {
         knowledge.publishRequest = (review.current, review.preview, request)
         await use { api in
             do {
-                let outcome = try await api.knowledge(.publishResolution(request: request, id: conflict.id, current: review.current,
-                                                                         preview: review.preview))
+                let outcome = try await publishKnowledge(.publishResolution(request: request, id: conflict.id, current: review.current,
+                                                                            preview: review.preview), api: api)
                 knowledge.publishRequest = nil
                 switch outcome {
                 case .saved(_, let commit):

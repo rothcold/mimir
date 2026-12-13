@@ -170,9 +170,15 @@ extension IOSNoiseHarness {
         defer { preferences.removePersistentDomain(forName: suite) }
         let workspace = Workspace(store: FixtureCredentialStore(), preferences: preferences,
                                   officialConfig: OfficialServerConfig(info: [:], environment: [:]))
-        let added = await workspace.addGitKey(openssh)
-        try verify(!added && workspace.knowledge.keyRequest == nil && workspace.knowledge.keyNotice != nil,
-                   "a private key is refused before any request is prepared")
+        let marker = UUID().uuidString
+        for raw in [openssh, Data("openssh-key-v1\0".utf8).base64EncodedString()] {
+            let added = await workspace.addGitKey(raw + marker)
+            try verify(!added && workspace.knowledge.keyRequest == nil && workspace.knowledge.keyNotice == GitKeyInput.problem(openssh),
+                       "a private key is refused before any request is prepared")
+            let stored = try PropertyListSerialization.data(fromPropertyList: preferences.persistentDomain(forName: suite) ?? [:],
+                                                            format: .xml, options: 0)
+            try verify(stored.range(of: Data(marker.utf8)) == nil && workspace.message == nil, "no synthetic key in preferences or errors")
+        }
     }
 
     /// Region choices are sent only when every region has one, and the merge preview labels files

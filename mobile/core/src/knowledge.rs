@@ -1257,7 +1257,10 @@ pub enum KnowledgeKeyProblem {
 /// Client check before `knowledge_add_key`: private key material never leaves the device.
 #[uniffi::export]
 pub fn knowledge_public_key_problem(input: String) -> Option<KnowledgeKeyProblem> {
-    if input.contains("PRIVATE KEY") || input.contains("openssh-key-v1") {
+    if input.contains("PRIVATE KEY")
+        || input.contains("openssh-key-v1")
+        || input.contains("b3BlbnNzaC1rZXktdjE")
+    {
         Some(KnowledgeKeyProblem::PrivateKey)
     } else if input.trim().is_empty() {
         Some(KnowledgeKeyProblem::Empty)
@@ -1865,7 +1868,8 @@ mod tests {
         for private in [
             "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----",
             "-----BEGIN RSA PRIVATE KEY-----",
-            "b3BlbnNzaC1rZXktdjEAAAAA openssh-key-v1",
+            "b3BlbnNzaC1rZXktdjEAAAAA",
+            "openssh-key-v1",
         ] {
             assert_eq!(
                 knowledge_public_key_problem(s(private)),

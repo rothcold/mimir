@@ -257,6 +257,9 @@ struct KnowledgeChecks {
     key_adds: usize,
     rebuilding: bool,
     attachment: Option<(String, String, String, u64)>,
+    archive: Option<(String, String)>,
+    preview: Option<(String, String, Option<String>)>,
+    choice: Option<v1::KnowledgePairChoice>,
 }
 
 struct Fixture {
@@ -464,10 +467,8 @@ impl Fixture {
                 decision,
                 library: Some(choice),
             } if knowledge => {
-                if decision == v1::AgentPairDecision::Allow
-                    && let Err((code, message)) = self.knowledge.pair(&choice)
-                {
-                    return Ok(Dispatch::Error(code, message));
+                if decision == v1::AgentPairDecision::Allow {
+                    self.checks.choice = Some(choice);
                 }
                 Request::AgentPairDecide {
                     user_code,
@@ -888,6 +889,17 @@ impl Fixture {
         let checks = &mut self.checks;
         let limit = || Dispatch::Error(ErrorCode::Limit, "Workspace limit exceeded");
         match request {
+            Request::KnowledgeDecideProposal {
+                decision: v1::KnowledgeDecision::Approve,
+                ..
+            }
+            | Request::KnowledgeConflictPreview { .. }
+            | Request::KnowledgePublishResolution { .. }
+            | Request::KnowledgeImportConfirm { .. }
+                if checks.disk_full =>
+            {
+                return Some(limit());
+            }
             Request::KnowledgeSearch { .. } => {
                 checks.searches += 1;
                 if let Some(code) = checks.search_error.take() {
@@ -944,13 +956,88 @@ impl Fixture {
                     ));
                 }
             }
-            Request::KnowledgeImportPreview { .. } => {
+            Request::KnowledgeImportPreview { library, upload } => {
                 checks.previews += 1;
+                if checks.archive.take() != Some((library.clone(), upload.clone())) {
+                    return Some(Dispatch::missing());
+                }
                 if std::mem::take(&mut checks.refuse_import) {
                     return Some(limit());
                 }
+                // Fixed synthetic notes.zip; ZIP validation is a real Host test, not a client assertion.
+                let Some(Ok(Outcome::KnowledgeLibraries { libraries })) =
+                    self.knowledge.handle(&Request::KnowledgeLibraries {})
+                else {
+                    return Some(Dispatch::missing());
+                };
+                let base = libraries.into_iter().find(|l| &l.id == library)?.head;
+                let preview = uuid(700_000 + checks.previews);
+                checks.preview = Some((preview.clone(), library.clone(), base.clone()));
+                return Some(
+                    Outcome::KnowledgeImportPreview {
+                        preview,
+                        library: library.clone(),
+                        base,
+                        files: 2,
+                        skipped: 1,
+                        page: v1::KnowledgePage {
+                            items: vec![
+                                v1::KnowledgeImportEntry {
+                                    path: "note.md".into(),
+                                    action: v1::KnowledgeImportAction::Add,
+                                    rule: None,
+                                },
+                                v1::KnowledgeImportEntry {
+                                    path: "archive/note.md".into(),
+                                    action: v1::KnowledgeImportAction::Add,
+                                    rule: None,
+                                },
+                                v1::KnowledgeImportEntry {
+                                    path: "photo.bin".into(),
+                                    action: v1::KnowledgeImportAction::Skip,
+                                    rule: Some(v1::KnowledgeRule::Binary),
+                                },
+                            ],
+                            next: None,
+                        },
+                    }
+                    .into(),
+                );
             }
-            Request::KnowledgeImportConfirm { .. } => checks.confirms += 1,
+            Request::KnowledgeImportCancel { preview }
+                if checks.preview.as_ref().is_some_and(|p| &p.0 == preview) =>
+            {
+                checks.preview = None;
+                return Some(Outcome::Ok.into());
+            }
+            Request::KnowledgeImportConfirm { request, preview } => {
+                checks.confirms += 1;
+                let Some((id, library, base)) = checks.preview.take() else {
+                    return Some(Dispatch::missing());
+                };
+                if &id != preview {
+                    return Some(Dispatch::missing());
+                }
+                let save = Request::KnowledgeSave {
+                    request: request.clone(),
+                    library,
+                    base,
+                    changes: [
+                        ("note.md", "synthetic attachment"),
+                        ("archive/note.md", "old note"),
+                    ]
+                    .into_iter()
+                    .map(|(path, text)| v1::KnowledgeEdit::Write {
+                        path: path.into(),
+                        content: v1::KnowledgeContent::Inline { text: text.into() },
+                    })
+                    .collect(),
+                };
+                return Some(match self.knowledge.handle(&save)? {
+                    Ok(outcome) => outcome.into(),
+                    Err((code, error)) => Dispatch::Error(code, error),
+                });
+            }
             Request::KnowledgeAddKey { .. } => {
                 checks.key_adds += 1;
                 if let Some(Ok(Outcome::KnowledgeKeys { keys, .. })) =
@@ -992,6 +1079,10 @@ impl Fixture {
                     json!({"live": self.devices.values().any(|device| device.id == *id && device.expires_at > self.now)}),
                 );
             }
+            ["knowledge", "reset"] => {
+                self.knowledge = knowledge::Knowledge::default();
+                self.checks = KnowledgeChecks::default();
+            }
             ["knowledge", "rebuilding"] => self.checks.rebuilding = true,
             ["knowledge", "ready"] => self.checks.rebuilding = false,
             ["knowledge", "search-timeout"] => self.checks.search_error = Some(ErrorCode::Limit),
@@ -1001,6 +1092,11 @@ impl Fixture {
             ["knowledge", "disk-ready"] => self.checks.disk_full = false,
             ["knowledge", "import-limit"] => self.checks.refuse_import = true,
             ["knowledge", "attachment-limit"] => self.checks.refuse_attachment = true,
+            ["knowledge", "key-adds", expected] => {
+                if self.checks.key_adds != expected.parse::<usize>()? {
+                    return Err("unexpected Git key registration count".into());
+                }
+            }
             ["knowledge", "full-keys"] => {
                 for i in 1..=9 {
                     self.knowledge
@@ -1044,6 +1140,7 @@ impl Fixture {
             ["drop-send"] => self.drop_send_receipt = true,
             ["storage-history-changes"] => self.fail_history_changes = true,
             ["pair-code", code, host] => {
+                self.checks.choice = None;
                 self.pairing = Some(Pairing {
                     code: (*code).into(),
                     instance_name: format!("Hermes · {host}"),
@@ -1061,6 +1158,11 @@ impl Fixture {
                 let pairing = self.pairing.as_mut().ok_or("no pairing request")?;
                 if pairing.status != Some(v1::AgentPairProgress::Waiting) {
                     return Err("pairing is not approved".into());
+                }
+                if let Some(choice) = self.checks.choice.take() {
+                    self.knowledge
+                        .pair(&choice)
+                        .map_err(|(_, message)| message)?;
                 }
                 pairing.status = Some(v1::AgentPairProgress::Connected);
                 self.agent = Some(pairing.instance_name.clone());
@@ -1280,7 +1382,9 @@ fn native(mut stream: TcpStream, key: Key, shared: &Shared) -> Result<(), AnyErr
                 ) {
                     return Err("expected upload finish".into());
                 }
-                if purpose == v1::KnowledgeUploadPurpose::Attachment {
+                if purpose == v1::KnowledgeUploadPurpose::Import {
+                    fixture(shared)?.checks.archive = Some((library, attachment.id.clone()));
+                } else if purpose == v1::KnowledgeUploadPurpose::Attachment {
                     fixture(shared)?.checks.attachment = Some((
                         library,
                         attachment.id.clone(),

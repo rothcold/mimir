@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ UI_REVOCATION = f"{UI_SUITE}/testVerifiedWorkspaceRevocationAndReconnect"
 UI_TIMELINE = f"{UI_SUITE}/testThreadTimelineViewport"
 UI_CATEGORY = f"{UI_SUITE}/testCategoryDirectoryAndComposer"
 UI_HOSTED = f"{UI_SUITE}/testHostedOfficialAccountIntegrationHistoryAndPasswordChange"
+UI_KNOWLEDGE = "RothcoldUITests/IOSKnowledgeUITests"
 HOSTED_USERNAME = "fixture-owner"
 HOSTED_SIGN_IN = " fixture password "  # Accepted only by the disposable loopback fixture.
 
@@ -311,7 +313,7 @@ def check_category(binary, driver, simulator, output, payload):
     print("iPhone UI: scrollable category, fixed keyboard-aware composer, scoped drafts, archive and attachment-only start passed.")
 
 
-def check_hosted(harness, driver, simulator, output):
+def check_hosted(harness, driver, simulator, output, suite=UI_HOSTED):
     output.mkdir()
     fixture = Path(harness).parent / "debug" / "examples" / "host-ios-fixture"
     with subprocess.Popen([fixture], stdout=subprocess.PIPE, text=True) as process:
@@ -337,10 +339,10 @@ def check_hosted(harness, driver, simulator, output):
                 "IOS_HOSTED_TEST_NEW_PASSWORD": secrets.token_hex(12),
                 "IOS_HOSTED_TEST_FINAL_PASSWORD": secrets.token_hex(12),
                 "IOS_HOSTED_TEST_PEER": device,
-            }, output, only_testing=UI_HOSTED)
+            }, output, only_testing=suite)
         finally:
             stop_process(process)
-    print("iPhone hosted UI fixture: verified account and Keychain restore, Hermes lifecycle, history paging, times, and password change receipts passed.")
+    print(f"iPhone hosted UI fixture: {suite} passed.")
 
 
 def simulator_test(simulator, env, output, only_testing=None):
@@ -357,8 +359,9 @@ def simulator_test(simulator, env, output, only_testing=None):
         raise ValueError("Boot the dedicated simulator first")
     subprocess.run(["xcrun", "simctl", "uninstall", simulator, "org.rothcold.agent.ios"],
                    capture_output=True, check=False)
-    if only_testing == UI_HOSTED:
+    if only_testing in (UI_HOSTED, UI_KNOWLEDGE):
         subprocess.run(["xcrun", "simctl", "ui", simulator, "appearance", "light"], check=True)
+    marker = seed_knowledge_files(simulator) if only_testing == UI_KNOWLEDGE else None
     derived = output / "xcode"
     base = ["xcodebuild", "-project", "mobile/ios/Rothcold.xcodeproj", "-scheme", "Rothcold", "-configuration", "Debug",
             "-destination", f"platform=iOS Simulator,id={simulator}", "-derivedDataPath", str(derived),
@@ -373,6 +376,8 @@ def simulator_test(simulator, env, output, only_testing=None):
             result = subprocess.run([*base, *selection, "-resultBundlePath", str(xcresult), "test"],
                                     env={**os.environ, **runner_env}, stdout=log, stderr=subprocess.STDOUT, timeout=360, check=False)
         log_text = raw_log.read_text(errors="replace")
+        if marker and marker in log_text:
+            raise AssertionError("Synthetic key marker in XCTest log")
         for name in ("IOS_NOISE_TEST_OWNER", "IOS_HOSTED_TEST_PASSWORD", "IOS_HOSTED_TEST_NEW_PASSWORD",
                      "IOS_HOSTED_TEST_FINAL_PASSWORD"):
             credential = env.get(name, "")
@@ -386,6 +391,54 @@ def simulator_test(simulator, env, output, only_testing=None):
         if xcresult.exists():
             export_screenshots(xcresult, scratch, output)
     assert result.returncode == 0, f"iPhone XCTest failed; see {output / 'ios-ui.log'}"
+    if marker:
+        check_knowledge_privacy(simulator, output, marker)
+
+
+def seed_knowledge_files(simulator):
+    # This runs only after simulator_test has checked the dedicated name, runtime and UDID.
+    groups = subprocess.check_output(["xcrun", "simctl", "get_app_container", simulator, "com.apple.DocumentsApp", "groups"], text=True)
+    local, = [line.split("\t", 1)[1] for line in groups.splitlines() if line.startswith("group.com.apple.FileProvider.LocalStorage\t")]
+    files = Path(local) / "File Provider Storage"
+    files.mkdir(exist_ok=True)
+    marker = "MIMIRTEST" + secrets.token_hex(8).upper()
+    (files / "mimir-key.txt").write_text(f"openssh-key-v1\n{marker}\n")
+    (files / "mimir-note.txt").write_text("Synthetic attachment")
+    with zipfile.ZipFile(files / "mimir-notes.zip", "w") as archive:
+        archive.writestr("note.md", "synthetic attachment")
+        archive.writestr("archive/note.md", "old note")
+        archive.writestr("photo.bin", b"\0\xff")
+    return marker
+
+
+def check_knowledge_privacy(simulator, output, marker):
+    logs = subprocess.check_output(["xcrun", "simctl", "spawn", simulator, "log", "show", "--style", "compact", "--info", "--debug",
+                                    "--predicate", 'process == "Rothcold"'])
+    container = subprocess.check_output(["xcrun", "simctl", "get_app_container", simulator, "org.rothcold.agent.ios", "data"], text=True)
+    assert b"Rothcold" in logs, "No application log evidence"
+    data_root = Path(container.strip())
+    assert data_root.is_absolute() and simulator in data_root.parts and (data_root / "Library").is_dir()
+    needles = [marker.encode(encoding) for encoding in ("utf-8", "utf-16le", "utf-16be")]
+    if any(needle in logs for needle in needles):
+        raise AssertionError("Synthetic key marker in app log")
+    for path in data_root.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            data = path.read_bytes()
+            if any(needle in data for needle in needles):
+                raise AssertionError("Synthetic key marker in app container")
+    shots = list((output / "screenshots").glob("*.png"))
+    for prefix in ("7", "8"):
+        for scene in ("save-limit", "search-rate", "search-timeout", "rebuilding", "links", "attachment-limit", "import-limit", "keys-full", "git-keys"):
+            assert any(p.name.startswith(prefix) and p.stem.endswith("-" + scene) for p in shots), f"Missing knowledge screenshot: {prefix} {scene}"
+    with tempfile.TemporaryDirectory(dir=output) as scratch:
+        ocr = Path(scratch) / "ocr"
+        subprocess.run(["xcrun", "swiftc", "mobile/ios/Tests/Support/ios_packaging_ocr.swift", "-o", ocr], check=True)
+        for shot in shots:
+            text = subprocess.check_output([ocr, shot], text=True)
+            assert text.strip(), f"OCR produced no evidence: {shot.name}"
+            if marker in text or "MIMIRTEST" in text.upper() or "openssh-key-v1" in text.lower():
+                raise AssertionError("Synthetic key marker in screenshot")
+    print(f"Knowledge: checked XCTest log, app log, app data and {len(shots)} screenshots for synthetic key markers.")
 
 
 def export_screenshots(result, scratch, output):
@@ -397,7 +450,7 @@ def export_screenshots(result, scratch, output):
     for test in json.loads((temporary / "manifest.json").read_text()):
         for item in test["attachments"]:
             name = item.get("suggestedHumanReadableName", "").split("_", 1)[0]
-            if re.fullmatch(r"[0-9]{2}-[a-z-]+", name) and item["exportedFileName"].endswith(".png"):
+            if re.fullmatch(r"[0-9]{2}[a-z]?-[a-z-]+", name) and item["exportedFileName"].endswith(".png"):
                 shutil.copyfile(temporary / item["exportedFileName"], screenshots / f"{name}.png")
 
 
@@ -450,6 +503,8 @@ def main(binary, harness, driver, artifacts, simulator=None):
         check_timeline(binary, driver, simulator, artifacts / "timeline")
         check_category(binary, driver, simulator, artifacts / "category", (artifacts / "ios-cross-client.bin").read_bytes())
         check_hosted(harness, driver, simulator, artifacts / "hosted")
+        if os.environ.get("SCREENSHOTS") == "1":
+            check_hosted(harness, driver, simulator, artifacts / "knowledge", UI_KNOWLEDGE)
     print(f"Evidence: {artifacts}")
 
 

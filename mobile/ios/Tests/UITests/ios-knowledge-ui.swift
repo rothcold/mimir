@@ -12,6 +12,7 @@ final class IOSKnowledgeUITests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["IOS_HOSTED_TEST_CONTROL"] != nil, "Requires the disposable hosted fixture")
         let control = try XCTUnwrap(env["IOS_HOSTED_TEST_CONTROL"].flatMap(URL.init(string:)))
+        try await post(control, "knowledge/reset")
         try await post(control, "capabilities/knowledge")
         let app = XCUIApplication()
         for key in ["ROTHCOLD_IOS_TEST_OFFICIAL_ENDPOINT", "ROTHCOLD_IOS_TEST_OFFICIAL_PIN"] {
@@ -35,43 +36,139 @@ final class IOSKnowledgeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Hermes · atlas-test"].waitForExistence(timeout: 10))
         capture("\(prefix)0-knowledge-libraries", app: app)
 
+        try await importLimits(app, control, prefix)
+        try await post(control, "knowledge/rebuilding")
         tap(app.buttons["Browse Global"], in: app)
         XCTAssertTrue(app.buttons["Folder work"].waitForExistence(timeout: 10))
         tap(app.buttons["Folder work"], in: app)
         tap(app.buttons["File README.md"], in: app)
         let text = app.textViews["knowledgeText"]
         XCTAssertTrue(text.waitForExistence(timeout: 10))
-        text.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.6)).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["knowledgeRebuilding"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Attachment references · 0000002"].exists)
+        capture("\(prefix)0b-knowledge-rebuilding", app: app)
+        try await post(control, "knowledge/ready")
+        tap(app.buttons["knowledgeRefreshLinks"], in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["knowledgeRebuilding"].firstMatch.waitForNonExistence(timeout: 5))
+        try await attachments(app, control, prefix)
+        tap(text, in: app)
         text.typeText("Record the sign off in the thread.\n")
         XCTAssertTrue(app.staticTexts["Unpublished"].waitForExistence(timeout: 5))
         app.swipeDown(velocity: .fast)
         capture("\(prefix)1-knowledge-editor-unpublished", app: app)
+        try await post(control, "knowledge/save-limit")
+        tap(app.buttons["knowledgeSave"], in: app)
+        let problem = app.descendants(matching: .any)["knowledgeSaveError"].firstMatch
+        XCTAssertTrue(problem.waitForExistence(timeout: 5))
+        XCTAssertEqual(problem.label, "Workspace limit exceeded Nothing was published.")
+        XCTAssertTrue(app.staticTexts["Unpublished"].exists)
+        XCTAssertFalse(app.buttons["Retry save"].exists)
+        capture("\(prefix)1b-knowledge-save-limit", app: app)
+        let draft = text.value as? String
+        tap(app.buttons["knowledgeBack"], in: app)
+        tap(app.buttons["File README.md"], in: app)
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertEqual(text.value as? String, draft)
+        XCTAssertTrue(problem.exists)
         tap(app.buttons["knowledgeSave"], in: app)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Published · commit")).firstMatch
             .waitForExistence(timeout: 10))
         capture("\(prefix)2-knowledge-editor-published", app: app)
+        XCTAssertTrue(app.staticTexts["mimir-note.txt"].waitForExistence(timeout: 5))
+        capture("\(prefix)2b-knowledge-links", app: app)
 
         tap(app.buttons["knowledgeBack"], in: app)
         tap(app.buttons["knowledgeBack"], in: app)
         tap(app.buttons["knowledgeBack"], in: app)
+        try await searchLimits(app, control, prefix)
+        try await pendingScreens(app, control, prefix)
+        try await keyScreens(app, control, prefix)
+        app.terminate()
+    }
+
+    private func pick(_ filename: String, in app: XCUIApplication) {
+        let stem = (filename as NSString).deletingPathExtension
+        let file = app.staticTexts.matching(NSPredicate(format: "label == %@ OR label == %@", filename, stem)).firstMatch
+        if !file.waitForExistence(timeout: 3) {
+            let browse = app.buttons["Browse"].firstMatch
+            if browse.exists { browse.tap() }
+            let local = app.buttons["On My iPhone"].firstMatch
+            if local.waitForExistence(timeout: 2) { local.tap() }
+        }
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        let center = file.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // In the Files grid the caption and the selectable icon have separate hit targets.
+        center.withOffset(CGVector(dx: 0, dy: -48)).tap()
+        let open = app.buttons["Open"].firstMatch
+        if open.waitForExistence(timeout: 1) { open.tap() }
+    }
+
+    private func importLimits(_ app: XCUIApplication, _ control: URL, _ prefix: String) async throws {
+        try await post(control, "knowledge/import-limit")
+        tap(app.buttons["Import"].firstMatch, in: app)
+        pick("mimir-notes.zip", in: app)
+        let error = app.descendants(matching: .any)["knowledgeImportError"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["knowledgeConfirmImport"].exists)
+        app.swipeDown(velocity: .fast)
+        capture("\(prefix)0c-knowledge-import-limit", app: app)
+        tap(app.buttons["Import"].firstMatch, in: app)
+        pick("mimir-notes.zip", in: app)
+        XCTAssertTrue(app.buttons["knowledgeConfirmImport"].waitForExistence(timeout: 8))
+        capture("\(prefix)0d-knowledge-import-preview", app: app)
+        try await diskLimit(app, control, action: "knowledgeConfirmImport", shot: "\(prefix)0e-knowledge-confirm-limit")
+        tap(app.buttons["Cancel"], in: app)
+    }
+
+    private func attachments(_ app: XCUIApplication, _ control: URL, _ prefix: String) async throws {
+        try await post(control, "knowledge/attachment-limit")
+        tap(app.buttons["knowledgeAttach"], in: app)
+        pick("mimir-note.txt", in: app)
+        let error = app.descendants(matching: .any)["knowledgeAttachmentError"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 8))
+        XCTAssertEqual(error.label, "Workspace limit exceeded")
+        app.swipeUp(velocity: .slow)
+        capture("\(prefix)1c-knowledge-attachment-limit", app: app)
+        tap(app.buttons["knowledgeAttach"], in: app)
+        pick("mimir-note.txt", in: app)
+        XCTAssertTrue(error.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Unpublished"].waitForExistence(timeout: 5))
+    }
+
+    private func searchLimits(_ app: XCUIApplication, _ control: URL, _ prefix: String) async throws {
         let search = app.textFields["knowledgeSearch"]
-        XCTAssertTrue(search.waitForExistence(timeout: 10))
-        search.tap()
-        search.typeText("release\n")
+        let alert = app.descendants(matching: .any)["knowledgeSearchError"].firstMatch
+        let empty = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "No file name")).firstMatch
+        for (code, notice) in [("timeout", "The search took too long. Use more specific words."),
+                               ("rate", "Too many searches. Wait a moment and try again.")] {
+            try await post(control, "knowledge/search-\(code)")
+            tap(search, in: app)
+            search.typeText(code == "timeout" ? "release\n" : "\n")
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            XCTAssertEqual(alert.label, notice)
+            XCTAssertEqual(search.value as? String, "release")
+            XCTAssertFalse(empty.exists)
+            capture("\(prefix)3-knowledge-search-\(code)", app: app)
+        }
+        tap(search, in: app)
+        search.typeText("\n")
         XCTAssertTrue(app.staticTexts["work/release-checklist.md"].waitForExistence(timeout: 10))
+        XCTAssertFalse(alert.exists)
         capture("\(prefix)3-knowledge-search", app: app)
         tap(app.buttons["knowledgeBack"], in: app)
+    }
 
+    private func pendingScreens(_ app: XCUIApplication, _ control: URL, _ prefix: String) async throws {
         tap(app.buttons["knowledgePending"], in: app)
         XCTAssertTrue(app.staticTexts["Pending"].waitForExistence(timeout: 10))
         capture("\(prefix)4-knowledge-pending", app: app)
         let proposal = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Proposal from")).firstMatch
-        if proposal.waitForExistence(timeout: 3) {
-            tap(proposal, in: app)
-            XCTAssertTrue(app.buttons["knowledgeApprove"].waitForExistence(timeout: 10))
-            capture("\(prefix)5-knowledge-proposal", app: app)
-            tap(app.buttons["knowledgeBack"], in: app)
-        }
+        tap(proposal, in: app)
+        XCTAssertTrue(app.buttons["knowledgeApprove"].waitForExistence(timeout: 10))
+        capture("\(prefix)5-knowledge-proposal", app: app)
+        try await diskLimit(app, control, action: "knowledgeApprove", shot: "\(prefix)5b-knowledge-approval-limit")
+        tap(app.buttons["knowledgeApprove"], in: app)
+        XCTAssertTrue(proposal.waitForNonExistence(timeout: 5))
         let conflict = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Change by")).firstMatch
         tap(conflict, in: app)
         tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "work/gate.md")).firstMatch, in: app)
@@ -84,12 +181,31 @@ final class IOSKnowledgeUITests: XCTestCase {
         capture("\(prefix)6-knowledge-conflict", app: app)
         tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "archive/README.md")).firstMatch, in: app)
         tap(app.buttons["Keep deletion"], in: app)
+        try await diskLimit(app, control, action: "knowledgePreviewResolution", shot: "\(prefix)6c-knowledge-preview-limit")
         tap(app.buttons["knowledgePreviewResolution"], in: app)
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Merged automatically")).firstMatch
             .waitForExistence(timeout: 10), "The preview lists b.md")
         try await Task.sleep(for: .seconds(1))
         capture("\(prefix)6b-knowledge-merge-preview", app: app)
+        try await diskLimit(app, control, action: "knowledgePublishResolution", shot: "\(prefix)6d-knowledge-publish-limit")
+        tap(app.buttons["knowledgePublishResolution"], in: app)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Resolution published as")).firstMatch
+            .waitForExistence(timeout: 5))
+    }
 
+    private func diskLimit(_ app: XCUIApplication, _ control: URL, action: String, shot: String) async throws {
+        try await post(control, "knowledge/disk-full")
+        tap(app.buttons[action], in: app)
+        let alert = app.descendants(matching: .any)["workspaceMessage"].firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertEqual(alert.label, "Workspace limit exceeded Nothing was published.")
+        app.swipeDown(velocity: .fast)
+        capture(shot, app: app)
+        try await post(control, "knowledge/disk-ready")
+    }
+
+    private func keyScreens(_ app: XCUIApplication, _ control: URL, _ prefix: String) async throws {
+        try await post(control, "knowledge/full-keys")
         tap(app.buttons["Settings"], in: app)
         let index = app.buttons["Settings sections"]
         XCTAssertTrue(index.waitForExistence(timeout: 10))
@@ -97,16 +213,18 @@ final class IOSKnowledgeUITests: XCTestCase {
         tap(app.buttons["10 / Git keys"], in: app)
         let key = app.textViews["gitPublicKey"]
         XCTAssertTrue(key.waitForExistence(timeout: 10))
-        for _ in 0..<10 where (key.value(forKey: "hasKeyboardFocus") as? Bool) != true {
-            key.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.15)).tap()
-            try await Task.sleep(for: .milliseconds(500))
-        }
-        key.typeText("-----BEGIN OPENSSH PRIVATE KEY-----")
-        XCTAssertTrue(app.staticTexts["This is a private key. Upload only the .pub public key."].waitForExistence(timeout: 5))
+        let alert = app.descendants(matching: .any)["gitKeyError"].firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertEqual(alert.label, "You can add up to 10 keys. Remove one first.")
+        XCTAssertFalse(app.buttons["addGitKey"].isEnabled)
+        capture("\(prefix)7-settings-keys-full", app: app)
+        tap(app.buttons["Choose .pub file"], in: app)
+        pick("mimir-key.txt", in: app)
+        XCTAssertEqual(alert.label, "This is a private key. Upload only the .pub public key.")
+        XCTAssertTrue((key.value as? String ?? "").isEmpty, "Private file input must be cleared")
         XCTAssertFalse(app.buttons["addGitKey"].isEnabled, "A private key cannot be sent")
-        try await Task.sleep(for: .seconds(1))
+        try await post(control, "knowledge/key-adds/0")
         capture("\(prefix)7-settings-git-keys", app: app)
-        app.terminate()
     }
 
     private func post(_ endpoint: URL, _ action: String) async throws {
