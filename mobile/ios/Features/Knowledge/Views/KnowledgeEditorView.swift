@@ -76,8 +76,7 @@ struct KnowledgeEditorView: View {
 
     @ViewBuilder private func document(_ editor: KnowledgeEditSession) -> some View {
         let markdown = ["md", "markdown"].contains((editor.normalizedPath as NSString).pathExtension.lowercased())
-        let text = markdown && !editor.text.isEmpty
-            ? (try? AttributedString(markdown: editor.text, options: .init(interpretedSyntax: .full))) : nil
+        let text = markdown && !editor.text.isEmpty ? markdownDocument(editor.text) : nil
         Text(text ?? AttributedString(editor.text.isEmpty ? "Empty file" : editor.text))
             .font(markdown ? .body : .body.monospaced())
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -86,6 +85,31 @@ struct KnowledgeEditorView: View {
                 ["http", "https"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
             })
             .accessibilityIdentifier("knowledgeDocument")
+    }
+
+    // SwiftUI Text renders inline attributes but not Markdown block boundaries or list markers.
+    private func markdownDocument(_ source: String) -> AttributedString? {
+        guard let parsed = try? AttributedString(markdown: source) else { return nil }
+        var result = AttributedString()
+        var previousItem: Int?
+        for (intent, range) in parsed.runs[\.presentationIntent] {
+            var block = AttributedString(parsed[range])
+            let components = intent?.components ?? []
+            if case .header(let level) = components.first?.kind {
+                block.font = level == 1 ? .title2.bold() : .headline
+            }
+            if let item = components.dropFirst().first, case .listItem(let ordinal) = item.kind {
+                if !result.characters.isEmpty { result.append(AttributedString("\n")) }
+                let indent = String(repeating: "  ", count: max(0, (intent?.indentationLevel ?? 1) - 1))
+                let marker = components.dropFirst(2).first?.kind == .orderedList ? "\(ordinal). " : "• "
+                result.append(AttributedString(indent + (previousItem == item.identity ? "  " : marker)))
+                previousItem = item.identity
+            } else if !result.characters.isEmpty {
+                result.append(AttributedString("\n\n"))
+            }
+            result.append(block)
+        }
+        return result
     }
 
     @ViewBuilder private func editForm(_ editor: KnowledgeEditSession, name: String) -> some View {

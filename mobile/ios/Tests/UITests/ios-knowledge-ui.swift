@@ -27,6 +27,7 @@ final class IOSKnowledgeUITests: XCTestCase {
             let password = app.secureTextFields["accountPassword"]
             password.tap()
             password.typeText(try XCTUnwrap(env["IOS_HOSTED_TEST_PASSWORD"]))
+            if app.keyboards.firstMatch.exists { password.typeText("\n") }
             tap(app.buttons["Sign in"], in: app)
         }
         let knowledge = app.buttons["Knowledge"]
@@ -41,10 +42,19 @@ final class IOSKnowledgeUITests: XCTestCase {
         tap(app.buttons["Browse Global"], in: app)
         XCTAssertTrue(app.buttons["Folder work"].waitForExistence(timeout: 10))
         tap(app.buttons["Folder work"], in: app)
+        let document = app.staticTexts["knowledgeDocument"]
+        tap(app.buttons["File release-checklist.md"], in: app)
+        XCTAssertTrue(document.waitForExistence(timeout: 10))
+        XCTAssertEqual(document.label.split(separator: "\n"), ["Checklist", "1. Tag the release.", "2. Watch staging for 24 hours."])
+        tap(app.buttons["knowledgeTree"], in: app)
         tap(app.buttons["File README.md"], in: app)
         let text = app.textViews["knowledgeText"]
-        XCTAssertTrue(app.staticTexts["knowledgeDocument"].waitForExistence(timeout: 10))
+        XCTAssertTrue(document.waitForExistence(timeout: 10))
         XCTAssertFalse(text.exists)
+        capture("\(prefix)0f-knowledge-reader", app: app)
+        XCTAssertEqual(document.label.split(separator: "\n"), [
+            "Release work", "Gate", "• Run the regression suite.", "• Staging must pass.", "See checklist",
+        ])
         tap(app.buttons["knowledgeHistory"], in: app)
         XCTAssertTrue(app.staticTexts["Recent commits"].waitForExistence(timeout: 10))
         tap(app.buttons["Close"], in: app)
@@ -97,9 +107,11 @@ final class IOSKnowledgeUITests: XCTestCase {
         let file = app.staticTexts.matching(NSPredicate(format: "label == %@ OR label == %@", filename, stem)).firstMatch
         if !file.waitForExistence(timeout: 3) {
             let browse = app.buttons["Browse"].firstMatch
-            if browse.exists { browse.tap() }
+            if browse.waitForExistence(timeout: 5) { browse.tap() }
             let local = app.buttons["On My iPhone"].firstMatch
+            let label = app.staticTexts["On My iPhone"].firstMatch
             if local.waitForExistence(timeout: 2) { local.tap() }
+            else if label.exists { label.tap() }
         }
         XCTAssertTrue(file.waitForExistence(timeout: 5))
         let center = file.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

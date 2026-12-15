@@ -71,6 +71,8 @@ The official app saves visited folders, file text and unpublished edits in prote
 
 Open a file to read it. Use File tree to return to its folder, All libraries to leave the library, History to load commits and Edit to change the text. Save requires a verified connection. Reconnecting preserves a draft's original commit and does not publish the draft.
 
+Run `SCREENSHOTS=1 script/test-ios "$udid"` on a fresh disposable iPhone simulator to include the Knowledge tests. Leave the software keyboard enabled and do not preselect a Files location. In `70f-knowledge-reader.png` and `80f-knowledge-reader.png`, check that the headings, list items and final link are on separate lines. The tests also check the numbered list in `work/release-checklist.md`.
+
 ## Workspace scope
 
 - Rust projects the active directory from paged categories/threads. The native directory and category plot are decorative; their numbered rows are the accessible navigation index. The category plot gives way to rows when the first-message editor has focus. Back from a thread restores the category’s in-memory reading position and returns accessibility focus to the opening row when it is still present. On iPhone, a committed rightward swipe from the left screen edge uses the same Back action as the button: a conversation returns to its opening panel (including Inbox), and a category returns to the directory. Search matches active category names and thread titles. Category and thread archive flags are independent; archived conversations are still reachable from Inbox or the archived directory and allow live approval/recovery, but not ordinary sends.
