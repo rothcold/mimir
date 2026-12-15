@@ -539,7 +539,8 @@ async function checkKnowledge(page) {
 	await waitForLogin(page);
 	await signIn(page, `Knowledge reader ${nonce}`);
 	await page.getByRole("link", { name: "Knowledge", exact: true }).click();
-	for (const [name, heading] of [["one.md", "First document"], ["二 notes.md", "Second document"]]) {
+	const notes = "二 notes-for-the-knowledge-base-release-checklist.md";
+	for (const [name, heading] of [["one.md", "First document"], [notes, "Second document"]]) {
 		await button("New text").click();
 		assert.equal(await page.locator("#knowledge-path").inputValue(), "", "a published draft is not a new file");
 		assert.equal(await text.inputValue(), "");
@@ -547,10 +548,12 @@ async function checkKnowledge(page) {
 		await text.fill(`# ${heading}\n\nRead **this** before the release.\n\n- Check the build\n- Review the notes\n`);
 		await save.click();
 		await doc.getByText(heading, { exact: true }).waitFor();
-		await tree.waitFor();
+		await tree.getByRole("button", { name, exact: true }).waitFor();
 	}
+	const directory = await tree.elementHandle();
 	await tree.getByText("one.md", { exact: true }).click();
 	await doc.getByText("First document").waitFor();
+	assert.ok(await directory.evaluate((node) => node.isConnected), "file navigation replaced the directory");
 	await page.goBack();
 	await doc.getByText("Second document").waitFor();
 	await page.goForward();
@@ -572,9 +575,10 @@ async function checkKnowledge(page) {
 	await button("Dismiss").click();
 	await doc.getByText("First document").waitFor();
 	await button("← File tree").click();
-	await tree.getByText("work/").click();
-	await tree.getByText("二 notes.md", { exact: true }).click();
+	await tree.getByRole("button", { name: "work/", expanded: true }).waitFor();
+	await tree.getByText(notes, { exact: true }).click();
 	await doc.getByText("Second document").waitFor();
+	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 	await button("Edit").click();
 	await text.fill("# Offline draft\n\nNot yet published.");
 	await page.getByText("Unpublished", { exact: true }).waitFor();

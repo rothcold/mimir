@@ -63561,6 +63561,10 @@
     "text-caption": {
       "type": "number",
       "value": 12
+    },
+    "knowledge-width": {
+      "type": "number",
+      "value": 1112
     }
   },
   "fileToken": "1aeaa7a6-120e-4f00-83da-d5de97ed514b"

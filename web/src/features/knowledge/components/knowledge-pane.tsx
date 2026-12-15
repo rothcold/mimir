@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Badge } from "../../../components/ui/badge.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import type {
@@ -17,48 +17,35 @@ export type KnowledgeView =
 	| { name: "proposal"; id: string }
 	| { name: "conflict"; id: string };
 export type OpenView = (view: KnowledgeView) => void;
-/** Navigation shown above every knowledge view, supplied by the page. */
-export const KnowledgeNavigation = createContext<{
-	back: ReactNode;
-	tree?: ReactNode;
-}>({ back: null });
 
 export function KnowledgePane({
 	trail,
 	title,
+	meta,
 	actions,
 	className,
 	children,
 }: {
 	trail: string[];
 	title: ReactNode;
+	meta?: ReactNode;
 	actions?: ReactNode;
 	className?: string;
 	children: ReactNode;
 }) {
-	const { back, tree } = useContext(KnowledgeNavigation);
 	return (
-		<section
-			className={`pane knowledge-pane${className ? ` ${className}` : ""}`}
-		>
-			<div className="pane-head knowledge-head">
-				{back}
+		<section className={`knowledge-pane${className ? ` ${className}` : ""}`}>
+			<div className="knowledge-head">
 				<div>
-					<p className="eyebrow">
-						{["Workspace", "Knowledge", ...trail].join(" / ")}
-					</p>
+					{trail.length > 0 && (
+						<p className="knowledge-trail">{trail.join(" / ")}</p>
+					)}
 					<h1>{title}</h1>
+					{meta}
 				</div>
 				{actions && <div className="knowledge-actions">{actions}</div>}
 			</div>
-			{tree ? (
-				<div className="knowledge-split">
-					<aside className="knowledge-sidebar">{tree}</aside>
-					<div className="pane-scroll">{children}</div>
-				</div>
-			) : (
-				<div className="pane-scroll">{children}</div>
-			)}
+			<div className="pane-scroll">{children}</div>
 		</section>
 	);
 }

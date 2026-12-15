@@ -1,4 +1,11 @@
+import {
+	BookOpen,
+	ChevronRight,
+	FolderTree,
+	GitPullRequest,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { Button } from "../components/ui/button.tsx";
 import { workspaceHash } from "../lib/workspace/browser-route.ts";
 import {
 	ConflictResolver,
@@ -7,7 +14,6 @@ import {
 	knowledgeHash,
 	knowledgeRoute,
 	ImportPreview,
-	KnowledgeNavigation,
 	type KnowledgeView,
 	LibraryBrowser,
 	LibraryList,
@@ -45,42 +51,47 @@ export function KnowledgePage({ server }: { server: WorkspaceClient }) {
 		[reload, view.name],
 	);
 	const known = libraries ?? [];
-	const file = view.name === "file" || view.name === "new" ? view : undefined;
-	const tree = file && (
-		<FileTree
-			key={`${file.library}:${known.find((item) => item.id === file.library)?.head ?? ""}`}
-			server={server}
-			library={file.library}
-			libraries={known}
-			open={open}
-			selected={file.name === "file" ? file.path : undefined}
-		/>
-	);
+	const directory =
+		view.name === "file" || view.name === "new" || view.name === "browse"
+			? view
+			: undefined;
+	const library = known.find((item) => item.id === directory?.library);
 	const back = view.name !== "libraries" && (
 		<nav className="knowledge-back" aria-label="Knowledge">
-			{file && (
-				<button
-					type="button"
-					className="quiet knowledge-back-link"
-					onClick={() => open({ name: "browse", library: file.library })}
-				>
-					← File tree
-				</button>
-			)}
-			<button
+			<Button
 				type="button"
-				className="quiet knowledge-back-link"
+				variant="ghost"
+				aria-label="← All libraries"
 				onClick={() => open({ name: "libraries" })}
 			>
-				← All libraries
-			</button>
-			<button
-				type="button"
-				className="quiet knowledge-back-link"
-				onClick={() => open({ name: "pending" })}
-			>
-				Pending{pending?.length ? ` (${pending.length})` : ""}
-			</button>
+				<BookOpen size={17} aria-hidden="true" />
+				All libraries
+			</Button>
+			{directory && directory.name !== "browse" && (
+				<>
+					<ChevronRight size={14} aria-hidden="true" />
+					<Button
+						type="button"
+						variant="ghost"
+						aria-label="← File tree"
+						onClick={() => open({ name: "browse", library: directory.library })}
+					>
+						<FolderTree size={16} aria-hidden="true" />
+						File tree
+					</Button>
+				</>
+			)}
+			{view.name !== "pending" && (
+				<Button
+					type="button"
+					className="knowledge-pending-link"
+					variant="ghost"
+					onClick={() => open({ name: "pending" })}
+				>
+					<GitPullRequest size={16} aria-hidden="true" />
+					Pending{pending?.length ? ` (${pending.length})` : ""}
+				</Button>
+			)}
 		</nav>
 	);
 	const body = (() => {
@@ -172,8 +183,25 @@ export function KnowledgePage({ server }: { server: WorkspaceClient }) {
 		}
 	})();
 	return (
-		<KnowledgeNavigation.Provider value={{ back, tree }}>
-			{body}
-		</KnowledgeNavigation.Provider>
+		<div className="pane knowledge-workspace">
+			{back}
+			{directory ? (
+				<div className="knowledge-split" data-view={directory.name}>
+					{body}
+					<aside className="knowledge-sidebar">
+						<FileTree
+							key={`${directory.library}:${library?.head ?? ""}`}
+							server={server}
+							library={directory.library}
+							libraries={known}
+							open={open}
+							selected={directory.name === "file" ? directory.path : undefined}
+						/>
+					</aside>
+				</div>
+			) : (
+				body
+			)}
+		</div>
 	);
 }

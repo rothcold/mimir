@@ -1,3 +1,4 @@
+import { Archive, BookOpen, Bot, GitPullRequest } from "lucide-react";
 import { Button } from "../../../components/ui/button.tsx";
 import { Card } from "../../../components/ui/card.tsx";
 import type {
@@ -14,7 +15,7 @@ import {
 	StateBadge,
 } from "./knowledge-pane.tsx";
 
-function LibraryFacts({ library }: { library: KnowledgeLibrary }) {
+export function LibraryFacts({ library }: { library: KnowledgeLibrary }) {
 	return (
 		<span className="knowledge-facts">
 			{library.head ? (
@@ -65,7 +66,7 @@ function EmptyLibrary({
 	);
 }
 
-function CloneAddress({ library }: { library: KnowledgeLibrary }) {
+export function CloneAddress({ library }: { library: KnowledgeLibrary }) {
 	return (
 		<div className="knowledge-clone">
 			<p className="eyebrow">Clone address</p>
@@ -95,7 +96,14 @@ function LibraryCard({
 	return (
 		<Card asChild>
 			<article className="knowledge-library" aria-label={library.name}>
-				<p className="eyebrow">{label}</p>
+				<p className="knowledge-library-label">
+					{library.kind === "global" ? (
+						<BookOpen size={18} aria-hidden="true" />
+					) : (
+						<Bot size={18} aria-hidden="true" />
+					)}
+					{label}
+				</p>
 				<div className="knowledge-title-row">
 					<h2 className="knowledge-subhead">
 						<bdi>{library.name}</bdi>
@@ -159,13 +167,14 @@ export function LibraryList({
 	return (
 		<KnowledgePane
 			trail={[]}
-			title="Knowledge"
+			title="Libraries"
 			actions={
 				<Button
 					variant="outline"
 					type="button"
 					onClick={() => open({ name: "pending" })}
 				>
+					<GitPullRequest size={16} aria-hidden="true" />
 					Pending{pending?.length ? ` (${pending.length})` : ""}
 				</Button>
 			}
@@ -192,7 +201,10 @@ export function LibraryList({
 					) : (
 						<Card asChild>
 							<article className="knowledge-library">
-								<p className="eyebrow">Current agent library</p>
+								<p className="knowledge-library-label">
+									<Bot size={18} aria-hidden="true" />
+									Current agent library
+								</p>
 								<p>
 									No Agent library is bound. Connect an agent in Settings › 04
 									Connect agent and choose its library.
@@ -208,9 +220,10 @@ export function LibraryList({
 						className="knowledge-library knowledge-unbound"
 						aria-labelledby="knowledge-unbound"
 					>
-						<p className="eyebrow" id="knowledge-unbound">
+						<h2 className="knowledge-library-label" id="knowledge-unbound">
+							<Archive size={17} aria-hidden="true" />
 							Unbound agent libraries
-						</p>
+						</h2>
 						<p>
 							Not connected to any agent. You can still read and edit them, or
 							link one when you pair an agent.

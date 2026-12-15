@@ -1,3 +1,13 @@
+import {
+	ChevronRight,
+	FileText,
+	Folder,
+	FolderOpen,
+	GitBranch,
+	Plus,
+	Search as SearchIcon,
+	Upload,
+} from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { Button } from "../../../components/ui/button.tsx";
 import { Card } from "../../../components/ui/card.tsx";
@@ -15,6 +25,7 @@ import { readThrough } from "../../../lib/workspace/offline.ts";
 import { failure } from "../../../utils/report.ts";
 import { allPages } from "../api/knowledge-api.ts";
 import { shortCommit } from "../model/libraries.ts";
+import { CloneAddress, LibraryFacts } from "./library-list.tsx";
 import { baseName } from "../model/paths.ts";
 import {
 	Commit,
@@ -77,31 +88,49 @@ function useListing(
 	return { listing, error };
 }
 
-function Directory({
-	server,
-	library,
-	path,
-	commit,
-	open,
-	selected,
-}: {
+type DirectoryProps = {
 	server: WorkspaceClient;
 	library: string;
-	path: string;
 	commit: string;
 	open: OpenView;
 	selected?: string;
-}) {
-	const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => {
-		const folders = selected?.split("/").slice(0, -1) ?? [];
-		return new Set(folders.map((_, i) => folders.slice(0, i + 1).join("/")));
-	});
-	const { listing, error } = useListing(server, library, path, commit);
+};
+
+function Subdirectory({ path, ...props }: DirectoryProps & { path: string }) {
+	const { listing, error } = useListing(
+		props.server,
+		props.library,
+		path,
+		props.commit,
+	);
 	if (error) return <Problem message={error} />;
 	if (!listing) return <p role="status">Loading…</p>;
+	return <Directory {...props} entries={listing.entries} />;
+}
+
+function Directory({
+	entries,
+	...props
+}: DirectoryProps & { entries: KnowledgeEntry[] }) {
+	const { selected, open, library } = props;
+	const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+		() => new Set(),
+	);
+	// Back, Forward and search can select a file inside a closed folder.
+	useEffect(() => {
+		if (!selected) return;
+		const folder = entries.find(
+			(entry) =>
+				entry.kind === "directory" && selected.startsWith(`${entry.path}/`),
+		);
+		if (folder)
+			setExpanded((old) =>
+				old.has(folder.path) ? old : new Set(old).add(folder.path),
+			);
+	}, [entries, selected]);
 	return (
 		<ul className="knowledge-tree">
-			{listing.entries.map((entry) => (
+			{entries.map((entry) => (
 				<li key={entry.path}>
 					{entry.kind === "directory" ? (
 						<>
@@ -118,20 +147,16 @@ function Directory({
 									})
 								}
 							>
-								<span aria-hidden="true">
-									{expanded.has(entry.path) ? "▾" : "▸"}
-								</span>
-								{baseName(entry.path)}/
+								<ChevronRight size={14} aria-hidden="true" />
+								{expanded.has(entry.path) ? (
+									<FolderOpen size={16} aria-hidden="true" />
+								) : (
+									<Folder size={16} aria-hidden="true" />
+								)}
+								<span>{baseName(entry.path)}/</span>
 							</button>
 							{expanded.has(entry.path) && (
-								<Directory
-									server={server}
-									library={library}
-									path={entry.path}
-									commit={commit}
-									selected={selected}
-									open={open}
-								/>
+								<Subdirectory {...props} path={entry.path} />
 							)}
 						</>
 					) : (
@@ -141,7 +166,8 @@ function Directory({
 							aria-current={selected === entry.path ? "page" : undefined}
 							onClick={() => open({ name: "file", library, path: entry.path })}
 						>
-							{baseName(entry.path)}
+							<FileText size={16} aria-hidden="true" />
+							<span>{baseName(entry.path)}</span>
 						</button>
 					)}
 				</li>
@@ -235,6 +261,7 @@ function Search({
 						type="submit"
 						disabled={server.offline || busy || !query.trim()}
 					>
+						<SearchIcon size={16} aria-hidden="true" />
 						Search
 					</Button>
 				</form>
@@ -314,6 +341,15 @@ export function FileTree({
 	return (
 		<Card asChild>
 			<section className="knowledge-files" aria-label="Files">
+				<div className="knowledge-pages-head">
+					<h2 className="knowledge-subhead">Pages</h2>
+					{listing?.commit && (
+						<span className="knowledge-version">
+							<GitBranch size={14} aria-hidden="true" />
+							main <Commit id={listing.commit} />
+						</span>
+					)}
+				</div>
 				<Select
 					id="knowledge-library"
 					value={library}
@@ -323,20 +359,12 @@ export function FileTree({
 						label: item.name,
 					}))}
 				/>
-				<p className="knowledge-facts">
-					{listing?.commit ? (
-						<>
-							main @ <Commit id={listing.commit} />
-						</>
-					) : listing ? (
-						"Empty library"
-					) : null}
-				</p>
-				<div className="settings-actions">
+				<div className="knowledge-page-tools">
 					<Button
 						type="button"
 						onClick={() => open({ name: "new", library, directory: "" })}
 					>
+						<Plus size={16} aria-hidden="true" />
 						New text
 					</Button>
 					<Button
@@ -345,15 +373,17 @@ export function FileTree({
 						disabled={server.offline}
 						onClick={() => open({ name: "import", library })}
 					>
+						<Upload size={15} aria-hidden="true" />
 						Import
 					</Button>
 				</div>
 				<Problem message={error} />
+				{!listing && !error && <p role="status">Loading…</p>}
 				{listing?.commit ? (
 					<Directory
 						server={server}
 						library={library}
-						path=""
+						entries={listing.entries}
 						commit={listing.commit}
 						selected={selected}
 						open={open}
@@ -382,13 +412,12 @@ export function LibraryBrowser(props: BrowserProps) {
 	const current = props.libraries.find((item) => item.id === props.library);
 	return (
 		<KnowledgePane
-			trail={[current?.name ?? "Library"]}
-			title="Browse and search"
+			trail={[]}
+			title={current?.name ?? "Library"}
+			meta={current && <LibraryFacts library={current} />}
 		>
-			<div className="knowledge-browse">
-				<FileTree {...props} />
-				<Search {...props} />
-			</div>
+			<Search {...props} />
+			{current?.head && <CloneAddress library={current} />}
 		</KnowledgePane>
 	);
 }

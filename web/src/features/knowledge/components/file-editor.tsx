@@ -1,4 +1,9 @@
 import {
+	GitCommitHorizontal,
+	History as HistoryIcon,
+	Pencil,
+} from "lucide-react";
+import {
 	useEffect,
 	useLayoutEffect,
 	useReducer,
@@ -47,7 +52,6 @@ import {
 	Commit,
 	DiffLines,
 	KnowledgePane,
-	LibraryBadge,
 	type OpenView,
 	Problem,
 	StateBadge,
@@ -188,12 +192,13 @@ function PublishBadge({ state }: { state: EditorState }) {
 	const label = publishLabel(state.status);
 	if (label === "published" && state.status.kind === "published")
 		return (
-			<StateBadge tone="success">
+			<span className="knowledge-version">
+				<GitCommitHorizontal size={16} aria-hidden="true" />
 				Published
 				{state.status.commit
 					? ` · commit ${shortCommit(state.status.commit)}`
 					: ""}
-			</StateBadge>
+			</span>
 		);
 	if (label === "needs_resolution")
 		return <StateBadge tone="danger">Needs conflict resolution</StateBadge>;
@@ -422,16 +427,30 @@ export function FileEditor({
 		})();
 		return () => request.abort();
 	}, [server, library, path, key, fileKey, localKey]);
+	const filePath = path ?? newPath;
+	const title = path ? baseName(path) : "New text";
+	const trail = [
+		current?.name ?? "Library",
+		...parentPath(filePath).split("/").filter(Boolean),
+	];
 	if (!state) {
 		return (
-			<KnowledgePane trail={[current?.name ?? "Library"]} title={path ?? ""}>
+			<KnowledgePane
+				trail={trail}
+				title={title}
+				meta={
+					!error && (
+						<span className="knowledge-version" role="status">
+							Opening file…
+						</span>
+					)
+				}
+			>
 				<Problem message={error} />
-				{!error && <p role="status">Opening file…</p>}
 			</KnowledgePane>
 		);
 	}
 	const editing = state;
-	const filePath = path ?? newPath;
 	const diff = editingFile
 		? lineDiff(editing.original, editing.text)
 		: undefined;
@@ -584,11 +603,9 @@ export function FileEditor({
 
 	return (
 		<KnowledgePane
-			trail={[
-				current?.name ?? "Library",
-				...parentPath(filePath).split("/").filter(Boolean),
-			]}
-			title={path ? baseName(path) : "New text"}
+			trail={trail}
+			title={title}
+			meta={<PublishBadge state={editing} />}
 			actions={
 				<>
 					{path && (
@@ -598,6 +615,7 @@ export function FileEditor({
 							disabled={server.offline}
 							onClick={() => setHistoryOpen(true)}
 						>
+							<HistoryIcon size={15} aria-hidden="true" />
 							History
 						</Button>
 					)}
@@ -665,17 +683,13 @@ export function FileEditor({
 						</>
 					) : (
 						<Button type="button" onClick={() => setEditingFile(true)}>
+							<Pencil size={15} aria-hidden="true" />
 							Edit
 						</Button>
 					)}
 				</>
 			}
 		>
-			<div className="knowledge-file-head">
-				<code className="knowledge-path">{filePath || "untitled"}</code>
-				<LibraryBadge library={current} />
-				<PublishBadge state={editing} />
-			</div>
 			{path && historyOpen && (
 				<Dialog
 					sheet

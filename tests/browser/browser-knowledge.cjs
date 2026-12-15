@@ -82,20 +82,43 @@ test('files open as documents, with a persistent tree and browser history', asyn
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
   const tree = page.getByRole('region', { name: 'Files' });
   await tree.getByText('work/').click();
+  const directory = await tree.elementHandle();
   await tree.getByText('README.md').click();
   const first = page.getByRole('heading', { name: 'Release work', exact: true });
   await first.waitFor();
+  assert.ok(await directory.evaluate((node) => node.isConnected), 'opening a file replaced the directory');
+  await shot(page, 'knowledge-reader-1280');
   const url = page.url();
   assert.match(url, /#knowledge\/file\/[^/]+\/work%2FREADME.md$/);
   assert.equal(await page.locator('#knowledge-text').count(), 0);
   assert.deepEqual(await calls(page, 'knowledge_log'), []);
   await tree.getByText('archive/').click();
-  await tree.locator('li').filter({ hasText: 'archive/' }).getByText('README.md').click();
+  const archived = tree.locator('li').filter({ hasText: 'archive/' }).getByText('README.md');
+  await archived.waitFor();
+  const listings = await calls(page, 'knowledge_list');
+  assert.deepEqual(listings.map(({fields}) => fields.path), ['', 'work', 'archive']);
+  await page.setViewportSize({ width: 1280, height: 320 });
+  const sidebar = page.locator('.knowledge-sidebar');
+  await archived.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+  const offset = await sidebar.evaluate((node) => node.scrollTop);
+  assert.ok(offset > 0);
+  await archived.click();
   const second = page.getByRole('heading', { name: '2025 notes' });
   await second.waitFor();
+  assert.equal(await sidebar.evaluate((node) => node.scrollTop), offset);
+  assert.equal(await tree.getByRole('button', { expanded: true }).count(), 2);
   await page.goBack();
   await first.waitFor();
   assert.equal(page.url(), url);
+  await page.goForward();
+  await second.waitFor();
+  assert.ok(await directory.evaluate((node) => node.isConnected));
+  assert.deepEqual(await calls(page, 'knowledge_list'), listings, 'switching files reloaded the directory');
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await tree.getByText('work/').click();
+  await page.goBack();
+  await first.waitFor();
+  await tree.locator('li').filter({ hasText: 'work/' }).locator('[aria-current="page"]').waitFor();
   await page.goForward();
   await second.waitFor();
   await page.reload();
@@ -110,11 +133,37 @@ test('files open as documents, with a persistent tree and browser history', asyn
   await second.waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await tree.waitFor({state:'hidden'});
+  await shot(page, 'knowledge-reader-mobile');
   await page.getByRole('button', { name: '← File tree' }).click();
   await tree.waitFor();
+  await archived.waitFor();
+  await shot(page, 'knowledge-file-tree-mobile');
   await page.goBack();
   await second.waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test('same-named pages keep separate drafts without carrying editor state across files', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1100, height: 820 }, colorScheme: 'dark' });
+  await openReadme(page);
+  const tree = page.getByRole('region', { name: 'Files' });
+  const editor = page.locator('#knowledge-text');
+  const edit = page.getByRole('button', { name: 'Edit', exact: true });
+  await editor.fill('# Work draft');
+  await tree.getByText('archive/').click();
+  await tree.locator('li').filter({ hasText: 'archive/' }).getByText('README.md').click();
+  await page.getByRole('heading', { name: '2025 notes' }).waitFor();
+  assert.equal(await editor.count(), 0);
+  await shot(page, 'knowledge-reader-dark');
+  await edit.click();
+  await editor.fill('# Archive draft');
+  await page.goBack();
+  await page.getByRole('heading', { name: 'Work draft' }).waitFor();
+  await edit.click();
+  assert.equal(await editor.inputValue(), '# Work draft');
+  await page.goForward();
+  await page.getByRole('heading', { name: 'Archive draft' }).waitFor();
+  assert.deepEqual(await calls(page, 'knowledge_save'), []);
 });
 
 test('libraries separate Global, the bound Agent library and unbound ones', async (t) => {
@@ -138,6 +187,8 @@ test('search shows distinct timeout and rate limits and preserves the query for 
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
   const search = page.getByRole('region', { name: 'Search', exact: true });
   const query = search.getByRole('searchbox', { name: 'Search words' });
+  await page.getByRole('button', { name: 'work/', exact: true }).waitFor();
+  await shot(page, 'knowledge-browse-1280');
   const submit = search.getByRole('button', { name: 'Search', exact: true });
   await query.fill('release');
   for (const [code, message] of [
@@ -325,8 +376,12 @@ test('an import limit does not report success or discard the reviewed preview', 
   assert.notEqual(confirmed.fields.request, rejected.fields.request);
 });
 
-const debugLines = (line5, line10) =>
-  `${Array.from({ length: 18 }, (_, index) => (index === 4 ? line5 : index === 9 ? line10 : `Line ${index + 1}`)).join('\n')}\n`;
+const debugLines = (line5, line10) => {
+  const lines = Array.from({ length: 18 }, (_, index) => `Line ${index + 1}`);
+  lines[4] = line5;
+  lines[9] = line10;
+  return `${lines.join('\n')}\n`;
+};
 const c2 = '2222222222222222222222222222222222222222';
 
 test('region choices are merged by the server; publish needs a reviewed preview of every changed file', async (t) => {
