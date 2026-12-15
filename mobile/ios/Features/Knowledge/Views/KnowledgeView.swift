@@ -9,8 +9,11 @@ struct KnowledgeView: View {
 
     var body: some View {
         if knowledge.routes.count > 1 {
-            Button { Task { await workspace.knowledgeBack() } } label: {
-                Label("Back", systemImage: "chevron.left").font(.callout.weight(.semibold))
+            Button { Task {
+                if knowledge.route == .file { await workspace.openKnowledgeHome() }
+                else { await workspace.knowledgeBack() }
+            } } label: {
+                Label(knowledge.route == .file ? "All libraries" : "Back", systemImage: "chevron.left").font(.callout.weight(.semibold))
                     .frame(minHeight: MeridianSize.touch).contentShape(Rectangle())
             }
             .foregroundStyle(palette.accentForeground)
@@ -132,6 +135,7 @@ struct KnowledgeLibrariesView: View {
                     choosingImport = true
                 }
                     .buttonStyle(ActionStyle(palette: palette))
+                    .disabled(workspace.offline)
             }
             InstrumentLabel(text: "Clone address", palette: palette)
             KnowledgeCopyRow(label: "clone address", value: library.cloneUrl, palette: palette)
@@ -160,6 +164,6 @@ struct KnowledgeSearchField: View {
                 .accessibilityIdentifier("knowledgeSearch")
         }
         .modifier(InputStyle(palette: palette, focused: focused))
-        .disabled(workspace.busy)
+        .disabled(workspace.busy || workspace.offline)
     }
 }

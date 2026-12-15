@@ -100,8 +100,8 @@ enum KnowledgeLimits {
 }
 
 /// The publish state of one file in the editor, and the request ID reused after a lost receipt.
-struct KnowledgeEditSession: Equatable {
-    enum Publish: Equatable {
+struct KnowledgeEditSession: Equatable, Codable {
+    enum Publish: Equatable, Codable {
         case unpublished
         case published(commit: String)
         case needsResolution(pending: String)
@@ -122,7 +122,30 @@ struct KnowledgeEditSession: Equatable {
     private(set) var deleting = false
     private(set) var rejection: String?
     var attachmentError: String?
-    private var sentChanges: [KnowledgeEditInput]?
+    // Retain the exact staged upload IDs for an explicit retry after a restart.
+    private enum SavedEdit: Codable, Equatable {
+        case text(String, String), upload(String, String), delete(String), move(String, String)
+
+        init(_ edit: KnowledgeEditInput) {
+            switch edit {
+            case .write(let path, .inline(let text)): self = .text(path, text)
+            case .write(let path, .staged(let id)): self = .upload(path, id)
+            case .delete(let path): self = .delete(path)
+            case .move(let from, let to): self = .move(from, to)
+            }
+        }
+
+        var value: KnowledgeEditInput {
+            switch self {
+            case .text(let path, let text): .write(path: path, content: .inline(text: text))
+            case .upload(let path, let id): .write(path: path, content: .staged(upload: id))
+            case .delete(let path): .delete(path: path)
+            case .move(let from, let to): .move(from: from, to: to)
+            }
+        }
+    }
+    private var sentChanges: [SavedEdit]?
+    var draftKey: String { "draft:\(library):" + (originalPath.map { "file:\($0)" } ?? "new:\(newDirectory ?? "")") }
 
     init(library: String, path: String, commit: String, text: String) {
         self.library = library
@@ -194,7 +217,7 @@ struct KnowledgeEditSession: Equatable {
     mutating func beginSave(delete: Bool = false, newID: () -> String = { UUID().uuidString.lowercased() }) -> KnowledgeCall? {
         if let request, let sentChanges, receiptLost {
             receiptLost = false
-            return .save(request: request, library: library, base: base, changes: sentChanges)
+            return .save(request: request, library: library, base: base, changes: sentChanges.map(\.value))
         }
         guard request == nil else { return nil }
         if case .needsResolution = publish { return nil }
@@ -205,14 +228,14 @@ struct KnowledgeEditSession: Equatable {
         attachmentError = nil
         let id = newID()
         request = id
-        sentChanges = edits
+        sentChanges = edits.map(SavedEdit.init)
         return .save(request: id, library: library, base: base, changes: edits)
     }
 
     /// Keeps the changes as sent (with staged upload IDs) so a retry repeats them exactly.
     mutating func sent(_ call: KnowledgeCall) {
         guard case .save(let id, _, _, let changes) = call, id == request else { return }
-        sentChanges = changes
+        sentChanges = changes.map(SavedEdit.init)
     }
 
     /// Records the server's answer to the save that is in flight.

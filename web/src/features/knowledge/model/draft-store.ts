@@ -1,7 +1,7 @@
 import type { EditorState } from "./publish-state.ts";
 
-// Unpublished edits and unconfirmed requests outlive a reconnect, which remounts the workspace.
-// They stay in memory for this tab and device only; nothing is written to browser storage.
+// Keep edits available while the editor persists its device-scoped draft.
+// Import previews and decision request IDs remain in this tab only.
 const drafts = new Map<string, EditorState>();
 const requests = new Map<string, string>();
 

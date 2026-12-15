@@ -32,7 +32,7 @@ export function IdentityAvatar({
 	const icon = owner ? "owner" : "hermes";
 	return (
 		<Avatar className={`avatar ${owner ? "owner-avatar" : "hermes-avatar"}`}>
-			<AvatarImage src={src || undefined} alt="" />
+			{src && <AvatarImage src={src} alt="" />}
 			<AvatarFallback>
 				<WorkspaceIcon name={icon} />
 			</AvatarFallback>

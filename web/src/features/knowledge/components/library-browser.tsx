@@ -11,6 +11,7 @@ import type {
 	KnowledgeHit,
 	KnowledgeLibrary,
 } from "../../../lib/workspace/knowledge.ts";
+import { readThrough } from "../../../lib/workspace/offline.ts";
 import { failure } from "../../../utils/report.ts";
 import { allPages } from "../api/knowledge-api.ts";
 import { shortCommit } from "../model/libraries.ts";
@@ -42,22 +43,31 @@ function useListing(
 		const { signal } = request;
 		void (async () => {
 			try {
-				let at: string | null = null;
-				const entries = await allPages(async (after) => {
-					const result = await server.knowledge(
-						"knowledge_list",
-						{
-							library,
-							path,
-							...(commit && { commit }),
-							...(after && { after }),
-						},
-						signal,
-					);
-					at = result.commit;
-					return result.page;
-				});
-				setListing({ commit: at, entries });
+				const result = await readThrough<Listing>(
+					server,
+					`tree:${library}:${path}`,
+					async () => {
+						let at: string | null = null;
+						const entries = await allPages(async (after) => {
+							const result = await server.knowledge(
+								"knowledge_list",
+								{
+									library,
+									path,
+									...(commit && { commit }),
+									...(after && { after }),
+								},
+								signal,
+							);
+							at = result.commit;
+							return result.page;
+						});
+						return { commit: at, entries };
+					},
+				);
+				if (signal.aborted) return;
+				setError("");
+				setListing(result);
 			} catch (e) {
 				if (!signal.aborted) setError(failure(e));
 			}
@@ -73,14 +83,19 @@ function Directory({
 	path,
 	commit,
 	open,
+	selected,
 }: {
 	server: WorkspaceClient;
 	library: string;
 	path: string;
 	commit: string;
 	open: OpenView;
+	selected?: string;
 }) {
-	const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+	const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => {
+		const folders = selected?.split("/").slice(0, -1) ?? [];
+		return new Set(folders.map((_, i) => folders.slice(0, i + 1).join("/")));
+	});
 	const { listing, error } = useListing(server, library, path, commit);
 	if (error) return <Problem message={error} />;
 	if (!listing) return <p role="status">Loading…</p>;
@@ -114,6 +129,7 @@ function Directory({
 									library={library}
 									path={entry.path}
 									commit={commit}
+									selected={selected}
 									open={open}
 								/>
 							)}
@@ -122,6 +138,7 @@ function Directory({
 						<button
 							type="button"
 							className="knowledge-tree-item quiet"
+							aria-current={selected === entry.path ? "page" : undefined}
 							onClick={() => open({ name: "file", library, path: entry.path })}
 						>
 							{baseName(entry.path)}
@@ -214,7 +231,10 @@ function Search({
 							})),
 						]}
 					/>
-					<Button type="submit" disabled={busy || !query.trim()}>
+					<Button
+						type="submit"
+						disabled={server.offline || busy || !query.trim()}
+					>
 						Search
 					</Button>
 				</form>
@@ -275,94 +295,99 @@ function Search({
 	);
 }
 
-export function LibraryBrowser({
-	server,
-	library,
-	libraries,
-	open,
-}: {
+type BrowserProps = {
 	server: WorkspaceClient;
 	library: string;
 	libraries: KnowledgeLibrary[];
 	open: OpenView;
-}) {
+};
+
+export function FileTree({
+	server,
+	library,
+	libraries,
+	open,
+	selected,
+}: BrowserProps & { selected?: string }) {
 	const current = libraries.find((item) => item.id === library);
 	const { listing, error } = useListing(server, library, "", undefined);
+	return (
+		<Card asChild>
+			<section className="knowledge-files" aria-label="Files">
+				<Select
+					id="knowledge-library"
+					value={library}
+					onValueChange={(id) => open({ name: "browse", library: id })}
+					options={libraries.map((item) => ({
+						value: item.id,
+						label: item.name,
+					}))}
+				/>
+				<p className="knowledge-facts">
+					{listing?.commit ? (
+						<>
+							main @ <Commit id={listing.commit} />
+						</>
+					) : listing ? (
+						"Empty library"
+					) : null}
+				</p>
+				<div className="settings-actions">
+					<Button
+						type="button"
+						onClick={() => open({ name: "new", library, directory: "" })}
+					>
+						New text
+					</Button>
+					<Button
+						variant="outline"
+						type="button"
+						disabled={server.offline}
+						onClick={() => open({ name: "import", library })}
+					>
+						Import
+					</Button>
+				</div>
+				<Problem message={error} />
+				{listing?.commit ? (
+					<Directory
+						server={server}
+						library={library}
+						path=""
+						commit={listing.commit}
+						selected={selected}
+						open={open}
+					/>
+				) : (
+					listing &&
+					current && (
+						<div className="knowledge-clone">
+							<p>
+								This library is empty. Start with a text file, import a ZIP, or
+								clone it with your own Git key.
+							</p>
+							<div className="knowledge-clone-row">
+								<code className="knowledge-clone-url">{current.clone_url}</code>
+								<CopyButton text={current.clone_url} label="Copy" />
+							</div>
+						</div>
+					)
+				)}
+			</section>
+		</Card>
+	);
+}
+
+export function LibraryBrowser(props: BrowserProps) {
+	const current = props.libraries.find((item) => item.id === props.library);
 	return (
 		<KnowledgePane
 			trail={[current?.name ?? "Library"]}
 			title="Browse and search"
 		>
 			<div className="knowledge-browse">
-				<Card asChild>
-					<section className="knowledge-files" aria-label="Files">
-						<Select
-							id="knowledge-library"
-							value={library}
-							onValueChange={(id) => open({ name: "browse", library: id })}
-							options={libraries.map((item) => ({
-								value: item.id,
-								label: item.name,
-							}))}
-						/>
-						<p className="knowledge-facts">
-							{listing?.commit ? (
-								<>
-									main @ <Commit id={listing.commit} />
-								</>
-							) : listing ? (
-								"Empty library"
-							) : null}
-						</p>
-						<div className="settings-actions">
-							<Button
-								type="button"
-								onClick={() => open({ name: "new", library, directory: "" })}
-							>
-								New text
-							</Button>
-							<Button
-								variant="outline"
-								type="button"
-								onClick={() => open({ name: "import", library })}
-							>
-								Import
-							</Button>
-						</div>
-						<Problem message={error} />
-						{listing?.commit ? (
-							<Directory
-								server={server}
-								library={library}
-								path=""
-								commit={listing.commit}
-								open={open}
-							/>
-						) : (
-							listing &&
-							current && (
-								<div className="knowledge-clone">
-									<p>
-										This library is empty. Start with a text file, import a ZIP,
-										or clone it with your own Git key.
-									</p>
-									<div className="knowledge-clone-row">
-										<code className="knowledge-clone-url">
-											{current.clone_url}
-										</code>
-										<CopyButton text={current.clone_url} label="Copy" />
-									</div>
-								</div>
-							)
-						)}
-					</section>
-				</Card>
-				<Search
-					server={server}
-					libraries={libraries}
-					library={library}
-					open={open}
-				/>
+				<FileTree {...props} />
+				<Search {...props} />
 			</div>
 		</KnowledgePane>
 	);

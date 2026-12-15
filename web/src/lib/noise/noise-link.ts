@@ -72,8 +72,9 @@ function exchange(input: Uint8Array, run: (length: number) => number) {
 	}
 }
 
+export class ConnectionClosed extends Error {}
 const disconnected = () =>
-	new Error(
+	new ConnectionClosed(
 		"The secure connection closed. A pending change may have committed; it was not retried.",
 	);
 export class NoiseLink {

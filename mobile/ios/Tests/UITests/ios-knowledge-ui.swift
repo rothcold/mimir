@@ -43,6 +43,12 @@ final class IOSKnowledgeUITests: XCTestCase {
         tap(app.buttons["Folder work"], in: app)
         tap(app.buttons["File README.md"], in: app)
         let text = app.textViews["knowledgeText"]
+        XCTAssertTrue(app.staticTexts["knowledgeDocument"].waitForExistence(timeout: 10))
+        XCTAssertFalse(text.exists)
+        tap(app.buttons["knowledgeHistory"], in: app)
+        XCTAssertTrue(app.staticTexts["Recent commits"].waitForExistence(timeout: 10))
+        tap(app.buttons["Close"], in: app)
+        tap(app.buttons["knowledgeEdit"], in: app)
         XCTAssertTrue(text.waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["knowledgeRebuilding"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Attachment references · 0000002"].exists)
@@ -65,8 +71,9 @@ final class IOSKnowledgeUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Retry save"].exists)
         capture("\(prefix)1b-knowledge-save-limit", app: app)
         let draft = text.value as? String
-        tap(app.buttons["knowledgeBack"], in: app)
+        tap(app.buttons["knowledgeTree"], in: app)
         tap(app.buttons["File README.md"], in: app)
+        tap(app.buttons["knowledgeEdit"], in: app)
         XCTAssertTrue(text.waitForExistence(timeout: 5))
         XCTAssertEqual(text.value as? String, draft)
         XCTAssertTrue(problem.exists)
@@ -77,8 +84,7 @@ final class IOSKnowledgeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["mimir-note.txt"].waitForExistence(timeout: 5))
         capture("\(prefix)2b-knowledge-links", app: app)
 
-        tap(app.buttons["knowledgeBack"], in: app)
-        tap(app.buttons["knowledgeBack"], in: app)
+        XCTAssertFalse(text.exists)
         tap(app.buttons["knowledgeBack"], in: app)
         try await searchLimits(app, control, prefix)
         try await pendingScreens(app, control, prefix)

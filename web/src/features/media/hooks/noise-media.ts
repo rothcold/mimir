@@ -91,6 +91,7 @@ export function useMedia(
 		const dispose = () => {
 			if (!active) return;
 			active = false;
+			if (client.signal.aborted) setValue(undefined);
 			release(client, id, kind, asset);
 		};
 		client.signal.addEventListener("abort", dispose, { once: true });

@@ -355,7 +355,7 @@ struct Invite: Decodable, Sendable, Identifiable, Equatable {
 struct InviteList: Decodable, Sendable, Equatable { let allowance: Int; let available: Int; let invites: [Invite] }
 struct CreatedInvite: Decodable, Sendable { let code: String; let invite: Invite }
 
-struct Device: Decodable, Sendable, Identifiable {
+struct Device: Codable, Sendable, Identifiable {
     let id: String
     let name: String
     let createdAt: Int64

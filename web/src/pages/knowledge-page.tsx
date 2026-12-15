@@ -1,7 +1,11 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { workspaceHash } from "../lib/workspace/browser-route.ts";
 import {
 	ConflictResolver,
 	FileEditor,
+	FileTree,
+	knowledgeHash,
+	knowledgeRoute,
 	ImportPreview,
 	KnowledgeNavigation,
 	type KnowledgeView,
@@ -14,20 +18,55 @@ import {
 import type { WorkspaceClient } from "../lib/workspace/client.ts";
 
 export function KnowledgePage({ server }: { server: WorkspaceClient }) {
-	const [view, setView] = useState<KnowledgeView>({ name: "libraries" });
+	const [view, setView] = useState(() =>
+		knowledgeRoute(workspaceHash(server.deviceId)),
+	);
+	useEffect(() => {
+		const navigate = () =>
+			setView(knowledgeRoute(workspaceHash(server.deviceId)));
+		window.addEventListener("hashchange", navigate);
+		return () => window.removeEventListener("hashchange", navigate);
+	}, [server]);
 	const { libraries, pending, error, reload } = useKnowledgeLibraries(server);
 	const open = useCallback(
 		(next: KnowledgeView) => {
 			// Library heads and pending counts change with every publish.
 			if (["libraries", "browse", "pending", "new"].includes(next.name))
 				reload();
-			setView(next);
+			const hash = knowledgeHash(next);
+			// A saved or cancelled creation has no remaining editor to go back to.
+			if (
+				view.name === "new" &&
+				(next.name === "file" || next.name === "browse")
+			) {
+				location.replace(`#${hash}`);
+			} else location.hash = hash;
 		},
-		[reload],
+		[reload, view.name],
 	);
 	const known = libraries ?? [];
+	const file = view.name === "file" || view.name === "new" ? view : undefined;
+	const tree = file && (
+		<FileTree
+			key={`${file.library}:${known.find((item) => item.id === file.library)?.head ?? ""}`}
+			server={server}
+			library={file.library}
+			libraries={known}
+			open={open}
+			selected={file.name === "file" ? file.path : undefined}
+		/>
+	);
 	const back = view.name !== "libraries" && (
 		<nav className="knowledge-back" aria-label="Knowledge">
+			{file && (
+				<button
+					type="button"
+					className="quiet knowledge-back-link"
+					onClick={() => open({ name: "browse", library: file.library })}
+				>
+					← File tree
+				</button>
+			)}
 			<button
 				type="button"
 				className="quiet knowledge-back-link"
@@ -68,7 +107,8 @@ export function KnowledgePage({ server }: { server: WorkspaceClient }) {
 			case "file":
 				return (
 					<FileEditor
-						key={`${view.library}:${view.path}`}
+						key={knowledgeHash(view)}
+						changed={reload}
 						server={server}
 						library={view.library}
 						libraries={known}
@@ -79,7 +119,8 @@ export function KnowledgePage({ server }: { server: WorkspaceClient }) {
 			case "new":
 				return libraries ? (
 					<FileEditor
-						key={`${view.library}:new:${view.directory}`}
+						key={knowledgeHash(view)}
+						changed={reload}
 						server={server}
 						library={view.library}
 						libraries={known}
@@ -131,7 +172,7 @@ export function KnowledgePage({ server }: { server: WorkspaceClient }) {
 		}
 	})();
 	return (
-		<KnowledgeNavigation.Provider value={back}>
+		<KnowledgeNavigation.Provider value={{ back, tree }}>
 			{body}
 		</KnowledgeNavigation.Provider>
 	);

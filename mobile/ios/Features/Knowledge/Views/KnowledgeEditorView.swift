@@ -8,6 +8,7 @@ struct KnowledgeEditorView: View {
     let palette: Palette
     @State private var changes: [KnowledgeHunk] = []
     @State private var confirmingDelete = false
+    @State private var showingHistory = false
     @State private var attaching = false
     @State private var selection = NSRange(location: 0, length: 0)
     @FocusState private var focus: Field?
@@ -20,10 +21,75 @@ struct KnowledgeEditorView: View {
             let segments = editor.normalizedPath.split(separator: "/").map(String.init)
             WorkspaceHeading(segments.last ?? "New file", palette: palette,
                              section: (["Knowledge", name] + segments.dropLast()).joined(separator: " / "))
+            HStack {
+                Button { Task { await workspace.showFileTree() } } label: {
+                    Label("File tree", systemImage: "folder")
+                }
+                .accessibilityIdentifier("knowledgeTree")
+                Spacer()
+                if editor.isPublishedFile {
+                    Button("History") { showingHistory = true }
+                        .disabled(workspace.offline)
+                        .accessibilityIdentifier("knowledgeHistory")
+                }
+                if !knowledge.editing {
+                    Button("Edit") { knowledge.editing = true }
+                        .disabled(editor.awaitingReceipt)
+                        .accessibilityIdentifier("knowledgeEdit")
+                } else if !editor.awaitingReceipt {
+                    Button("Cancel") {
+                        if editor.isPublishedFile {
+                            if case .unpublished = editor.publish { knowledge.editor?.discard() }
+                            knowledge.editing = false
+                        } else {
+                            knowledge.cache?.remove(editor.draftKey)
+                            knowledge.editor = nil
+                            Task { await workspace.knowledgeBack() }
+                        }
+                    }
+                }
+            }
+            .buttonStyle(ActionStyle(palette: palette, compact: true, fillsWidth: false))
+            .disabled(workspace.busy)
+            .sheet(isPresented: $showingHistory) {
+                NavigationStack {
+                    ScrollView { historyPanel.padding() }
+                        .navigationTitle("History")
+                        .toolbar { Button("Close") { showingHistory = false } }
+                        .task { await workspace.showKnowledgeHistory() }
+                }
+            }
+            if workspace.offline {
+                Text("Offline · Changes stay on this device. Save when reconnected.")
+                    .font(.callout).foregroundStyle(palette.mutedForeground)
+            }
             stateCard(editor)
+            if !knowledge.editing {
+                document(editor)
+            }
             if let links = knowledge.links, links.rebuilding || links.references?.isEmpty == false {
                 linkCard(links)
             }
+            if knowledge.editing { editForm(editor, name: name) }
+        }
+    }
+
+    @ViewBuilder private func document(_ editor: KnowledgeEditSession) -> some View {
+        let markdown = ["md", "markdown"].contains((editor.normalizedPath as NSString).pathExtension.lowercased())
+        let text = markdown && !editor.text.isEmpty
+            ? (try? AttributedString(markdown: editor.text, options: .init(interpretedSyntax: .full))) : nil
+        Text(text ?? AttributedString(editor.text.isEmpty ? "Empty file" : editor.text))
+            .font(markdown ? .body : .body.monospaced())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .environment(\.openURL, OpenURLAction { url in
+                ["http", "https"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+            })
+            .accessibilityIdentifier("knowledgeDocument")
+    }
+
+    @ViewBuilder private func editForm(_ editor: KnowledgeEditSession, name: String) -> some View {
+        Group {
             WorkspaceCard(palette: palette) {
                 InstrumentLabel(text: "Path in \(name)", palette: palette)
                 TextField("Path", text: Binding(get: { editor.path }, set: { knowledge.editor?.edit(path: $0) }))
@@ -41,7 +107,7 @@ struct KnowledgeEditorView: View {
                     Label("Attach file", systemImage: "paperclip")
                 }
                 .buttonStyle(ActionStyle(palette: palette, compact: true, fillsWidth: false))
-                .disabled(workspace.busy)
+                .disabled(workspace.busy || workspace.offline)
                 .accessibilityHint("Uploads a file and inserts its link at the cursor")
                 .accessibilityIdentifier("knowledgeAttach")
                 Text("Inserts a link at the cursor. Up to 25 MiB.").font(.caption).foregroundStyle(palette.mutedForeground)
@@ -76,6 +142,23 @@ struct KnowledgeEditorView: View {
                     changes = knowledgeLineDiff(old: current.savedText, new: current.text)
                 }
             }
+            if editor.isPublishedFile && !editor.awaitingReceipt {
+                Button("Delete file", role: .destructive) { confirmingDelete = true }
+                    .buttonStyle(ActionStyle(palette: palette))
+                    .disabled(workspace.busy || workspace.offline || editor.isDirty)
+                    .confirmationDialog("Delete \(editor.originalPath ?? "this file")?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                        Button("Delete and publish", role: .destructive) { Task { await workspace.saveKnowledge(delete: true) } }
+                    } message: {
+                        Text("Deleting creates one commit on main. Earlier versions stay in the library history.")
+                    }
+            }
+        }
+    }
+
+    private var historyPanel: some View {
+        VStack(spacing: MeridianSize.space3) {
+            if workspace.busy { ProgressView() }
+            if let message = workspace.message { Text(message) }
             if let shown = knowledge.commitDiff {
                 WorkspaceCard(palette: palette) {
                     Text(verbatim: "\(shortCommit(shown.commit.id)) · \(shown.commit.message)").font(.headline).foregroundStyle(palette.foreground)
@@ -106,16 +189,7 @@ struct KnowledgeEditorView: View {
                     }
                 }
             }
-            if editor.isPublishedFile && !editor.awaitingReceipt {
-                Button("Delete file", role: .destructive) { confirmingDelete = true }
-                    .buttonStyle(ActionStyle(palette: palette))
-                    .disabled(workspace.busy || editor.isDirty)
-                    .confirmationDialog("Delete \(editor.originalPath ?? "this file")?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                        Button("Delete and publish", role: .destructive) { Task { await workspace.saveKnowledge(delete: true) } }
-                    } message: {
-                        Text("Deleting creates one commit on main. Earlier versions stay in the library history.")
-                    }
-            }
+            if knowledge.history.isEmpty && !workspace.busy { Text("No commits yet.") }
         }
     }
 
@@ -139,7 +213,7 @@ struct KnowledgeEditorView: View {
             }
             Button("Refresh links") { Task { await workspace.refreshKnowledgeLinks() } }
                 .buttonStyle(ActionStyle(palette: palette))
-                .disabled(workspace.busy)
+                .disabled(workspace.busy || workspace.offline)
                 .accessibilityIdentifier("knowledgeRefreshLinks")
         }
     }
@@ -180,7 +254,7 @@ struct KnowledgeEditorView: View {
                         Task { await workspace.saveKnowledge() }
                     }
                         .buttonStyle(ActionStyle(palette: palette, variant: .primary))
-                        .disabled(!editor.receiptLost && (editor.changes.isEmpty || editor.awaitingReceipt))
+                        .disabled(workspace.offline || (!editor.receiptLost && (editor.changes.isEmpty || editor.awaitingReceipt)))
                         .accessibilityIdentifier("knowledgeSave")
                 }
             case .published(let commit):
@@ -188,10 +262,7 @@ struct KnowledgeEditorView: View {
                     .accessibilityIdentifier("knowledgePublishState")
                 Text(verbatim: "main @ \(shortCommit(commit)). Editing starts a new unpublished change.")
                     .font(.callout).foregroundStyle(palette.body)
-                if let latest = knowledge.history.first, latest.id == commit {
-                    Button("View diff") { Task { await workspace.showCommitDiff(latest) } }
-                        .buttonStyle(ActionStyle(palette: palette))
-                }
+
             case .needsResolution(let pending):
                 MeridianBadge(text: "Needs conflict resolution", emphasized: false, palette: palette)
                     .accessibilityIdentifier("knowledgePublishState")

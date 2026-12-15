@@ -18,7 +18,10 @@ export type KnowledgeView =
 	| { name: "conflict"; id: string };
 export type OpenView = (view: KnowledgeView) => void;
 /** Navigation shown above every knowledge view, supplied by the page. */
-export const KnowledgeNavigation = createContext<ReactNode>(null);
+export const KnowledgeNavigation = createContext<{
+	back: ReactNode;
+	tree?: ReactNode;
+}>({ back: null });
 
 export function KnowledgePane({
 	trail,
@@ -33,13 +36,13 @@ export function KnowledgePane({
 	className?: string;
 	children: ReactNode;
 }) {
-	const navigation = useContext(KnowledgeNavigation);
+	const { back, tree } = useContext(KnowledgeNavigation);
 	return (
 		<section
 			className={`pane knowledge-pane${className ? ` ${className}` : ""}`}
 		>
 			<div className="pane-head knowledge-head">
-				{navigation}
+				{back}
 				<div>
 					<p className="eyebrow">
 						{["Workspace", "Knowledge", ...trail].join(" / ")}
@@ -48,7 +51,14 @@ export function KnowledgePane({
 				</div>
 				{actions && <div className="knowledge-actions">{actions}</div>}
 			</div>
-			<div className="pane-scroll">{children}</div>
+			{tree ? (
+				<div className="knowledge-split">
+					<aside className="knowledge-sidebar">{tree}</aside>
+					<div className="pane-scroll">{children}</div>
+				</div>
+			) : (
+				<div className="pane-scroll">{children}</div>
+			)}
 		</section>
 	);
 }

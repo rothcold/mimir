@@ -535,9 +535,10 @@ extension IOSNoiseHarness {
         try await peer.command("drop-send")
         let beforeLoss = try await peer.stats()
         await workspace.send(scope)
-        try verify(workspace.screen == .reconnect && workspace.awaitingReceipt(scope) && workspace.turns.isEmpty,
-                   "lost send keeps pending UUID but clears disconnected workspace/cache")
-        await workspace.reconnect()
+        try verify(workspace.screen == .workspace && workspace.offline && workspace.awaitingReceipt(scope) && !workspace.turns.isEmpty,
+                   "lost send keeps the displayed thread and pending UUID")
+        workspace.nextReconnect = .now
+        await workspace.tick()
         try verify(workspace.screen == .workspace && !workspace.awaitingReceipt(scope) && workspace.turns.last?.text == "Committed with no receipt",
                    "reconnect reconciles committed send by UUID without replay")
         try verify(try await peer.stats()["sends", default: 0] == beforeLoss["sends", default: 0] + 1, "unconfirmed send was never retried")
@@ -579,7 +580,7 @@ extension IOSNoiseHarness {
         workspace.setText(text, scope: scope)
         try await peer.command("drop-send")
         await workspace.send(scope)
-        try verify(workspace.screen == .reconnect && workspace.awaitingReceipt(scope), "lost send retains its pending UUID")
+        try verify(workspace.screen == .workspace && workspace.offline && workspace.awaitingReceipt(scope), "lost send retains its pending UUID")
         let committed = try await api.latestHistory(chat: chat)
         guard let turn = committed.items.last, turn.turn.text == text else { throw CheckFailed(description: "Retry turn was not committed") }
         try await peer.command("unknown/\(chat)/\(turn.id)")

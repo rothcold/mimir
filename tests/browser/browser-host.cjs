@@ -343,12 +343,12 @@ async function checkLateFinal(primary, reader, fixture, cert, observer) {
 	assert.equal(await answerTime(primaryRow).count(), 0, "released turn has no final yet");
 
 	drop();
-	await reader.getByRole("heading", { name: "Connection lost" }).waitFor();
-	assert.equal(await turns(reader).count(), 0, "disconnect purges the private view");
+	await reader.getByText(/Reconnecting automatically/).waitFor();
+	assert.ok(await latest.isVisible(), "a temporary disconnect keeps the displayed thread");
 	const marker = `Hosted ${nonce} late reply to the first turn`;
 	const beforeFinal = Date.now();
 	await connectorPost(cert, token, "final", { chat: turn.chat, id: turn.id, text: marker }, connection);
-	await reader.getByRole("button", { name: "Reconnect", exact: true }).click();
+	await reader.getByText(/Reconnecting automatically/).waitFor({ state: "hidden" });
 	await latest.waitFor();
 	assert.equal(await turns(reader).count(), 20);
 	assert.equal(await reader.locator("#turns").getByText(marker, { exact: true }).count(), 0, "unloaded late final is not appended to newest page");
@@ -525,8 +525,85 @@ async function checkAccountDeletion(primary, observer, current) {
 	await primary.getByRole("status").getByText("Sign-in denied. Check your username and password.").waitFor();
 }
 
+async function checkKnowledge(page) {
+	page.setDefaultTimeout(12000);
+	const button = (name) => page.getByRole("button", { name, exact: true });
+	const doc = page.locator(".knowledge-reader");
+	const tree = page.getByRole("region", { name: "Files" });
+	const text = page.locator("#knowledge-text");
+	const save = button("Save");
+	const shot = async (name) => {
+		if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `knowledge-${name}.png`) });
+	};
+	await page.goto(origin);
+	await waitForLogin(page);
+	await signIn(page, `Knowledge reader ${nonce}`);
+	await page.getByRole("link", { name: "Knowledge", exact: true }).click();
+	for (const [name, heading] of [["one.md", "First document"], ["二 notes.md", "Second document"]]) {
+		await button("New text").click();
+		assert.equal(await page.locator("#knowledge-path").inputValue(), "", "a published draft is not a new file");
+		assert.equal(await text.inputValue(), "");
+		await page.locator("#knowledge-path").fill(`work/${name}`);
+		await text.fill(`# ${heading}\n\nRead **this** before the release.\n\n- Check the build\n- Review the notes\n`);
+		await save.click();
+		await doc.getByText(heading, { exact: true }).waitFor();
+		await tree.waitFor();
+	}
+	await tree.getByText("one.md", { exact: true }).click();
+	await doc.getByText("First document").waitFor();
+	await page.goBack();
+	await doc.getByText("Second document").waitFor();
+	await page.goForward();
+	await doc.getByText("First document").waitFor();
+	await shot("reader-desktop");
+	await button("History").click();
+	await page.locator(".knowledge-commit-row").first().waitFor();
+	await shot("history");
+	await button("Close").click();
+	await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+	await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+	await page.setViewportSize({width:390,height:844});
+	await page.emulateMedia({colorScheme:"light"});
+	await tree.waitFor({ state: "hidden" });
+	await shot("reader-mobile");
+	await page.context().setOffline(true);
+	await page.reload();
+	await page.getByText(/Reconnecting automatically/).waitFor();
+	await button("Dismiss").click();
+	await doc.getByText("First document").waitFor();
+	await button("← File tree").click();
+	await tree.getByText("work/").click();
+	await tree.getByText("二 notes.md", { exact: true }).click();
+	await doc.getByText("Second document").waitFor();
+	await button("Edit").click();
+	await text.fill("# Offline draft\n\nNot yet published.");
+	await page.getByText("Unpublished", { exact: true }).waitFor();
+	assert.ok(await save.isDisabled());
+	await shot("offline-draft");
+	await page.reload();
+	await doc.getByText("Offline draft").waitFor();
+	await page.context().setOffline(false);
+	await page.getByText(/Reconnecting automatically/).waitFor({state:"hidden"});
+	await button("Edit").click();
+	assert.equal(await text.inputValue(), "# Offline draft\n\nNot yet published.");
+	await save.click();
+	await doc.getByText("Offline draft").waitFor();
+	await settingsLink(page).click();
+	await button("Sign out this device").click();
+	await waitForLogin(page);
+	assert.equal(await page.evaluate(() => new Promise((resolve, reject) => {
+		const db = indexedDB.open("rothcold-workspace-offline");
+		db.onerror = () => reject(db.error);
+		db.onsuccess = () => {
+			const rows = db.result.transaction("cache").objectStore("cache").count();
+			rows.onsuccess = () => resolve(rows.result);
+		};
+	})), 0, "logout removes the device's cached pages and drafts");
+	console.log("Hosted knowledge: file URLs, history, offline restart, cached tree, drafts, reconnect, explicit publish and logout passed");
+}
+
 async function main() {
-	assert.ok(checkpoint === "full" || checkpoint === "account-history", "unknown hosted browser checkpoint");
+	assert.ok(["full", "account-history", "knowledge"].includes(checkpoint), "unknown hosted browser checkpoint");
 	assert.match(origin || "", /^https:\/\/127\.0\.0\.1:[0-9]+$/, "requires a disposable official loopback HTTPS fixture");
 	if (checkpoint === "full") assert.match(connectorOrigin || "", /^https:\/\/127\.0\.0\.1:[0-9]+$/, "requires a separate disposable HTTPS connector ingress");
 	assert.ok(certificate && username && password, "set HOSTED_WEB_CERT, HOSTED_WEB_USERNAME and HOSTED_WEB_PASSWORD for the disposable fixture");
@@ -539,6 +616,10 @@ async function main() {
 		const options = { viewport: { width: 1100, height: 820 }, colorScheme: "dark", locale: "en-US", timezoneId: "America/Los_Angeles" };
 		const writer = await browser.newContext(options);
 		const primary = await writer.newPage();
+		if (checkpoint === "knowledge") {
+			await checkKnowledge(primary);
+			return;
+		}
 		const callback = await primary.goto(`${origin}/?code=synthetic-unexpected-callback&state=synthetic-unmatched`);
 		assert.equal(callback.status(), 200, "GitHub callback loads the existing official Web root");
 		assert.equal(callback.headers()["referrer-policy"], "no-referrer");

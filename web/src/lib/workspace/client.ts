@@ -7,6 +7,7 @@ import {
 import {
 	type Attachment,
 	chunkBytes,
+	ConnectionClosed,
 	control,
 	downloadChunk,
 	NoiseError,
@@ -25,6 +26,7 @@ import {
 	knowledgeReads,
 } from "./knowledge.ts";
 import { type Selection, selectionKey } from "./backend.ts";
+import { cache, cached, type OfflineSession } from "./offline.ts";
 import { browserProof, createBrowserDevice } from "./client-browser.ts";
 import {
 	type Commands,
@@ -107,7 +109,22 @@ export class WorkspaceClient {
 		return this.#capabilities.has(capability);
 	}
 	get authorized() {
-		return Boolean(this.#device);
+		return Boolean(this.#device) && !this.signal.aborted;
+	}
+	get offline() {
+		return Boolean(this.#device) && this.signal.aborted;
+	}
+	#expires = 0;
+	get expiresAt() {
+		return this.#expires;
+	}
+	#remember(receipt: Device) {
+		this.#expires = receipt.expires_at;
+		if (this.selection.official)
+			void cache(this, "session", {
+				expires: this.#expires,
+				knowledge: this.supportsKnowledge,
+			} satisfies OfflineSession);
 	}
 	get deviceId() {
 		return this.#device?.id;
@@ -143,7 +160,10 @@ export class WorkspaceClient {
 			return;
 		}
 		const uncertain = this.#mutating;
-		this.close();
+		// Reject this generation's queue and revoke media, but keep the device scope
+		// and capabilities for read-only navigation until a new client verifies.
+		this.#lifetime.abort(lost());
+		this.#link?.close();
 		this.#onLost?.({ uncertain });
 	}
 
@@ -192,14 +212,17 @@ export class WorkspaceClient {
 			throw error;
 		}
 	}
-	async check({ restore = true } = {}) {
+	async check({ restore = true, allowCached = false } = {}) {
 		try {
 			const link = await this.#verifyService();
 			if (!restore) return;
 			const device = await loadDevice(this.key);
 			if (device) {
 				try {
-					await this.#restore(link, device);
+					const receipt = await this.#restore(link, device);
+					if (!link.open || this.signal.aborted) throw lost();
+					this.#device = device;
+					this.#remember(receipt);
 				} catch (error) {
 					if (!(error instanceof NoiseError && error.code === "unauthorized"))
 						throw error;
@@ -208,10 +231,33 @@ export class WorkspaceClient {
 					if (this.selection.official) await this.#verifyService();
 					return new SessionExpired();
 				}
-				if (!link.open) throw lost();
-				this.#device = device;
 			}
 		} catch (error) {
+			if (
+				allowCached &&
+				restore &&
+				this.selection.official &&
+				error instanceof ConnectionClosed &&
+				!this.signal.aborted
+			) {
+				const device = await loadDevice(this.key);
+				const snapshot = await cached<OfflineSession>(
+					{ key: this.key, deviceId: device?.id },
+					"session",
+				);
+				if (
+					device &&
+					snapshot?.knowledge &&
+					snapshot.expires * 1000 > Date.now() &&
+					!this.signal.aborted
+				) {
+					this.#device = device;
+					this.#expires = snapshot.expires;
+					this.#capabilities = new Set([knowledgeCapability]);
+					this.#lifetime.abort(lost());
+					return;
+				}
+			}
 			this.close();
 			throw error;
 		}
@@ -229,6 +275,7 @@ export class WorkspaceClient {
 		};
 		if (result.device.id !== device.id)
 			throw new Error("Invalid restored device receipt.");
+		return result.device;
 	}
 	get pairingOrigin() {
 		const { official, pairing } = this.selection;
@@ -325,6 +372,7 @@ export class WorkspaceClient {
 			return;
 		}
 		this.#device = saved;
+		this.#remember(receipt);
 		if (!link.open) {
 			this.#lost();
 			throw lost();

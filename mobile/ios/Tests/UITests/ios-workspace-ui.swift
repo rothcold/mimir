@@ -604,8 +604,10 @@ final class IOSWorkspaceUITests: XCTestCase {
         tap(app.buttons["Dismiss keyboard"], in: app)
         _ = try await fixture(control, "arm")
         tap(app.buttons["Send reply"], in: app)
-        XCTAssertTrue(app.staticTexts["Reconnect"].waitForExistence(timeout: 10))
-        tap(app.buttons["Verify and reconnect"], in: app)
+        let offline = app.staticTexts["Offline. Reconnecting automatically…"]
+        XCTAssertTrue(offline.waitForExistence(timeout: 10))
+        XCTAssertTrue(editor.exists)
+        XCTAssertTrue(offline.waitForNonExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Retry same send"].waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, draft)
         _ = try await fixture(control, "original-device")

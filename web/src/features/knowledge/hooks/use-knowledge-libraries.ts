@@ -4,6 +4,7 @@ import type {
 	KnowledgeLibrary,
 	KnowledgePendingItem,
 } from "../../../lib/workspace/knowledge.ts";
+import { readThrough } from "../../../lib/workspace/offline.ts";
 import { failure } from "../../../utils/report.ts";
 import { allPages } from "../api/knowledge-api.ts";
 
@@ -19,13 +20,17 @@ export function useKnowledgeLibraries(server: WorkspaceClient) {
 		const { signal } = request;
 		void (async () => {
 			try {
-				const { libraries } = await server.knowledge(
-					"knowledge_libraries",
-					{},
-					signal,
+				const libraries = await readThrough(
+					server,
+					"libraries",
+					async () =>
+						(await server.knowledge("knowledge_libraries", {}, signal))
+							.libraries,
 				);
+				if (signal.aborted) return;
 				setLibraries(libraries);
 				setError("");
+				if (server.offline) return;
 				const items = await allPages(
 					async (after) =>
 						(

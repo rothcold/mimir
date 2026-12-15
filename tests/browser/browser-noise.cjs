@@ -245,7 +245,7 @@ async function main() {
 		const driver = process.env.ROTHCOLD_BROWSER_DRIVER || path.join(root, "server/target/debug/examples/noise-fixture");
 		let native;
 		let out;
-		async function nativeCall(message) {
+		const nativeCall = async (message) => {
 			if (!native) {
 				native = spawn(driver, [nativeAddress, pin], { env: {}, stdio: ["pipe", "pipe", "inherit"] });
 				children.push(native);
@@ -257,7 +257,7 @@ async function main() {
 			const reply = JSON.parse(line.value);
 			assert.notEqual(reply.type, "error", reply.message);
 			return reply;
-		}
+		};
 		const post = async (route, body) => {
 			const response = await fetch(`${adapter}/adapter/${route}`, { method: "POST", headers: { Origin: adapter, Authorization: `Bearer ${adapterToken}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
 			const raw = await response.text();
@@ -500,14 +500,13 @@ async function main() {
 			ingress.dropReceipt("/noise/a", async () => (await history()).some((item) => item.text === submitted)),
 			reply.press("Enter"),
 		]);
-		await page.getByRole("heading", { name: "Connection lost" }).waitFor();
+		await page.getByText(/Reconnecting automatically/).waitFor();
+		assert.ok(await page.locator("#workspace").isVisible());
 		await page.getByRole("status").filter({ hasText: "may have committed" }).waitFor();
 		await page.waitForFunction((url) => window.revokedMedia.includes(url), oldURL);
 		assert.equal(await avatar.count(), 0, "old media must not remain displayed");
 		const count = wires.length;
-		await wait(4400);
-		assert.equal(wires.length, count, "polling or queued work reconnected without intent");
-		await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+		await page.getByText(/Reconnecting automatically/).waitFor({ state: "hidden" });
 		await page.locator(".user-turn .message").getByText(submitted, { exact: true }).waitFor();
 		assert.equal(wires.length, count + 1);
 		const receipts = (await history()).filter((item) => item.text === submitted);
@@ -589,7 +588,7 @@ async function main() {
 		assert.deepEqual(violations, []);
 		await regression.close();
 
-		console.log("Chromium Noise passed: unchanged CSP, pinned binary WSS, device scoping and restore, full file bytes, real approval and final, avatar lease revocation, explicit reconnect without replay, archive, recovery, slash catalog, themes, device revocation and logout");
+		console.log("Chromium Noise passed: unchanged CSP, pinned binary WSS, device scoping and restore, full file bytes, real approval and final, avatar lease revocation, automatic reconnect without replay, archive, recovery, slash catalog, themes, device revocation and logout");
 	} finally {
 		await browser?.close();
 		ingress?.close();

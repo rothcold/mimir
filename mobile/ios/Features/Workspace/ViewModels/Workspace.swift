@@ -66,6 +66,11 @@ final class Workspace {
     let preferences: UserDefaults
     var api: NativeAPI?
     var polling = false
+    var offline = false
+    var showOfflineNotice = false
+    var nextReconnect = ContinuousClock.now
+    var reconnectDelay = 1
+    var reconnecting = false
     var catalogExpiresAt: ContinuousClock.Instant?
     var drafts: [DraftScope: Draft] = [:]
     var pending: [DraftScope: WireMessage] = [:]
@@ -121,8 +126,84 @@ final class Workspace {
     }
 
     func reconnect() async {
-        guard screen == .reconnect, !busy, let selection else { return }
-        await establish(selection)
+        guard !busy, !polling, !reconnecting, let selection else { return }
+        if screen == .reconnect { await establish(selection); return }
+        guard screen == .workspace, offline, let previous = api, let device else { return }
+        reconnecting = true
+        defer { reconnecting = false }
+        let next = NativeAPI(selection: selection)
+        do {
+            guard let credential = try store.read(for: selection) else {
+                await clearAuthorization(previous, next: .signIn)
+                return
+            }
+            try await next.connect()
+            let resumed = try await next.restore(credential)
+            let advertised = await next.advertisedCapabilities
+            guard api === previous, offline, !Task.isCancelled else { await next.close(); return }
+            guard resumed.id == device.id else {
+                await next.close()
+                clearWorkspace(keepDrafts: false)
+                screen = .reconnect
+                return
+            }
+            api = next
+            historyWindow = nil
+            historyCache.clear()
+            self.device = resumed
+            capabilities = advertised
+            offline = false
+            showOfflineNotice = false
+            reconnectDelay = 1
+            configureCache(selection, credential: credential, device: resumed)
+            await use(quiet: true) { api in
+                try await refreshWorkspace(api)
+                if panel == .knowledge { try await refreshKnowledgeDocument(api) }
+            }
+        } catch {
+            await next.close()
+            guard api === previous, offline else { return }
+            if case APIError.rejected(.unauthorized, _) = error {
+                await clearAuthorization(previous, next: .signIn)
+                report(error)
+            } else if device.expiresAt <= Int64(Date().timeIntervalSince1970) {
+                await clearAuthorization(previous, next: .signIn)
+                message = "This device session expired. Sign in again."
+            } else {
+                nextReconnect = .now.advanced(by: .seconds(reconnectDelay))
+                reconnectDelay = min(30, reconnectDelay * 2)
+                if case NoiseFailure.Identity = error { report(error) }
+            }
+        }
+    }
+
+    func configureCache(_ selection: ServerSelection, credential: Data, device: Device) {
+        guard knowledgeAvailable else {
+            if selection.official { KnowledgeCache(selection: selection, credential: credential).clear() }
+            knowledge.reset()
+            if panel == .knowledge { panel = .directory }
+            return
+        }
+        let cache = KnowledgeCache(selection: selection, credential: credential)
+        cache.write("device", device)
+        knowledge.cache = cache
+    }
+
+    private func openCachedWorkspace(_ selection: ServerSelection) -> Bool {
+        guard selection.official, let credential = try? store.read(for: selection) else { return false }
+        let cache = KnowledgeCache(selection: selection, credential: credential)
+        guard let saved = cache.read("device", as: Device.self), saved.expiresAt > Int64(Date().timeIntervalSince1970),
+              let libraries = cache.read("libraries", as: [KnowledgeCache.Library].self) else { return false }
+        knowledge.cache = cache
+        knowledge.libraries = libraries.map(\.value)
+        knowledge.librariesLoaded = true
+        capabilities = [.knowledgeBaseV1]
+        device = saved
+        panel = .knowledge
+        screen = .workspace
+        offline = true
+        showOfflineNotice = true
+        return true
     }
 
     func establish(_ selection: ServerSelection) async {
@@ -149,9 +230,13 @@ final class Workspace {
                 if message == nil { message = "This device session is no longer valid. Sign in again." }
                 return
             }
+            if let device { configureCache(selection, credential: credential, device: device) }
             screen = .workspace
             try await refreshWorkspace(api)
-        } catch { await handle(error, api: api) }
+        } catch {
+            if case APIError.disconnected = error, device == nil, openCachedWorkspace(selection) { return }
+            await handle(error, api: api)
+        }
     }
 
     func verify(_ api: NativeAPI) async throws {

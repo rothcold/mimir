@@ -206,7 +206,7 @@ export function WorkspacePage(config: WorkspaceProps) {
 				chats={active.chats}
 				unread={unread}
 				total={total}
-				selected={history.selected}
+				selected={route.knowledge ? "knowledge" : history.selected}
 				category={route.channel?.id}
 				knowledge={server.supportsKnowledge}
 				setDrawerOpen={setDrawerOpen}

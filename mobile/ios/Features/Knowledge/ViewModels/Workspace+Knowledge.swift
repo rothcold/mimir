@@ -21,6 +21,10 @@ extension Workspace {
             try await loadPending(api, append: false)
         case .pending:
             try await loadPending(api, append: false)
+        case .browse(let library, let path):
+            if knowledge.listing?.library != library || knowledge.listing?.path != path {
+                try await loadFolder(api, library: library, path: path)
+            }
         default: break
         }
     }
@@ -29,10 +33,12 @@ extension Workspace {
         guard case .libraries(let libraries) = try await api.knowledge(.libraries) else { throw APIError.incompatible }
         knowledge.libraries = libraries
         knowledge.librariesLoaded = true
+        knowledge.cache?.write("libraries", libraries.map(KnowledgeCache.Library.init))
     }
 
     func openKnowledgeHome() async {
         knowledge.routes = [.libraries]
+        if offline { panel = .knowledge; return }
         if panel == .knowledge { await use { try await refreshKnowledge($0) } }
         else { await navigate(.knowledge) }
     }
@@ -40,6 +46,10 @@ extension Workspace {
     func knowledgeBack() async {
         let leaving = knowledge.route
         knowledge.pop()
+        if offline {
+            if case .browse(let library, let path) = knowledge.route { await browse(library: library, path: path) }
+            return
+        }
         if leaving == .importPreview, let preview = knowledge.importing, preview.request == nil {
             await use { api in
                 _ = try await api.knowledge(.importCancel(preview: preview.preview))
@@ -49,13 +59,39 @@ extension Workspace {
         await use { try await refreshKnowledge($0) }
     }
 
+    func showFileTree() async {
+        guard let editor = knowledge.editor else { return }
+        let path = (editor.originalPath ?? editor.path).split(separator: "/").dropLast().joined(separator: "/")
+        let folder = KnowledgeBase.Route.browse(library: editor.library, path: path)
+        if let index = knowledge.routes.lastIndex(of: folder) {
+            knowledge.routes = Array(knowledge.routes.prefix(through: index))
+        } else {
+            knowledge.routes = [.libraries]
+        }
+        await browse(library: editor.library, path: path)
+    }
+
+    private func loadFolder(_ api: NativeAPI, library: String, path: String) async throws {
+        guard case .entries(let id, let commit, let listed, let items, let next) =
+                try await api.knowledge(.list(library: library, path: path, commit: nil, after: nil)),
+              id == library, listed == path else { throw APIError.incompatible }
+        knowledge.listing = .init(library: library, path: path, commit: commit, items: items, next: next)
+        knowledge.cacheListing()
+    }
+
     func browse(library: String, path: String = "") async {
+        let folder = KnowledgeBase.Route.browse(library: library, path: path)
+        if offline {
+            guard knowledge.restoreListing(library: library, path: path) else {
+                knowledge.notice = "This folder is not cached on this device."
+                return
+            }
+            if knowledge.route != folder { knowledge.push(folder) }
+            return
+        }
         await use { api in
-            guard case .entries(let id, let commit, let listed, let items, let next) =
-                    try await api.knowledge(.list(library: library, path: path, commit: nil, after: nil)),
-                  id == library, listed == path else { throw APIError.incompatible }
-            knowledge.listing = .init(library: library, path: path, commit: commit, items: items, next: next)
-            if knowledge.route != .browse(library: library, path: path) { knowledge.push(.browse(library: library, path: path)) }
+            try await loadFolder(api, library: library, path: path)
+            if knowledge.route != folder { knowledge.push(folder) }
         }
     }
 
@@ -67,6 +103,7 @@ extension Workspace {
                   commit == listing.commit else { throw APIError.incompatible }
             knowledge.listing?.items += items
             knowledge.listing?.next = next
+            knowledge.cacheListing()
         }
     }
 
@@ -104,21 +141,57 @@ extension Workspace {
 
     // MARK: Editor
 
-    func openKnowledgeFile(library: String, path: String) async {
-        await use { api in
-            guard case .file(let id, let read, let commit, _, let text, let download, let references) =
-                    try await api.knowledge(.read(library: library, path: path, commit: nil)),
-                  id == library, read == path else { throw APIError.incompatible }
-            let body: String
-            if let text { body = text }
-            else if let download { body = try await api.knowledgeText(download: download) }
-            else { throw APIError.incompatible }
+    private func loadDocument(_ api: NativeAPI, library: String, path: String, refreshing: Bool = false) async throws {
+        guard case .file(let id, let read, let commit, _, let text, let download, let references) =
+                try await api.knowledge(.read(library: library, path: path, commit: nil)),
+              id == library, read == path else { throw APIError.incompatible }
+        let body: String
+        if let text { body = text }
+        else if let download { body = try await api.knowledgeText(download: download) }
+        else { throw APIError.incompatible }
+        knowledge.cache?.write("file:\(library):\(path)", KnowledgeCache.File(commit: commit, text: body))
+        if refreshing {
+            guard knowledge.route == .file, knowledge.editor?.library == library, knowledge.editor?.originalPath == path else { return }
+        }
+        if !refreshing || (!knowledge.editing && knowledge.editor?.isDirty == false && knowledge.editor?.awaitingReceipt == false) {
             knowledge.openEditor(.init(library: library, path: path, commit: commit, text: body))
-            knowledge.links = .init(commit: commit, references: references)
-            knowledge.commitDiff = nil
-            try await loadFileHistory(api)
+        }
+        knowledge.links = .init(commit: commit, references: references)
+    }
+
+    func refreshKnowledgeDocument(_ api: NativeAPI) async throws {
+        guard knowledgeAvailable else { return }
+        if knowledge.route != .libraries { try await loadLibraries(api) }
+        switch knowledge.route {
+        case .file:
+            if let editor = knowledge.editor, let path = editor.originalPath {
+                try await loadDocument(api, library: editor.library, path: path, refreshing: true)
+            }
+        case .browse(let library, let path): try await loadFolder(api, library: library, path: path)
+        default: break
+        }
+    }
+
+    func openKnowledgeFile(library: String, path: String) async {
+        if offline {
+            guard let file = knowledge.cache?.read("file:\(library):\(path)", as: KnowledgeCache.File.self) else {
+                knowledge.notice = "This file is not cached on this device."
+                return
+            }
+            knowledge.openEditor(.init(library: library, path: path, commit: file.commit, text: file.text))
+            knowledge.links = nil
+            if knowledge.route != .file { knowledge.push(.file) }
+            return
+        }
+        await use { api in
+            try await loadDocument(api, library: library, path: path)
             if knowledge.route != .file { knowledge.push(.file) }
         }
+    }
+
+    func showKnowledgeHistory() async {
+        knowledge.commitDiff = nil
+        await use { try await loadFileHistory($0) }
     }
 
     func newKnowledgeFile(library: String, directory: String = "") {
@@ -167,7 +240,8 @@ extension Workspace {
     /// One explicit Save is one `knowledge_save`; after a lost receipt it resends the same request.
     func saveKnowledge(delete: Bool = false) async {
         await use { api in
-            guard let library = knowledge.editor?.library, var call = knowledge.editor?.beginSave(delete: delete) else { return }
+            guard let original = knowledge.editor, var call = knowledge.editor?.beginSave(delete: delete) else { return }
+            let library = original.library
             let deleting = knowledge.editor?.deleting == true
             do {
                 call = try await stageTexts(call, library: library, api: api)
@@ -186,12 +260,20 @@ extension Workspace {
             }
             if case .published? = knowledge.editor?.publish {
                 knowledge.links = nil
+                knowledge.editing = false
+                knowledge.history = []
+                knowledge.cache?.remove(original.draftKey)
+                if let path = original.originalPath, deleting || path != original.normalizedPath {
+                    knowledge.cache?.remove("file:\(library):\(path)")
+                }
                 if deleting {
                     knowledge.editor = nil
                     await knowledgeBackAfterDelete()
                 } else {
+                    if let saved = knowledge.editor, let commit = saved.publishedCommit {
+                        knowledge.cache?.write("file:\(library):\(saved.normalizedPath)", KnowledgeCache.File(commit: commit, text: saved.text))
+                    }
                     try await loadKnowledgeLinks(api)
-                    try await loadFileHistory(api)
                 }
             }
             try? await loadLibraries(api)

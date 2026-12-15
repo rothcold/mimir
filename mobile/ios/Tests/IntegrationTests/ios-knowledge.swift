@@ -27,7 +27,9 @@ extension IOSNoiseHarness {
         guard let opened = knowledge.editor, case .published(let head) = opened.publish else {
             throw CheckFailed(description: "Opened file is not published")
         }
-        try verify(knowledge.route == .file && !knowledge.history.isEmpty, "file opens with recent commits")
+        try verify(knowledge.route == .file && !knowledge.editing && knowledge.history.isEmpty, "file opens for reading")
+        await workspace.showKnowledgeHistory()
+        try verify(!knowledge.history.isEmpty, "history loads on request")
         knowledge.editor?.edit(text: opened.text + "- Get sign-off.\n")
         try verify(knowledge.editor?.publish == .unpublished, "typing is unpublished")
         await workspace.saveKnowledge()
@@ -366,7 +368,9 @@ extension IOSNoiseHarness {
         try verify(state.editor?.text == "keep draft", "new file draft restored")
         await workspace.saveKnowledge()
         guard let first = state.editor?.publishedCommit else { throw CheckFailed(description: "Create in empty library") }
-        await workspace.showCommitDiff(state.history[0])
+        await workspace.showKnowledgeHistory()
+        guard let latest = state.history.first else { throw CheckFailed(description: "No saved file history") }
+        await workspace.showCommitDiff(latest)
         try verify(state.commitDiff?.commit.id == first, "recent commit has the published version")
         state.editor?.edit(path: "moved.md")
         await workspace.saveKnowledge()
@@ -423,6 +427,7 @@ extension IOSNoiseHarness {
         await workspace.confirmImport()
         await workspace.confirmImport()
         await workspace.openKnowledgeFile(library: library, path: "note.md")
+        await workspace.showKnowledgeHistory()
         try verify(state.editor?.text == "synthetic attachment" && state.history.first?.parents.first == before,
                    "one confirmed preview publishes one new commit")
         await workspace.openKnowledgeFile(library: library, path: "archive/note.md")

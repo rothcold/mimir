@@ -9,7 +9,8 @@ export {
 	type KnowledgeView,
 	type OpenView,
 } from "./components/knowledge-pane.tsx";
-export { LibraryBrowser } from "./components/library-browser.tsx";
+export { knowledgeHash, knowledgeRoute } from "./model/route.ts";
+export { FileTree, LibraryBrowser } from "./components/library-browser.tsx";
 export { LibraryList } from "./components/library-list.tsx";
 export { PendingList } from "./components/pending-list.tsx";
 export { ProposalReview } from "./components/proposal-review.tsx";

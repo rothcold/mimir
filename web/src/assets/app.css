@@ -269,6 +269,20 @@ header {
 	grid-template-rows: minmax(0, 1fr) auto;
 	height: 100dvh;
 }
+.offline-notice {
+	position: fixed;
+	inset: auto var(--space-4) var(--space-4) auto;
+	z-index: 35;
+	display: flex;
+	align-items: center;
+	max-width: calc(100% - 2 * var(--space-4));
+	gap: var(--space-3);
+	padding: var(--space-2) var(--space-3);
+	color: var(--warning);
+	background: var(--warning-surface);
+	border: 1px solid var(--warning);
+	border-radius: var(--radius-panel);
+}
 .workspace-main #notice:not(:empty) {
 	padding: 6px 16px;
 	background: var(--destructive-surface);
@@ -2821,6 +2835,7 @@ header {
 	color: var(--accent-foreground);
 }
 .knowledge-actions {
+	margin-inline-start: auto;
 	display: flex;
 	flex-wrap: wrap;
 	gap: var(--space-2);
@@ -2851,8 +2866,48 @@ header {
 	gap: var(--space-4);
 	align-items: start;
 }
-.knowledge-browse {
+.knowledge-browse,
+.knowledge-split {
 	grid-template-columns: minmax(0, 18rem) minmax(0, 1fr);
+}
+.knowledge-split {
+	display: grid;
+	flex: 1;
+	min-height: 0;
+	grid-template-rows: minmax(0, 1fr);
+	padding-inline-start: var(--pad);
+}
+.knowledge-sidebar {
+	overflow: auto;
+	padding-block: var(--space-4);
+}
+.knowledge-reader {
+	min-width: 0;
+	max-width: var(--readable);
+	overflow-wrap: anywhere;
+	color: var(--foreground);
+	line-height: 1.7;
+}
+.knowledge-reader > pre {
+	white-space: pre-wrap;
+}
+.knowledge-history-sheet {
+	inset: 0 0 0 auto;
+	width: min(100%, 32rem);
+	padding: var(--space-5);
+	overflow: auto;
+	overflow-wrap: anywhere;
+	color: var(--foreground);
+	background: var(--card);
+	border-left: 1px solid var(--border);
+}
+.knowledge-history-sheet > .ui-button {
+	display: flex;
+	margin: 0 0 var(--space-4) auto;
+}
+.knowledge-search,
+.knowledge-editor-main {
+	position: relative;
 }
 .knowledge-review {
 	grid-template-columns: minmax(0, 18rem) minmax(0, 1fr);
@@ -2996,6 +3051,7 @@ header {
 	text-align: left;
 	overflow-wrap: anywhere;
 }
+.knowledge-tree-item[aria-current="page"],
 .knowledge-tree-item[aria-pressed="true"] {
 	background: var(--accent);
 	color: var(--accent-foreground);
@@ -3057,7 +3113,7 @@ header {
 }
 .knowledge-editor {
 	display: grid;
-	grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+	grid-template-columns: minmax(0, 1fr);
 	gap: var(--space-4);
 	align-items: start;
 }
@@ -3216,6 +3272,13 @@ header {
 	margin: 0;
 }
 @media (max-width: 760px) {
+	.knowledge-split {
+		padding-inline-start: 0;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.knowledge-sidebar {
+		display: none;
+	}
 	.knowledge-browse,
 	.knowledge-review,
 	.knowledge-editor,

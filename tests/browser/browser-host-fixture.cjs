@@ -154,6 +154,16 @@ async function main() {
 			// Outside the data directory, as in production.
 			ROTHCOLD_HOST_DELETION_LEDGER: path.join(home, "deleted-accounts"),
 		};
+		if (process.env.HOSTED_WEB_CHECKPOINT === "knowledge") {
+			const key = path.join(scratch, "host-key");
+			execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key]);
+			Object.assign(env, {
+				ROTHCOLD_HOST_AGENT_PAIRING: "1", ROTHCOLD_HOST_KNOWLEDGE: "1",
+				ROTHCOLD_HOST_GIT_SOCKET: path.join(scratch, "git.sock"),
+				ROTHCOLD_HOST_GIT_URL: "ssh://git@git.example.test:2222",
+				ROTHCOLD_HOST_GIT_HOST_KEYS: `${key}.pub`,
+			});
+		}
 		const username = "fixture-owner";
 		const password = randomBytes(32).toString("base64url");
 		execFileSync(binary, ["create-account", username], { env, input: `${password}\n`, stdio: ["pipe", "ignore", "inherit"] });

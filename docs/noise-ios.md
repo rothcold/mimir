@@ -63,7 +63,13 @@ Use the [release checklist](rothcold-agent-v1.0.0-host-checklist.md), an approve
 
 ## Interrupted sends
 
-After an interrupted send, reconnect intentionally. The in-memory draft locks its original UUID/text/attachment IDs until the same send is deliberately retried or the owner explicitly unlocks it after checking history. Unlocking does not undo a committed turn. Approval decisions are sent only to a displayed live prompt, never saved or retried. For `unknown`, confirm **Stop waiting** on that exact turn; it does not cancel backend work or move a late final.
+After a transport interruption the open workspace remains visible. The app retries the pinned connection automatically while active, with a delay of up to 30 seconds. Dismissing the notice does not stop retries. Reconnection does not resend the interrupted operation. The in-memory draft locks its original UUID/text/attachment IDs until the same send is deliberately retried or the owner explicitly unlocks it after checking history. Unlocking does not undo a committed turn. Approval decisions are sent only to a displayed live prompt, never saved or retried. For `unknown`, confirm **Stop waiting** on that exact turn; it does not cancel backend work or move a late final.
+
+## Offline knowledge
+
+The official app saves visited folders, file text and unpublished edits in protected application storage excluded from backups. The cache belongs to one endpoint, pin and Keychain enrollment. It is available offline before the device expires. Sign-out and confirmed revocation clear it. The app cannot detect remote revocation without connecting to the server.
+
+Open a file to read it. Use File tree to return to its folder, All libraries to leave the library, History to load commits and Edit to change the text. Save requires a verified connection. Reconnecting preserves a draft's original commit and does not publish the draft.
 
 ## Workspace scope
 

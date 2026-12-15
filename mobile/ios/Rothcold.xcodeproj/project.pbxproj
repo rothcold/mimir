@@ -21,6 +21,7 @@
 		101000000000000000000009 /* NoiseMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000009 /* NoiseMessages.swift */; };
 		101000000000000000000008 /* NoiseSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000008 /* NoiseSocket.swift */; };
 		551A528BE815B4C9104CE64F /* OnboardingResponses.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78F9D4B71929831E1AD0B448 /* OnboardingResponses.swift */; };
+		101000000000000000000390 /* KnowledgeCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000390 /* KnowledgeCache.swift */; };
 		101000000000000000000004 /* SessionKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000004 /* SessionKeychain.swift */; };
 		101000000000000000000014 /* FilePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000014 /* FilePreview.swift */; };
 		6DA1C6DE8310AC7B8F2D1455 /* GitHubIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 284FFEA21E096AD601E4C7E4 /* GitHubIntent.swift */; };
@@ -103,6 +104,7 @@
 		102000000000000000000009 /* NoiseMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoiseMessages.swift"; sourceTree = "<group>"; };
 		102000000000000000000008 /* NoiseSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoiseSocket.swift"; sourceTree = "<group>"; };
 		78F9D4B71929831E1AD0B448 /* OnboardingResponses.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OnboardingResponses.swift"; sourceTree = "<group>"; };
+		102000000000000000000390 /* KnowledgeCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KnowledgeCache.swift"; sourceTree = "<group>"; };
 		102000000000000000000004 /* SessionKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SessionKeychain.swift"; sourceTree = "<group>"; };
 		102000000000000000000014 /* FilePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FilePreview.swift"; sourceTree = "<group>"; };
 		284FFEA21E096AD601E4C7E4 /* GitHubIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GitHubIntent.swift"; sourceTree = "<group>"; };
@@ -299,6 +301,7 @@
 		1CFC657E47727509D5F771BA /* Storage */ = {
 			isa = PBXGroup;
 			children = (
+				102000000000000000000390 /* KnowledgeCache.swift */,
 				102000000000000000000004 /* SessionKeychain.swift */,
 			);
 			path = Storage;
@@ -674,6 +677,7 @@
 				101000000000000000000009 /* NoiseMessages.swift in Sources */,
 				101000000000000000000008 /* NoiseSocket.swift in Sources */,
 				551A528BE815B4C9104CE64F /* OnboardingResponses.swift in Sources */,
+				101000000000000000000390 /* KnowledgeCache.swift in Sources */,
 				101000000000000000000004 /* SessionKeychain.swift in Sources */,
 				101000000000000000000014 /* FilePreview.swift in Sources */,
 				6DA1C6DE8310AC7B8F2D1455 /* GitHubIntent.swift in Sources */,

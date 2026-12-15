@@ -11,7 +11,8 @@ export function workspaceRoute(
 	const inbox = selected === "inbox";
 	const settings = selected === "settings";
 	const archive = selected === "archive";
-	const knowledge = selected === "knowledge";
+	const knowledge =
+		selected === "knowledge" || selected.startsWith("knowledge/");
 	const threadId =
 		!inbox && !settings && !archive && !knowledge ? chat?.id : undefined;
 	return { chat, channel, inbox, settings, archive, knowledge, threadId };

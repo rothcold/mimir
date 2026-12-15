@@ -119,7 +119,41 @@ final class KnowledgeBase {
     var searched: String?
     var searchError: String?
     var importError: String?
-    var editor: KnowledgeEditSession?
+    var cache: KnowledgeCache?
+    var editing = false
+    private var draftWrite: Task<Void, Never>?
+    var editor: KnowledgeEditSession? {
+        didSet {
+            draftWrite?.cancel()
+            guard let editor, cache != nil else { return }
+            if editor.awaitingReceipt || !editor.isDirty { flushDraft() }
+            else {
+                draftWrite = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    self?.flushDraft()
+                }
+            }
+        }
+    }
+
+    func flushDraft() {
+        guard let editor, let cache else { return }
+        if editor.awaitingReceipt || (editor.isDirty && editor.publishedCommit == nil) {
+            if !cache.write(editor.draftKey, editor) { notice = "Could not save the draft on this device. Keep the app open." }
+        } else { cache.remove(editor.draftKey) }
+    }
+
+    func cacheListing() {
+        guard let listing else { return }
+        let folder = KnowledgeCache.Folder(commit: listing.commit, items: listing.items.map(KnowledgeCache.Entry.init))
+        cache?.write("tree:\(listing.library):\(listing.path)", folder)
+    }
+
+    func restoreListing(library: String, path: String) -> Bool {
+        guard let folder = cache?.read("tree:\(library):\(path)", as: KnowledgeCache.Folder.self) else { return false }
+        listing = Listing(library: library, path: path, commit: folder.commit, items: folder.items.map(\.value), next: nil)
+        return true
+    }
     private struct DraftKey: Hashable {
         let library: String
         let path: String?
@@ -133,12 +167,18 @@ final class KnowledgeBase {
     }
     private var drafts: [DraftKey: KnowledgeEditSession] = [:]
 
-    /// Keep drafts in this session only. Moves still belong to the original path.
+    /// A local draft retains its original base even if main advances while offline.
     func openEditor(_ fresh: KnowledgeEditSession) {
-        if let editor, editor.awaitingReceipt || (editor.publish == .unpublished && editor.isDirty) {
+        flushDraft()
+        if let editor, editor.awaitingReceipt || (editor.publishedCommit == nil && editor.isDirty) {
             drafts[DraftKey(editor)] = editor
         }
-        editor = drafts.removeValue(forKey: DraftKey(fresh)) ?? fresh
+        var restored = drafts.removeValue(forKey: DraftKey(fresh)) ?? cache?.read(fresh.draftKey, as: KnowledgeEditSession.self)
+        restored?.lostReceipt()
+        editor = restored ?? fresh
+        editing = !fresh.isPublishedFile
+        history = []
+        commitDiff = nil
     }
 
     struct Links: Equatable {
@@ -199,6 +239,8 @@ final class KnowledgeBase {
         searchError = nil
         importError = nil
         drafts.removeAll()
+        cache = nil
+        editing = false
         links = nil
         editor = nil
         history = []

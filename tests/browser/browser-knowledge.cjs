@@ -72,8 +72,50 @@ async function openReadmeFromLibraries(page) {
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
   await page.getByRole('button', { name: 'work/', exact: true }).click();
   await page.getByRole('button', { name: 'README.md', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.locator('#knowledge-text').waitFor();
 }
+
+test('files open as documents, with a persistent tree and browser history', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  const tree = page.getByRole('region', { name: 'Files' });
+  await tree.getByText('work/').click();
+  await tree.getByText('README.md').click();
+  const first = page.getByRole('heading', { name: 'Release work', exact: true });
+  await first.waitFor();
+  const url = page.url();
+  assert.match(url, /#knowledge\/file\/[^/]+\/work%2FREADME.md$/);
+  assert.equal(await page.locator('#knowledge-text').count(), 0);
+  assert.deepEqual(await calls(page, 'knowledge_log'), []);
+  await tree.getByText('archive/').click();
+  await tree.locator('li').filter({ hasText: 'archive/' }).getByText('README.md').click();
+  const second = page.getByRole('heading', { name: '2025 notes' });
+  await second.waitFor();
+  await page.goBack();
+  await first.waitFor();
+  assert.equal(page.url(), url);
+  await page.goForward();
+  await second.waitFor();
+  await page.reload();
+  await second.waitFor();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('dialog').getByText('Add release gate').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await tree.waitFor();
+  await page.locator('#knowledge-text').fill('temporary edit');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await second.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await tree.waitFor({state:'hidden'});
+  await page.getByRole('button', { name: '← File tree' }).click();
+  await tree.waitFor();
+  await page.goBack();
+  await second.waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
 
 test('libraries separate Global, the bound Agent library and unbound ones', async (t) => {
   for (const colorScheme of ['light', 'dark']) {

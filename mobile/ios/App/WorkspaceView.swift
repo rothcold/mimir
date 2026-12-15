@@ -29,6 +29,16 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             topBar.disabled(departure != nil || backDrag != nil)
             if workspace.screen == .workspace {
+                if workspace.showOfflineNotice {
+                    HStack {
+                        Text("Offline. Reconnecting automatically…").font(.callout)
+                        Spacer()
+                        Button("Dismiss") { workspace.showOfflineNotice = false }
+                            .frame(minHeight: MeridianSize.touch)
+                    }
+                    .padding(.horizontal, MeridianSize.space4)
+                    .background(palette.card)
+                }
                 workspacePanes
             } else {
                 scrollingPane {

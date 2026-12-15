@@ -5,6 +5,7 @@ extension IOSNoiseHarness {
     /// receipt, import grouping, proposal binding and private key rejection.
     @MainActor static func knowledgeUnitTests() async throws {
         try editSessionStates()
+        try offlineEditing()
         try quotaRules()
         try importAndDecisions()
         try await privateKeysStayLocal()
@@ -12,6 +13,27 @@ extension IOSNoiseHarness {
         try conflictRules()
         try attachmentReferences()
         print("Knowledge view-model rules and wire vectors passed")
+    }
+
+    @MainActor private static func offlineEditing() throws {
+        let selection = try ServerSelection(address: "127.0.0.1:8768", pin: String(repeating: "01", count: 32))
+        let cache = KnowledgeCache(selection: selection, credential: Data(UUID().uuidString.utf8))
+        defer { cache.clear() }
+        let state = KnowledgeBase()
+        state.cache = cache
+        state.openEditor(.init(library: "lib", path: "work/README.md", commit: "base", text: "old"))
+        state.editor?.edit(text: "local draft")
+        state.flushDraft()
+        let fresh = KnowledgeEditSession(library: "lib", path: "work/README.md", commit: "latest", text: "new")
+        let other = KnowledgeCache(selection: selection, credential: Data(UUID().uuidString.utf8))
+        try verify(other.read(fresh.draftKey, as: KnowledgeEditSession.self) == nil, "another enrollment cannot read this draft")
+        let restored = KnowledgeBase()
+        restored.cache = cache
+        restored.openEditor(fresh)
+        try verify(restored.editor?.text == "local draft" && restored.editor?.base == "base" && !restored.editing,
+                   "a relaunch restores the draft for reading without changing its base")
+        restored.editor?.discard()
+        try verify(cache.read(fresh.draftKey, as: KnowledgeEditSession.self) == nil, "discard removes the local draft")
     }
 
     private static func editSessionStates() throws {
@@ -33,6 +55,8 @@ extension IOSNoiseHarness {
         let staged = KnowledgeCall.save(request: "r1", library: "lib", base: "c0",
                                         changes: [.write(path: "work/README.md", content: .staged(upload: "u1"))])
         file.sent(staged)
+        let cached = try JSONEncoder().encode(file)
+        file = try JSONDecoder().decode(KnowledgeEditSession.self, from: cached)
         file.lostReceipt()
         try verify(file.receiptLost && file.beginSave(newID: next) == staged, "lost receipt retries the same request and staged changes")
         file.finish(.saved(library: "other", commit: "x"))
