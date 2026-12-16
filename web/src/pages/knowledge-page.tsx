@@ -183,25 +183,24 @@ export function KnowledgePage({ server }: { server: WorkspaceClient }) {
 		}
 	})();
 	return (
-		<div className="pane knowledge-workspace">
-			{back}
-			{directory ? (
-				<div className="knowledge-split" data-view={directory.name}>
-					{body}
-					<aside className="knowledge-sidebar">
-						<FileTree
-							key={`${directory.library}:${library?.head ?? ""}`}
-							server={server}
-							library={directory.library}
-							libraries={known}
-							open={open}
-							selected={directory.name === "file" ? directory.path : undefined}
-						/>
-					</aside>
-				</div>
-			) : (
-				body
+		<div
+			className={`pane knowledge-workspace${directory ? " knowledge-split" : ""}`}
+			data-view={view.name}
+		>
+			{directory && (
+				<aside className="knowledge-sidebar">
+					<FileTree
+						key={`${directory.library}:${library?.head ?? ""}`}
+						server={server}
+						library={directory.library}
+						libraries={known}
+						open={open}
+						selected={directory.name === "file" ? directory.path : undefined}
+					/>
+				</aside>
 			)}
+			{back}
+			{body}
 		</div>
 	);
 }

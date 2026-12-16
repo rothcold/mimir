@@ -143,6 +143,42 @@ test('files open as documents, with a persistent tree and browser history', asyn
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
+test('the left directory stops growing while the document fills the workspace', async (t) => {
+  const { page } = await browserPage(t);
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  const tree = page.getByRole('region', { name: 'Files' });
+  await tree.getByText('work/').click();
+  await tree.getByText('README.md').click();
+  const reader = page.locator('.knowledge-reader');
+  await reader.waitFor();
+  for (const [width, colorScheme] of [[761, 'light'], [1280, 'light'], [1963, 'dark'], [2560, 'dark'], [390, 'light']]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme });
+    const layout = await reader.evaluate((article) => {
+      const area = article.closest('.pane-scroll');
+      const bounds = area.getBoundingClientRect();
+      const nav = document.querySelector('.knowledge-sidebar').getBoundingClientRect();
+      const style = getComputedStyle(area);
+      return {
+        nav: nav.width, left: bounds.left, right: innerWidth - bounds.right, bottom: innerHeight - bounds.bottom,
+        textWidth: article.getBoundingClientRect().width, border: style.borderTopWidth,
+        panel: style.backgroundColor, background: getComputedStyle(article.closest('.knowledge-workspace')).backgroundColor,
+        overflow: document.documentElement.scrollWidth > innerWidth || area.scrollWidth > area.clientWidth,
+      };
+    });
+    const expected = width <= 760 ? 0 : Math.min(320, Math.max(256, width * 0.16));
+    assert.ok(Math.abs(layout.nav - expected) <= 1, `unexpected sidebar width at ${width}`);
+    assert.ok(layout.left >= layout.nav && layout.left - layout.nav <= 24, `sidebar must be on the left at ${width}`);
+    assert.ok(layout.right <= 24 && layout.bottom <= 24);
+    assert.ok(layout.textWidth >= width - layout.nav - 120, `article capped at ${width}`);
+    assert.equal(layout.border, '1px');
+    assert.notEqual(layout.panel, layout.background);
+    assert.equal(layout.overflow, false);
+    await shot(page, `knowledge-layout-${width}-${colorScheme}`);
+  }
+});
+
 test('same-named pages keep separate drafts without carrying editor state across files', async (t) => {
   const { page } = await browserPage(t, { viewport: { width: 1100, height: 820 }, colorScheme: 'dark' });
   await openReadme(page);
