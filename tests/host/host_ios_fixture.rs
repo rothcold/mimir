@@ -243,6 +243,9 @@ struct Pairing {
 
 #[derive(Default)]
 struct KnowledgeChecks {
+    offline: bool,
+    listings: usize,
+    merged_save: bool,
     search_error: Option<ErrorCode>,
     searches: usize,
     saves: usize,
@@ -357,6 +360,9 @@ impl Fixture {
         session: &mut Option<Key>,
         request: Request,
     ) -> Result<Dispatch, AnyError> {
+        if self.checks.offline {
+            return Ok(Dispatch::Drop);
+        }
         let outcome = match request {
             Request::Status => Outcome::Status {
                 service: "rothcold-agent".into(),
@@ -393,7 +399,12 @@ impl Fixture {
                     id: uuid(self.next_device),
                     name,
                     created_at,
-                    expires_at: created_at + 86_400,
+                    // The app checks offline enrollment expiry against wall time, not the history fixture clock.
+                    expires_at: i64::try_from(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)?
+                            .as_secs(),
+                    )? + 86_400,
                     kind: Some(v1::DeviceKind::Native),
                     last_active_at: Some(created_at),
                 };
@@ -482,12 +493,52 @@ impl Fixture {
         if knowledge && let Some(result) = self.knowledge_check(&request) {
             return Ok(result);
         }
+        let mut request = request;
+        // Simulate the Host's clean merge: a save receipt contains only the commit, not the merged body.
+        if knowledge
+            && self.checks.merged_save
+            && let Request::KnowledgeSave { changes, .. } = &mut request
+            && let [
+                v1::KnowledgeEdit::Write {
+                    content: v1::KnowledgeContent::Inline { text },
+                    ..
+                },
+            ] = changes.as_mut_slice()
+        {
+            self.checks.merged_save = false;
+            text.push_str("\nPeer addition.\n");
+        }
         if let Some(answer) = self.knowledge.handle(&request) {
             if !knowledge {
                 return Ok(Dispatch::invalid("Unsupported capability"));
             }
             return Ok(match answer {
                 Ok(mut outcome) => {
+                    if let Request::KnowledgeList {
+                        path,
+                        after,
+                        commit,
+                        ..
+                    } = &request
+                        && path == "work"
+                        && let Outcome::KnowledgeEntries {
+                            commit: head, page, ..
+                        } = &mut outcome
+                        && page.items.len() > 1
+                    {
+                        if commit != head {
+                            return Ok(Dispatch::invalid("Stale directory revision"));
+                        }
+                        if let Some(cursor) = after {
+                            if cursor.as_ref() != "work-more" {
+                                return Ok(Dispatch::invalid("Wrong directory cursor"));
+                            }
+                            page.items.remove(0);
+                        } else {
+                            page.items.truncate(1);
+                            page.next = Some(String::from("work-more").into());
+                        }
+                    }
                     if let Outcome::KnowledgeFile {
                         library,
                         text: Some(body),
@@ -900,6 +951,12 @@ impl Fixture {
             {
                 return Some(limit());
             }
+            Request::KnowledgeList { path, commit, .. } => {
+                if !path.is_empty() && commit.is_none() {
+                    return Some(Dispatch::invalid("Unversioned directory read"));
+                }
+                checks.listings += 1;
+            }
             Request::KnowledgeSearch { .. } => {
                 checks.searches += 1;
                 if let Some(code) = checks.search_error.take() {
@@ -1082,6 +1139,48 @@ impl Fixture {
             ["knowledge", "reset"] => {
                 self.knowledge = knowledge::Knowledge::default();
                 self.checks = KnowledgeChecks::default();
+            }
+            ["knowledge", "offline"] => self.checks.offline = true,
+            ["knowledge", "online"] => self.checks.offline = false,
+            ["knowledge", "merge-next"] => self.checks.merged_save = true,
+            ["knowledge", "advance"] => {
+                let Some(Ok(Outcome::KnowledgeLibraries { libraries })) =
+                    self.knowledge.handle(&Request::KnowledgeLibraries {})
+                else {
+                    return Err("missing fixture libraries".into());
+                };
+                let base = libraries
+                    .into_iter()
+                    .find(|l| l.id == knowledge::GLOBAL)
+                    .ok_or("missing global library")?
+                    .head;
+                let peer = Request::KnowledgeSave {
+                    request: uuid(800_001),
+                    library: knowledge::GLOBAL.into(),
+                    base,
+                    changes: vec![v1::KnowledgeEdit::Write {
+                        path: "b.md".into(),
+                        content: v1::KnowledgeContent::Inline {
+                            text: "A peer revision.\n".into(),
+                        },
+                    }],
+                };
+                if !matches!(
+                    self.knowledge.handle(&peer),
+                    Some(Ok(Outcome::KnowledgeSaved { .. }))
+                ) {
+                    return Err("fixture peer edit failed".into());
+                }
+            }
+            ["knowledge", "listings", expected] => {
+                if self.checks.listings != expected.parse::<usize>()? {
+                    return Err("unexpected directory read count".into());
+                }
+            }
+            ["knowledge", "saves", expected] => {
+                if self.checks.saves != expected.parse::<usize>()? {
+                    return Err("unexpected save count".into());
+                }
             }
             ["knowledge", "rebuilding"] => self.checks.rebuilding = true,
             ["knowledge", "ready"] => self.checks.rebuilding = false,

@@ -372,9 +372,11 @@ def simulator_test(simulator, env, output, only_testing=None):
     with tempfile.TemporaryDirectory(prefix="ui-", dir=output) as scratch:
         scratch = Path(scratch)
         xcresult, raw_log = scratch / "ios-ui.xcresult", scratch / "log"
+        # Knowledge runs both appearances, each with a cold launch offline and a real backoff cycle.
+        timeout = 540 if only_testing == UI_KNOWLEDGE else 360
         with raw_log.open("w") as log:
             result = subprocess.run([*base, *selection, "-resultBundlePath", str(xcresult), "test"],
-                                    env={**os.environ, **runner_env}, stdout=log, stderr=subprocess.STDOUT, timeout=360, check=False)
+                                    env={**os.environ, **runner_env}, stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=False)
         log_text = raw_log.read_text(errors="replace")
         if marker and marker in log_text:
             raise AssertionError("Synthetic key marker in XCTest log")
@@ -428,7 +430,9 @@ def check_knowledge_privacy(simulator, output, marker):
                 raise AssertionError("Synthetic key marker in app container")
     shots = list((output / "screenshots").glob("*.png"))
     for prefix in ("7", "8"):
-        for scene in ("save-limit", "search-rate", "search-timeout", "rebuilding", "links", "attachment-limit", "import-limit", "keys-full", "git-keys"):
+        for scene in ("save-limit", "search-rate", "search-timeout", "rebuilding", "links", "attachment-limit", "import-limit",
+                      "keys-full", "git-keys", "knowledge-pages", "knowledge-reader", "knowledge-history", "offline-editor",
+                      "offline-reader", "newer-version"):
             assert any(p.name.startswith(prefix) and p.stem.endswith("-" + scene) for p in shots), f"Missing knowledge screenshot: {prefix} {scene}"
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         ocr = Path(scratch) / "ocr"

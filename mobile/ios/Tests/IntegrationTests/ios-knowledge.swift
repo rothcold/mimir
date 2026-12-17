@@ -16,12 +16,15 @@ extension IOSNoiseHarness {
                    "libraries split into global, current Agent and unbound, with pending items")
         try verify(groups.current[0].head == nil && groups.global[0].cloneUrl.hasPrefix("ssh://git@"), "empty library and clone address")
 
+        try await offlinePages(command: command, owner: workspace, library: global)
+        try await offlineAuthorization(command: command, owner: workspace, library: global)
+        try await command("knowledge/reset")
         try await knowledgeLimits(command: command, workspace: workspace, global: global, empty: groups.current[0].id)
         try await knowledgeLinks(command: command, workspace: workspace, library: groups.current[0].id)
         await workspace.browse(library: global)
         try verify(knowledge.listing?.items.map(\.path) == ["archive", "notes", "work", "b.md"], "root lists folders first")
-        await workspace.browse(library: global, path: "work")
-        try verify(knowledge.listing?.items.map(\.name) == ["README.md", "gate.md", "release-checklist.md"], "folder lists its files")
+        await workspace.toggleKnowledgeFolder("work")
+        try verify(knowledge.folders["work"]?.items.map(\.name) == ["README.md", "gate.md", "release-checklist.md"], "folder lists its files")
 
         await workspace.openKnowledgeFile(library: global, path: "work/README.md")
         guard let opened = knowledge.editor, case .published(let head) = opened.publish else {
@@ -77,6 +80,116 @@ extension IOSNoiseHarness {
         await reverify(workspace)
         try verify(!workspace.knowledgeAvailable, "knowledge hidden when not advertised")
         print("Hosted knowledge: limits, drafts, links, CJK search, proposals, merge previews, Git keys and pairing passed")
+    }
+
+    @MainActor private static func offlinePages(command: (String) async throws -> Void, owner: Workspace, library: String) async throws {
+        guard let selection = owner.selection else { throw CheckFailed(description: "Missing test selection") }
+        let store = FixtureCredentialStore()
+        let app = Workspace(store: store, preferences: owner.preferences)
+        await app.establish(selection)
+        await app.signInPassword(username: "fixture-owner", password: " fixture password ", name: "Offline reader")
+        await app.openKnowledgeHome()
+        await app.browse(library: library)
+        let work = "work/README.md"
+        let archive = "archive/README.md"
+        let state = app.knowledge
+        await app.toggleKnowledgeFolder("work")
+        await app.toggleKnowledgeFolder("archive")
+        await app.openKnowledgeFile(library: library, path: work)
+        state.editor?.edit(text: "Work draft")
+        await app.showFileTree()
+        try verify(state.expanded == ["archive", "work"] && state.selectedPath == work, "same revision keeps sibling folders and selection")
+        await app.openKnowledgeFile(library: library, path: archive)
+        try verify(!state.editing && state.editor?.text.contains("Archived release notes") == true, "a new route starts in its own reader")
+        state.editor?.edit(text: "Archive draft")
+        await app.showFileTree()
+        await app.toggleKnowledgeFolder("work")
+        await app.search("release", library: library)
+        await app.openKnowledgeFile(library: library, path: work)
+        await app.showFileTree()
+        try verify(state.visiblePages.map(\.path).contains(work) && state.selectedPath == work && state.expanded.count == 2,
+                   "search reveals a closed ancestor without collapsing siblings")
+        try verify(state.visiblePages.contains { $0.path == "work/release-checklist.md" }, "second page of a pinned folder")
+        // Root, archive and two pages of work, including the search round trip.
+        try await command("knowledge/listings/4")
+        await app.openKnowledgeFile(library: library, path: work)
+        guard let base = state.editor?.base, let cache = state.cache, let device = app.device else {
+            throw CheckFailed(description: "Missing cached enrollment")
+        }
+        try await command("knowledge/offline")
+        await app.refresh()
+        try verify(app.screen == .workspace && app.offline && state.editor?.text == "Work draft", "disconnect preserves the document")
+        state.editor?.edit(text: "Offline edit")
+        app.suspendForBackground()
+        let restarted = Workspace(store: store, preferences: owner.preferences)
+        await restarted.establish(selection)
+        let restored = restarted.knowledge
+        try verify(restarted.offline && restarted.screen == .workspace && restarted.device?.id == device.id, "offline restart restores this enrollment")
+        await restarted.browse(library: library)
+        await restarted.toggleKnowledgeFolder("notes")
+        try verify(restored.notice?.contains("not cached") == true && !restored.expanded.contains("notes"), "uncached folder is not empty")
+        await restarted.toggleKnowledgeFolder("archive")
+        await restarted.openKnowledgeFile(library: library, path: archive)
+        try verify(restored.editor?.text == "Archive draft" && !restored.editing, "same basename has a separate persistent draft")
+        await restarted.showFileTree()
+        await restarted.toggleKnowledgeFolder("work")
+        await restarted.openKnowledgeFile(library: library, path: work)
+        try verify(restored.editor?.text == "Offline edit" && restored.editor?.base == base, "cold read keeps the original commit")
+        await restarted.saveKnowledge()
+        try await command("knowledge/saves/0")
+        try await command("knowledge/online")
+        restarted.showOfflineNotice = false
+        restarted.nextReconnect = .now
+        await restarted.tick()
+        try verify(!restarted.offline && restored.editor?.text == "Offline edit", "dismissed notice does not stop pinned reconnect")
+        try await command("knowledge/saves/0")
+        try await command("knowledge/merge-next")
+        await restarted.saveKnowledge()
+        try await command("knowledge/saves/1")
+        let merged = cache.read("file:\(library):\(work)", as: KnowledgeCache.File.self)
+        try verify(merged?.text == "Offline edit\nPeer addition.\n" && restored.editor?.text == merged?.text
+                   && restored.editor?.publishedCommit == merged?.commit, "the reader and cache use the committed merge, not submitted text")
+        await restarted.showFileTree()
+        await restarted.openKnowledgeFile(library: library, path: archive)
+        try verify(restored.newerVersion && restored.editor?.base == base && restored.editor?.text == "Archive draft",
+                   "a newer version warns without silently rebasing another draft")
+        await restarted.signOut()
+        try verify(cache.read("device", as: Device.self) == nil && cache.read("file:\(library):\(work)", as: KnowledgeCache.File.self) == nil
+                   && restored.folders.isEmpty && restored.editor == nil, "sign-out clears scoped pages and documents")
+        print("Knowledge: persistent tree, scoped offline restart, explicit publish, merge readback and sign-out passed")
+    }
+
+    @MainActor private static func offlineAuthorization(command: (String) async throws -> Void, owner: Workspace, library: String) async throws {
+        guard let selection = owner.selection else { throw CheckFailed(description: "Missing peer endpoint") }
+        let store = FixtureCredentialStore()
+        let reader = Workspace(store: store, preferences: owner.preferences)
+        await reader.establish(selection)
+        await reader.signInPassword(username: "fixture-owner", password: " fixture password ", name: "Revocable reader")
+        await reader.openKnowledgeHome()
+        await reader.browse(library: library)
+        await reader.openKnowledgeFile(library: library, path: "b.md")
+        guard let device = reader.device, let cache = reader.knowledge.cache else {
+            throw CheckFailed(description: "Missing revocable enrollment")
+        }
+        reader.knowledge.editor?.edit(text: "private synthetic draft")
+        reader.knowledge.flushDraft()
+        await reader.changeServer()
+        try verify(reader.knowledge.editor == nil && reader.knowledge.folders.isEmpty, "server change clears in-memory navigation")
+        try await command("knowledge/offline")
+        let expired = Device(id: device.id, name: device.name, createdAt: device.createdAt, expiresAt: 1, kind: device.kind, lastActiveAt: nil)
+        try verify(cache.write("device", expired), "seed expired enrollment")
+        let cold = Workspace(store: store, preferences: owner.preferences)
+        await cold.establish(selection)
+        try verify(cold.screen != .workspace && cold.knowledge.cache == nil, "expired enrollment cannot restore offline content")
+        try verify(cache.write("device", device), "restore live enrollment")
+        await reader.establish(selection)
+        try verify(reader.offline && reader.knowledge.librariesLoaded, "cached enrollment before revocation")
+        try await command("knowledge/online")
+        await owner.revoke(device.id)
+        await reader.reconnect()
+        try verify(reader.screen == .signIn && reader.knowledge.cache == nil && reader.knowledge.libraries.isEmpty
+                   && cache.read("device", as: Device.self) == nil && cache.read("draft:\(library):file:b.md", as: KnowledgeEditSession.self) == nil,
+                   "confirmed revocation removes the enrollment cache, including unpublished drafts")
     }
 
     @MainActor private static func knowledgeResolution(_ workspace: Workspace, global: String,

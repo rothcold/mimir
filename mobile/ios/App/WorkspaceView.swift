@@ -204,10 +204,7 @@ private extension WorkspaceView {
                 }
             }
         case .knowledge:
-            scrollingPane {
-                feedback
-                KnowledgeView(workspace: workspace, palette: palette)
-            }
+            KnowledgeView(workspace: workspace, palette: palette) { feedback }
         case .directory, .inbox:
             scrollingPane {
                 feedback

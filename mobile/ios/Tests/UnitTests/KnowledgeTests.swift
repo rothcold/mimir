@@ -6,6 +6,7 @@ extension IOSNoiseHarness {
     @MainActor static func knowledgeUnitTests() async throws {
         try editSessionStates()
         try offlineEditing()
+        try cachedFolders()
         try quotaRules()
         try importAndDecisions()
         try await privateKeysStayLocal()
@@ -34,6 +35,36 @@ extension IOSNoiseHarness {
                    "a relaunch restores the draft for reading without changing its base")
         restored.editor?.discard()
         try verify(cache.read(fresh.draftKey, as: KnowledgeEditSession.self) == nil, "discard removes the local draft")
+    }
+
+    @MainActor private static func cachedFolders() throws {
+        let secret = Data(UUID().uuidString.utf8)
+        let pin = String(repeating: "01", count: 32)
+        let selection = try ServerSelection(address: "127.0.0.1:8768", pin: pin, official: true)
+        let cache = KnowledgeCache(selection: selection, credential: secret)
+        defer { cache.clear() }
+        let state = KnowledgeBase()
+        state.cache = cache
+        state.libraries = [.init(id: "lib", kind: .global, name: "Global", bound: false,
+                                 head: "c1", updatedAt: nil, cloneUrl: "")]
+        let entry = KnowledgeEntry(path: "work", kind: .directory, size: nil)
+        let legacy = KnowledgeCache.Folder(commit: "c1", items: [.init(entry)], complete: nil)
+        try verify(cache.write("tree:lib:", legacy) && state.restoreListing(library: "lib", path: "")
+                   && state.listing?.partial == true, "a legacy cache cannot claim the directory is complete")
+        let differentPin = try ServerSelection(address: "127.0.0.1:8768", pin: String(repeating: "02", count: 32), official: true)
+        let differentHost = try ServerSelection(address: "127.0.0.1:9999", pin: pin, official: true)
+        for other in [differentPin, differentHost] {
+            let scoped = KnowledgeCache(selection: other, credential: secret)
+            try verify(scoped.read("tree:lib:", as: KnowledgeCache.Folder.self) == nil, "cache requires the same pin and endpoint")
+        }
+        state.storeFolder(.init(library: "lib", path: "", commit: "c1", items: [entry]))
+        state.storeFolder(.init(library: "lib", path: "work", commit: "c1", items: [.init(path: "work/a", kind: .file, size: 1)]))
+        state.expanded.insert("work")
+        state.selectedPath = "work/a"
+        try verify(state.visiblePages.map(\.path) == ["work", "work/a"], "the expanded tree includes the child")
+        state.storeFolder(.init(library: "lib", path: "", commit: "c2", items: [entry]))
+        try verify(state.expanded.isEmpty && state.selectedPath == nil && !state.restoreListing(library: "lib", path: "work")
+                   && state.visiblePages.map(\.path) == ["work"], "a newer root never mixes in older children")
     }
 
     private static func editSessionStates() throws {

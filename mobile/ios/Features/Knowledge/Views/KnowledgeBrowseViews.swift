@@ -4,58 +4,111 @@ struct KnowledgeBrowseView: View {
     let workspace: Workspace
     let palette: Palette
     let library: String
-    let path: String
     private var knowledge: KnowledgeBase { workspace.knowledge }
 
     var body: some View {
-        let name = knowledge.libraryName(library)
-        WorkspaceHeading(path.isEmpty ? name : (path.split(separator: "/").last.map(String.init) ?? path), palette: palette,
-                         section: (["Knowledge", name] + path.split(separator: "/").map(String.init)).joined(separator: " / "))
-        KnowledgeSearchField(workspace: workspace, palette: palette, library: library)
-        if let listing = knowledge.listing, listing.library == library, listing.path == path {
-            WorkspaceCard(palette: palette) {
-                HStack {
-                    Text(verbatim: name).font(.headline).foregroundStyle(palette.foreground)
-                    Text(verbatim: listing.commit.map { "main @ \(shortCommit($0))" } ?? "Empty library")
-                        .font(.caption.monospaced()).foregroundStyle(palette.mutedForeground)
-                    Spacer(minLength: 0)
-                    Button { workspace.newKnowledgeFile(library: library, directory: path) } label: {
-                        MeridianIcon(systemName: "doc.badge.plus")
+        HStack {
+            Button { Task { await workspace.openKnowledgeHome() } } label: {
+                Label("All libraries", systemImage: "chevron.left")
+            }
+            .buttonStyle(ActionStyle(palette: palette, variant: .ghost, compact: true, fillsWidth: false))
+            .disabled(workspace.busy)
+            .accessibilityIdentifier("knowledgeBack")
+            Spacer(minLength: 0)
+            KnowledgePendingButton(workspace: workspace, palette: palette)
+        }
+        HStack {
+            Menu {
+                ForEach(knowledge.libraries) { item in
+                    Button { Task { await workspace.browse(library: item.id) } } label: {
+                        if item.id == library { Label(item.label, systemImage: "checkmark") }
+                        else { Text(verbatim: item.label) }
                     }
-                    .accessibilityLabel("New text file here")
                 }
-                if listing.items.isEmpty {
-                    Text(listing.commit == nil ? "This library is empty." : "This folder is empty.")
-                        .font(.callout).foregroundStyle(palette.mutedForeground)
+            } label: {
+                HStack(spacing: MeridianSize.space2) {
+                    Text(verbatim: knowledge.libraryName(library)).font(.title2.bold()).foregroundStyle(palette.foreground)
+                    Image(systemName: "chevron.down").font(.callout.weight(.semibold))
                 }
-                ForEach(listing.items) { entry in
-                    Button {
-                        Task {
-                            if entry.kind == .directory { await workspace.browse(library: library, path: entry.path) }
-                            else { await workspace.openKnowledgeFile(library: library, path: entry.path) }
-                        }
-                    } label: {
-                        HStack(spacing: MeridianSize.space2) {
-                            Image(systemName: entry.kind == .directory ? "folder" : "doc.text")
-                                .foregroundStyle(palette.mutedForeground).accessibilityHidden(true)
-                            Text(verbatim: entry.kind == .directory ? "\(entry.name)/" : entry.name)
-                                .font(.callout.monospaced()).foregroundStyle(palette.foreground)
-                            Spacer(minLength: 0)
-                            if let size = entry.size {
-                                Text(Int64(size), format: .byteCount(style: .file)).font(.caption).foregroundStyle(palette.mutedForeground)
-                            }
-                        }
-                        .frame(minHeight: MeridianSize.touch).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(entry.kind == .directory ? "Folder \(entry.name)" : "File \(entry.name)")
-                }
-                if listing.next != nil {
-                    Button("Show more") { Task { await workspace.loadMoreEntries() } }
-                        .buttonStyle(ActionStyle(palette: palette, variant: .ghost))
-                }
+                .frame(minHeight: MeridianSize.touch)
             }
             .disabled(workspace.busy)
+            .accessibilityIdentifier("knowledgeLibrary")
+            Spacer()
+            Button { Task { await workspace.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(ActionStyle(palette: palette, variant: .ghost, compact: true, fillsWidth: false))
+                .accessibilityLabel("Refresh pages")
+                .disabled(workspace.offline || workspace.busy)
+        }
+        KnowledgeSearchField(workspace: workspace, palette: palette, library: library)
+        if let current = knowledge.library(library) {
+            KnowledgeLibraryActions(workspace: workspace, palette: palette, library: current)
+        }
+        HStack {
+            Text("Pages").font(.headline).foregroundStyle(palette.foreground).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Text(verbatim: knowledge.listing?.commit.map { "main @ \(shortCommit($0))" } ?? "Empty library")
+                .font(.caption.monospaced()).foregroundStyle(palette.mutedForeground)
+        }
+        .padding(.top, MeridianSize.space2)
+        if knowledge.folders.values.contains(where: \.partial) {
+            Text("Only some pages are cached. Reconnect to load the full directory.")
+                .foregroundStyle(palette.mutedForeground).font(.callout)
+        }
+        if knowledge.listing?.items.isEmpty == true, knowledge.listing?.partial == false {
+            Text("Create a text file, import a ZIP archive, or copy the clone address to use Git.")
+                .font(.callout).foregroundStyle(palette.mutedForeground)
+        }
+        ForEach(knowledge.visiblePages) { entry in
+            row(entry).id(entry.path)
+        }
+    }
+
+    private func row(_ entry: KnowledgeEntry) -> some View {
+        let directory = entry.kind == .directory
+        let expanded = knowledge.expanded.contains(entry.path)
+        let selected = knowledge.selectedPath == entry.path
+        let depth = entry.path.split(separator: "/").count - 1
+        return Button {
+            Task {
+                if directory { await workspace.toggleKnowledgeFolder(entry.path) }
+                else { await workspace.openKnowledgeFile(library: library, path: entry.path) }
+            }
+        } label: {
+            HStack(spacing: MeridianSize.space2) {
+                if directory {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold)).frame(width: 12)
+                }
+                Image(systemName: directory ? (expanded ? "folder.fill" : "folder") : "doc.text")
+                    .frame(width: 20).foregroundStyle(selected ? palette.accentForeground : palette.mutedForeground)
+                Text(verbatim: entry.name).font(.callout.weight(directory || selected ? .semibold : .regular))
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if selected { Image(systemName: "checkmark").font(.caption.bold()) }
+                else if let size = entry.size {
+                    Text(Int64(size), format: .byteCount(style: .file)).font(.caption).foregroundStyle(palette.mutedForeground)
+                }
+            }
+            .padding(.leading, CGFloat(min(depth, 5)) * 18 + (directory ? 0 : 20))
+            .padding(.horizontal, MeridianSize.space2)
+            .frame(minHeight: MeridianSize.touch)
+            .foregroundStyle(selected ? palette.accentForeground : palette.foreground)
+            .background(selected ? palette.accent : .clear, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(workspace.busy)
+        .accessibilityLabel(directory ? "Folder \(entry.name)" : "File \(entry.name)")
+        .accessibilityValue(directory ? (expanded ? "Expanded" : "Collapsed") : entry.path)
+        .accessibilityIdentifier("knowledgePage:\(entry.path)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu {
+            if directory {
+                Button("New text file here", systemImage: "doc.badge.plus") {
+                    workspace.newKnowledgeFile(library: library, directory: entry.path)
+                }
+            }
         }
     }
 }
@@ -103,6 +156,7 @@ struct KnowledgeSearchView: View {
             if knowledge.hitsNext != nil {
                 Button("Show more results") { Task { await workspace.loadMoreHits() } }
                     .buttonStyle(ActionStyle(palette: palette, variant: .ghost))
+                    .disabled(workspace.offline)
             }
         }
         .disabled(workspace.busy)

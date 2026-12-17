@@ -171,6 +171,7 @@ struct KnowledgeEditSession: Equatable, Codable {
     var normalizedPath: String { path.trimmingCharacters(in: .whitespacesAndNewlines) }
     var isDirty: Bool { text != savedText || normalizedPath != originalPath }
     var isPublishedFile: Bool { originalPath != nil }
+    var needsResolution: Bool { if case .needsResolution = publish { true } else { false } }
     var awaitingReceipt: Bool { request != nil }
 
     /// The one logical change an explicit Save publishes. Empty when nothing changed.
@@ -189,7 +190,7 @@ struct KnowledgeEditSession: Equatable, Codable {
         rejection = nil
         if let text { self.text = text }
         if let path { self.path = path }
-        if case .needsResolution = publish { return }
+        if needsResolution { return }
         publish = isDirty ? .unpublished : base.map { .published(commit: $0) } ?? .unpublished
     }
 
@@ -220,7 +221,7 @@ struct KnowledgeEditSession: Equatable, Codable {
             return .save(request: request, library: library, base: base, changes: sentChanges.map(\.value))
         }
         guard request == nil else { return nil }
-        if case .needsResolution = publish { return nil }
+        if needsResolution { return nil }
         deleting = delete && originalPath != nil
         let edits = changes
         guard !edits.isEmpty else { deleting = false; return nil }

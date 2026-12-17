@@ -84,6 +84,8 @@ struct KnowledgeCache {
     struct Folder: Codable {
         let commit: String?
         let items: [Entry]
+        // Older caches do not say whether the last page was fetched.
+        let complete: Bool?
     }
 
     struct File: Codable {

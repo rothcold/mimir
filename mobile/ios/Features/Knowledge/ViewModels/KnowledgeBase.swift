@@ -6,7 +6,7 @@ import Observation
 final class KnowledgeBase {
     enum Route: Hashable {
         case libraries
-        case browse(library: String, path: String)
+        case browse(library: String)
         case file
         case search
         case importPreview
@@ -19,8 +19,8 @@ final class KnowledgeBase {
         let library: String
         let path: String
         let commit: String?
-        var items: [KnowledgeEntry]
-        var next: String?
+        let items: [KnowledgeEntry]
+        var partial = false
     }
 
     struct ImportState: Equatable {
@@ -111,7 +111,18 @@ final class KnowledgeBase {
     var libraries: [KnowledgeLibrary] = []
     var librariesLoaded = false
     var groups: KnowledgeLibraryGroups { knowledgeLibraryGroups(libraries: libraries) }
-    var listing: Listing?
+    // Only one library revision is mounted. Files and search results share its directory.
+    private(set) var folders: [String: Listing] = [:]
+    var listing: Listing? { folders[""] }
+    var expanded: Set<String> = []
+    var selectedPath: String?
+    var revealPath: String?
+    var publishedReadPending = false
+
+    var newerVersion: Bool {
+        guard let editor, editor.isDirty, editor.isPublishedFile, let links else { return false }
+        return links.commit != editor.base
+    }
     var query = ""
     var searchLibrary: String?
     var hits: [KnowledgeHit] = []
@@ -137,23 +148,51 @@ final class KnowledgeBase {
     }
 
     func flushDraft() {
+        draftWrite?.cancel()
+        draftWrite = nil
         guard let editor, let cache else { return }
         if editor.awaitingReceipt || (editor.isDirty && editor.publishedCommit == nil) {
             if !cache.write(editor.draftKey, editor) { notice = "Could not save the draft on this device. Keep the app open." }
         } else { cache.remove(editor.draftKey) }
     }
 
-    func cacheListing() {
-        guard let listing else { return }
-        let folder = KnowledgeCache.Folder(commit: listing.commit, items: listing.items.map(KnowledgeCache.Entry.init))
-        cache?.write("tree:\(listing.library):\(listing.path)", folder)
+    func clearTree() {
+        folders.removeAll()
+        expanded.removeAll()
+        selectedPath = nil
+        revealPath = nil
+    }
+
+    func storeFolder(_ folder: Listing) {
+        if folder.path.isEmpty && (listing?.library != folder.library || listing?.commit != folder.commit) { clearTree() }
+        folders[folder.path] = folder
+        let saved = KnowledgeCache.Folder(commit: folder.commit, items: folder.items.map(KnowledgeCache.Entry.init), complete: !folder.partial)
+        cache?.write("tree:\(folder.library):\(folder.path)", saved)
     }
 
     func restoreListing(library: String, path: String) -> Bool {
-        guard let folder = cache?.read("tree:\(library):\(path)", as: KnowledgeCache.Folder.self) else { return false }
-        listing = Listing(library: library, path: path, commit: folder.commit, items: folder.items.map(\.value), next: nil)
+        guard let metadata = self.library(library), path.isEmpty || listing?.library == library,
+              let saved = cache?.read("tree:\(library):\(path)", as: KnowledgeCache.Folder.self),
+              saved.commit == (path.isEmpty ? metadata.head : listing?.commit) else { return false }
+        if path.isEmpty { clearTree() }
+        folders[path] = Listing(library: library, path: path, commit: saved.commit, items: saved.items.map(\.value),
+                                partial: saved.complete != true)
         return true
     }
+
+    var visiblePages: [KnowledgeEntry] {
+        var rows: [KnowledgeEntry] = []
+        func append(_ path: String) {
+            guard let folder = folders[path] else { return }
+            for entry in folder.items {
+                rows.append(entry)
+                if entry.kind == .directory && expanded.contains(entry.path) { append(entry.path) }
+            }
+        }
+        append("")
+        return rows
+    }
+
     private struct DraftKey: Hashable {
         let library: String
         let path: String?
@@ -176,6 +215,7 @@ final class KnowledgeBase {
         var restored = drafts.removeValue(forKey: DraftKey(fresh)) ?? cache?.read(fresh.draftKey, as: KnowledgeEditSession.self)
         restored?.lostReceipt()
         editor = restored ?? fresh
+        publishedReadPending = false
         editing = !fresh.isPublishedFile
         history = []
         commitDiff = nil
@@ -191,7 +231,6 @@ final class KnowledgeBase {
     var history: [KnowledgeCommit] = []
     var commitDiff: (commit: KnowledgeCommit, hunks: [KnowledgeHunk])?
     var importing: ImportState?
-    var importTarget: String?
     var pending: [KnowledgePendingItem] = []
     var pendingNext: String?
     var proposal: Proposal?
@@ -214,6 +253,7 @@ final class KnowledgeBase {
     func libraryName(_ id: String) -> String { library(id)?.label ?? "Library" }
 
     func push(_ next: Route) {
+        importError = nil
         notice = nil
         routes.append(next)
     }
@@ -230,7 +270,8 @@ final class KnowledgeBase {
         routes = [.libraries]
         libraries = []
         librariesLoaded = false
-        listing = nil
+        clearTree()
+        publishedReadPending = false
         query = ""
         searchLibrary = nil
         hits = []
@@ -246,7 +287,6 @@ final class KnowledgeBase {
         history = []
         commitDiff = nil
         importing = nil
-        importTarget = nil
         pending = []
         pendingNext = nil
         proposal = nil
