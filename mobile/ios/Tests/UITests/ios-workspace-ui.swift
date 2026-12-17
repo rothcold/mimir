@@ -607,6 +607,7 @@ final class IOSWorkspaceUITests: XCTestCase {
         let offline = app.staticTexts["Offline. Reconnecting automatically…"]
         XCTAssertTrue(offline.waitForExistence(timeout: 10))
         XCTAssertTrue(editor.exists)
+        _ = try await fixture(control, "online")
         XCTAssertTrue(offline.waitForNonExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Retry same send"].waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, draft)
