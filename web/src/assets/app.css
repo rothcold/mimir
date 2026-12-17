@@ -2992,6 +2992,9 @@ header {
 }
 .knowledge-reader {
 	min-width: 0;
+	width: 100%;
+	max-width: var(--knowledge-reader-max);
+	margin-inline: auto;
 	overflow-wrap: anywhere;
 	color: var(--foreground);
 	line-height: 1.7;

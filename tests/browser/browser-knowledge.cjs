@@ -143,7 +143,7 @@ test('files open as documents, with a persistent tree and browser history', asyn
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
-test('the left directory stops growing while the document fills the workspace', async (t) => {
+test('the document panel fills the workspace and centers the reading column', async (t) => {
   const { page } = await browserPage(t);
   await page.goto(origin);
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
@@ -160,9 +160,12 @@ test('the left directory stops growing while the document fills the workspace', 
       const bounds = area.getBoundingClientRect();
       const nav = document.querySelector('.knowledge-sidebar').getBoundingClientRect();
       const style = getComputedStyle(area);
+      const text = article.getBoundingClientRect();
       return {
         nav: nav.width, left: bounds.left, right: innerWidth - bounds.right, bottom: innerHeight - bounds.bottom,
-        textWidth: article.getBoundingClientRect().width, border: style.borderTopWidth,
+        available: area.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        centerOffset: text.left + text.width / 2 - (bounds.left + area.clientLeft + area.clientWidth / 2),
+        textWidth: text.width, border: style.borderTopWidth,
         panel: style.backgroundColor, background: getComputedStyle(article.closest('.knowledge-workspace')).backgroundColor,
         overflow: document.documentElement.scrollWidth > innerWidth || area.scrollWidth > area.clientWidth,
       };
@@ -171,12 +174,16 @@ test('the left directory stops growing while the document fills the workspace', 
     assert.ok(Math.abs(layout.nav - expected) <= 1, `unexpected sidebar width at ${width}`);
     assert.ok(layout.left >= layout.nav && layout.left - layout.nav <= 24, `sidebar must be on the left at ${width}`);
     assert.ok(layout.right <= 24 && layout.bottom <= 24);
-    assert.ok(layout.textWidth >= width - layout.nav - 120, `article capped at ${width}`);
+    assert.ok(Math.abs(layout.textWidth - Math.min(959, layout.available)) < 1, `reading width at ${width}`);
+    assert.ok(Math.abs(layout.centerOffset) < 1, `reading column off center at ${width}`);
     assert.equal(layout.border, '1px');
     assert.notEqual(layout.panel, layout.background);
     assert.equal(layout.overflow, false);
     await shot(page, `knowledge-layout-${width}-${colorScheme}`);
   }
+  await page.setViewportSize({ width: 1963, height: 900 });
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  assert.ok(await page.locator('#knowledge-text').evaluate((field) => field.clientWidth > 959));
 });
 
 test('same-named pages keep separate drafts without carrying editor state across files', async (t) => {

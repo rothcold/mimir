@@ -63569,6 +63569,10 @@
     "knowledge-nav-max": {
       "type": "number",
       "value": 320
+    },
+    "knowledge-reader-max": {
+      "type": "number",
+      "value": 959
     }
   },
   "fileToken": "1aeaa7a6-120e-4f00-83da-d5de97ed514b"
