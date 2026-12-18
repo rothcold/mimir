@@ -150,8 +150,7 @@ impl Smtp {
     }
 
     pub(super) async fn send(&self, to: &str, code: &str) -> Result<(), ProviderError> {
-        self.send_code(to, code, "Verify your Mimir email")
-            .await
+        self.send_code(to, code, "Verify your Mimir email").await
     }
 
     pub(super) async fn send_code(

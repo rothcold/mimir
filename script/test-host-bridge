@@ -15,10 +15,10 @@ trap 'exit 1' HUP INT TERM
 mkdir -m 777 "$scratch/socket"
 chmod 777 "$scratch/socket"
 container=$(docker run -d --pull=never --network none --name "$name" \
-    --mount "type=bind,source=$scratch/socket,target=/var/run/postgresql" \
-    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses=)
+    --mount "type=bind,source=$scratch/socket,target=/pg" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses= -c unix_socket_directories=/var/run/postgresql,/pg)
 for attempt in $(seq 1 60); do
-    if docker exec "$container" pg_isready -q -U postgres && \
+    if docker exec "$container" pg_isready -q -h /pg -U postgres && \
         [ -S "$scratch/socket/.s.PGSQL.5432" ]; then
         # Initialization briefly serves on the same socket, then restarts with the final PID 1.
         if docker exec "$container" sh -c 'test "$(cat /proc/1/comm)" = postgres'; then break; fi

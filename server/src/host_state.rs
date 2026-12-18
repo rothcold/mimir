@@ -30,6 +30,7 @@ pub struct HostedState {
     pairing_queue: Option<mpsc::Sender<Operation<Store>>>,
     pairing_origin: Option<Arc<str>>,
     account_deletion: bool,
+    knowledge: Option<Arc<crate::knowledge::runtime::Knowledge>>,
 }
 
 pub struct HostedStore {
@@ -59,6 +60,25 @@ impl HostedState {
         pairing_origin: Option<String>,
         deletion_ledger: Option<PathBuf>,
     ) -> Result<Self, HostedError> {
+        Self::open_inner(dsn, data_dir, pairing_origin, deletion_ledger, true).await
+    }
+
+    /// Restore requires the independent ledger, even when it contains no deletions.
+    pub async fn open_for_restore(
+        dsn: String,
+        data_dir: PathBuf,
+        ledger: PathBuf,
+    ) -> Result<Self, HostedError> {
+        Self::open_inner(dsn, data_dir, None, Some(ledger), false).await
+    }
+
+    async fn open_inner(
+        dsn: String,
+        data_dir: PathBuf,
+        pairing_origin: Option<String>,
+        deletion_ledger: Option<PathBuf>,
+        allow_new_ledger: bool,
+    ) -> Result<Self, HostedError> {
         let account_deletion = deletion_ledger.is_some();
         let pairing_dsn = pairing_origin.as_ref().map(|_| dsn.clone());
         let pairing_enabled = pairing_dsn.is_some();
@@ -84,7 +104,7 @@ impl HostedState {
                         approvals: HashMap::new(),
                     };
                     if let Some(path) = deletion_ledger {
-                        host.open_ledger(&path)?;
+                        host.open_ledger(&path, allow_new_ledger)?;
                     }
                     host.store.recover_after_restart()?;
                     Ok(host)
@@ -114,6 +134,7 @@ impl HostedState {
             pairing_queue,
             pairing_origin: pairing_origin.map(Arc::from),
             account_deletion,
+            knowledge: None,
         })
     }
 
@@ -123,6 +144,56 @@ impl HostedState {
 
     pub fn account_deletion(&self) -> bool {
         self.account_deletion
+    }
+
+    /// The knowledge base, only when the operator enabled it on this isolated Hosted service.
+    pub fn knowledge(&self) -> Option<&Arc<crate::knowledge::runtime::Knowledge>> {
+        self.knowledge.as_ref()
+    }
+
+    /// Installs the key schema and runs the first-upgrade steps in order before the capability
+    /// is advertised: global libraries, Agent libraries for valid grants (repositories
+    /// included), then key requests. Every step is rerunnable.
+    pub async fn enable_knowledge(
+        &mut self,
+        knowledge: crate::knowledge::runtime::Knowledge,
+    ) -> Result<(), HostedError> {
+        self.run(|host| host.store.install_knowledge_schema())
+            .await?;
+        let libraries = self
+            .run(|host| host.store.ensure_global_libraries())
+            .await?;
+        // Step 2: an Agent library for every still-valid grant; step 3 only after both exist.
+        let agents = self.run(|host| host.store.ensure_agent_libraries()).await?;
+        for (account, library) in libraries.into_iter().chain(agents) {
+            knowledge
+                .repo(account.as_uuid(), library)
+                .init()
+                .await
+                .map_err(|_| HostedError::Storage)?;
+        }
+        self.run(|host| host.store.request_initial_agent_keys())
+            .await?;
+        let knowledge = Arc::new(knowledge);
+        self.knowledge = Some(knowledge.clone());
+        // Links are derived: mark them rebuilding (reads report not_ready), then rebuild from
+        // each formal commit. Cleanup of knowledge attachments runs hourly.
+        let libraries = self
+            .run(|host| host.store.invalidate_knowledge_links())
+            .await?;
+        let state = self.clone();
+        tokio::spawn(async move {
+            for (account, library) in libraries {
+                crate::knowledge::runtime::refresh_links(&state, &knowledge, account, library)
+                    .await;
+            }
+            let mut hourly = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                hourly.tick().await;
+                let _ = state.run(|host| host.purge_knowledge_attachments()).await;
+            }
+        });
+        Ok(())
     }
 
     pub async fn run<T: Send + 'static>(
@@ -200,8 +271,8 @@ impl HostedStore {
         &mut self.store
     }
 
-    fn open_ledger(&mut self, path: &Path) -> Result<(), HostedError> {
-        let opened = DeletionLedger::open(path, &self.data_dir).map_err(|err| {
+    fn open_ledger(&mut self, path: &Path, allow_create: bool) -> Result<(), HostedError> {
+        let opened = DeletionLedger::open(path, &self.data_dir, allow_create).map_err(|err| {
             eprintln!("{err}");
             HostedError::Storage
         })?;
@@ -246,24 +317,41 @@ impl HostedStore {
         Ok(())
     }
 
-    /// Best effort after commit; the ledger repeats it on the next start.
+    /// Best effort after commit; the ledger repeats it on the next start. The migrated owner's
+    /// knowledge repositories are under `workspaces/` like every other account's.
     fn remove_account_files(&mut self, account: Uuid) {
-        let dir = if self.legacy_file_account.map(AccountId::as_uuid) == Some(account) {
-            self.legacy_file_account = None;
-            self.data_dir.join("attachments")
-        } else {
+        let mut dirs = vec![
             self.data_dir
                 .join("workspaces")
-                .join(account.simple().to_string())
-        };
-        match fs::remove_dir_all(&dir) {
-            Ok(()) => (),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
-            Err(_) => eprintln!(
-                "Could not remove files of deleted account {}; they are removed again on the next start",
-                account.simple()
-            ),
+                .join(account.simple().to_string()),
+        ];
+        if self.legacy_file_account.map(AccountId::as_uuid) == Some(account) {
+            self.legacy_file_account = None;
+            dirs.push(self.data_dir.join("attachments"));
         }
+        for dir in dirs {
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => (),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => eprintln!(
+                    "Could not remove files of deleted account {}; they are removed again on the next start",
+                    account.simple()
+                ),
+            }
+        }
+    }
+
+    /// Deletes expired knowledge attachments (D10) and then their private files.
+    pub fn purge_knowledge_attachments(&mut self) -> Result<(), HostedError> {
+        for (account, id) in self.store.purge_knowledge_attachments()? {
+            let _ = fs::remove_file(self.attachment_path(account).join(id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The private file of a knowledge attachment the store has just authorized.
+    pub fn knowledge_attachment_file(&mut self, account: AccountId, id: Uuid) -> PathBuf {
+        self.attachment_path(account).join(id.to_string())
     }
 
     pub fn device_attachment_storage(

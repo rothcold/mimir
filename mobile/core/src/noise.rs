@@ -57,7 +57,7 @@ struct Codec {
     result: Option<v1::ResultReader>,
 }
 
-#[derive(uniffi::Record)]
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct NativeAttachment {
     pub id: String,
     pub filename: String,

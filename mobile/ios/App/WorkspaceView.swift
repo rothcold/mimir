@@ -29,6 +29,16 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             topBar.disabled(departure != nil || backDrag != nil)
             if workspace.screen == .workspace {
+                if workspace.showOfflineNotice {
+                    HStack {
+                        Text("Offline. Reconnecting automatically…").font(.callout)
+                        Spacer()
+                        Button("Dismiss") { workspace.showOfflineNotice = false }
+                            .frame(minHeight: MeridianSize.touch)
+                    }
+                    .padding(.horizontal, MeridianSize.space4)
+                    .background(palette.card)
+                }
                 workspacePanes
             } else {
                 scrollingPane {
@@ -94,6 +104,7 @@ struct WorkspaceView: View {
                 .disabled(workspace.busy)
                 Spacer(minLength: 0)
                 if workspace.busy && !workspace.transferring { ProgressView().accessibilityLabel("Working") }
+                if workspace.knowledgeAvailable { topButton("Knowledge", icon: "books.vertical", panel: .knowledge) }
                 topButton("Inbox", icon: "tray", panel: .inbox)
                 topButton("Settings", icon: "gearshape", panel: .settings)
             } else {
@@ -192,6 +203,8 @@ private extension WorkspaceView {
                     }
                 }
             }
+        case .knowledge:
+            KnowledgeView(workspace: workspace, palette: palette) { feedback }
         case .directory, .inbox:
             scrollingPane {
                 feedback

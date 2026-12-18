@@ -48,6 +48,10 @@ extension Workspace {
 
     func use(on expected: Screen = .workspace, quiet: Bool = false, transfer: Bool = false, _ run: (NativeAPI) async throws -> Void) async {
         guard screen == expected, !busy else { return }
+        if offline {
+            if !quiet { showOfflineNotice = true }
+            return
+        }
         if quiet {
             guard !polling, let api else { return }
             polling = true
@@ -70,11 +74,25 @@ extension Workspace {
     }
 
     func handle(_ error: any Error, api: NativeAPI) async {
+        guard self.api === api else { return }
         report(error)
         if case APIError.rejected(.unauthorized, _) = error, screen != .signIn || device != nil {
             await clearAuthorization(api)
         } else if !(await api.isConnected) {
             await api.close()
+            if screen == .workspace, device != nil {
+                offline = true
+                showOfflineNotice = true
+                nextReconnect = .now.advanced(by: .seconds(1))
+                if case APIError.disconnected = error { message = nil }
+                seen.removeAll()
+                historyVerified = false
+                catalog = nil
+                for scope in Array(drafts.keys) { drafts[scope]?.approval = nil }
+                discardProfileAvatars()
+                dismissFile()
+                return
+            }
             capabilities = []
             clearWorkspace(keepDrafts: true)
             screen = .reconnect
@@ -82,6 +100,9 @@ extension Workspace {
     }
 
     func clearAuthorization(_ api: NativeAPI, next: Screen = .reconnect) async {
+        if let credential = try? store.read(for: api.selection) {
+            KnowledgeCache(selection: api.selection, credential: credential).clear()
+        }
         clearWorkspace(keepDrafts: false)
         screen = next
         capabilities = []
@@ -95,6 +116,9 @@ extension Workspace {
     }
 
     func clearWorkspace(keepDrafts: Bool) {
+        offline = false
+        reconnectDelay = 1
+        showOfflineNotice = false
         onboarding.reset()
         device = nil
         directory = nil
@@ -114,6 +138,14 @@ extension Workspace {
         seen = []
         marked = []
         for scope in Array(drafts.keys) { drafts[scope]?.approval = nil }
+        if keepDrafts {
+            // Keep the unsent editor, import and decision state for an explicit retry after reconnecting.
+            knowledge.libraries = []
+            knowledge.keys = []
+            knowledge.agent = nil
+        } else {
+            knowledge.reset()
+        }
         if !keepDrafts {
             panel = .directory
             threadBack = .directory

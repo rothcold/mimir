@@ -19,6 +19,11 @@ fn execute(client: &mut Client, data: Value) -> io::Result<Value> {
         return serde_json::to_value(client.upload_with_mime(purpose, name, &content, mime)?)
             .map_err(invalid);
     }
+    if data["type"] == "fixture_upload_request" {
+        let content: Vec<u8> = serde_json::from_value(data["bytes"].clone()).map_err(invalid)?;
+        let request = serde_json::from_value(data["request"].clone()).map_err(invalid)?;
+        return serde_json::to_value(client.upload_request(&request, &content)?).map_err(invalid);
+    }
     if data["type"] == "fixture_file_step" {
         let request = serde_json::from_value(data["request"].clone()).map_err(invalid)?;
         client.send(&request)?;

@@ -1,0 +1,21 @@
+# Mimir knowledge Git entry (ADR 0003 D1): OpenSSH only. It authenticates public keys
+# through the server's private socket and runs the forced `git-serve` command; it has no
+# repositories, database or data volume. Build context: one unpacked release directory plus
+# this directory's sshd_config.
+FROM docker.io/library/debian:trixie-slim
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends openssh-server \
+    && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
+    && groupadd --gid 10001 git \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /bin/sh git \
+    && install -d -m 0755 /run/mimir-git
+
+# Same numeric user as the server, so the 0660 socket needs no shared group.
+COPY --chmod=0755 rothcold-agent /usr/local/bin/rothcold-agent
+COPY --chmod=0644 sshd_config /etc/ssh/mimir_sshd_config
+COPY --chmod=0644 LICENSE /usr/share/doc/rothcold-agent/LICENSE
+
+USER 10001:10001
+EXPOSE 2222
+ENTRYPOINT ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/mimir_sshd_config"]

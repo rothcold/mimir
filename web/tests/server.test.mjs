@@ -73,6 +73,7 @@ test("the official edge serves only exact GET GitHub callback paths and queries"
 		"app.js",
 		"app.css",
 		"theme.js",
+		"offline.js",
 		"brand/icon-dark.svg",
 		"brand/icon-light.svg",
 	])

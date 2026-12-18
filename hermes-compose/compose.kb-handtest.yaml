@@ -1,0 +1,60 @@
+# Private handtest with /mimir-connect. Use a separate Mimir test workspace.
+services:
+  installer:
+    profiles: [install]
+    extends:
+      file: compose.install.yaml
+      service: installer
+    volumes:
+      - type: bind
+        source: ../dist/mimir-handtest.bundle
+        target: /opt/rothcold/plugin.bundle
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - sh
+      - -ec
+      - |
+        test "$$(id -u)" != 0
+        test "$$HERMES_HOME" = /opt/data
+        cd /opt/data
+        for item in mimir plugins/mimir mimir-handtest.git; do
+          if [ -e "$$item" ] || [ -L "$$item" ]; then
+            echo 'Existing profile. Use a new Compose project name.' >&2
+            exit 1
+          fi
+        done
+        test ! -L config.yaml
+        cmp -s config.yaml /opt/hermes/cli-config.yaml.example || {
+          echo 'Expected a fresh configuration.' >&2
+          exit 1
+        }
+        rev=692af2c8d17ba31b59acba366b8c83ab0f440de8
+        bundle=/opt/rothcold/plugin.bundle
+        test "$$(git bundle list-heads "$$bundle" HEAD)" = "$$rev HEAD"
+        git clone --bare "$$bundle" mimir-handtest.git
+        test "$$(git -C mimir-handtest.git rev-parse HEAD)" = "$$rev"
+        cp /opt/rothcold/config.yaml config.yaml
+        hermes plugins install file:///opt/data/mimir-handtest.git \
+          --ref "$$rev" --enable
+        hermes config set platform_toolsets.mimir \
+          '["mimir_workspace", "mimir_knowledge"]'
+        test "$$(git -C plugins/mimir rev-parse HEAD)" = "$$rev"
+        echo "Mimir handtest installed: $$rev"
+  gateway:
+    extends:
+      file: compose.runtime.yaml
+      service: hermes
+    command:
+      - sh
+      - -ec
+      - |
+        test "$$(id -u)" != 0
+        test "$$HERMES_HOME" = /opt/data
+        rev=692af2c8d17ba31b59acba366b8c83ab0f440de8
+        test "$$(git -C /opt/data/plugins/mimir rev-parse HEAD)" = "$$rev"
+        git -C /opt/data/plugins/mimir diff --quiet HEAD --
+        exec hermes gateway run --no-supervise
+volumes:
+  profile:

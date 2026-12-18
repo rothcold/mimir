@@ -18,7 +18,7 @@ fi
 script/pnpm install --frozen-lockfile --ignore-scripts
 script/pnpm build
 if [ "${SCREENSHOTS:-0}" = 1 ]; then
-    export SHOTS="$(pwd)/.screenshots/web-hosted"
+    export SHOTS="$PWD/.screenshots/web-hosted"
 fi
 scratch=$(mktemp -d /tmp/rothcold-web-hosted.XXXXXXXX)
 name=rothcold-web-hosted-${scratch##*.}
@@ -31,11 +31,11 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -m 777 "$scratch/socket"
 container=$(docker run -d --pull=never --network none --name "$name" \
-    --mount "type=bind,source=$scratch/socket,target=/var/run/postgresql" \
-    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses=)
+    --mount "type=bind,source=$scratch/socket,target=/pg" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 -c listen_addresses= -c unix_socket_directories=/var/run/postgresql,/pg)
 for attempt in $(seq 1 60); do
     if [ -S "$scratch/socket/.s.PGSQL.5432" ] && \
-        docker exec "$container" pg_isready -q -U postgres && \
+        docker exec "$container" pg_isready -q -h /pg -U postgres && \
         docker exec "$container" sh -c 'test "$(cat /proc/1/comm)" = postgres'; then break; fi
     if [ "$attempt" -eq 60 ]; then echo 'Disposable PostgreSQL did not start' >&2; exit 1; fi
     sleep 1

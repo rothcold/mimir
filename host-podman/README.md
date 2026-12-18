@@ -187,7 +187,7 @@ Open `https://mimir.rothcold.me/` and sign in with the account from section 6.
 
 ## 8. Backups
 
-The nightly job dumps PostgreSQL, then backs up the dump, the server data directory (attachments and the Noise identity) and the settings to restic. It keeps 30 daily snapshots and removes older data from the repository at once (`--max-unused 0`), which keeps the promise that deleted accounts leave the backups within 30 days. A second timer copies the deletion ledger every 5 minutes. The ledger is never part of a snapshot, so a restore always gets the newest one.
+The nightly job dumps PostgreSQL, then backs up the dump, the server data directory (attachments and the Noise identity) and the settings to restic. For a dump with the knowledge schema, the running Host also creates a Git bundle per nonempty library under its write lock. The backup includes the bundles and a manifest, never the live repositories. Install both `bin/rothcold-backup` and `bin/backup-excludes` before enabling knowledge. If the knowledge schema exists but the service or feature is off, the backup fails rather than silently omitting repositories. It keeps 30 daily snapshots and removes older data from the repository at once (`--max-unused 0`), which keeps the promise that deleted accounts leave the backups within 30 days. A second timer copies the deletion ledger every 5 minutes. The ledger is never part of a snapshot, so a restore always gets the newest one.
 
 1. In Google Cloud Console, create an OAuth client of type Desktop app for the Google Drive API. Publish the app (Audience, Publish app). An app in Testing gets tokens that expire after 7 days, and backups then stop.
 2. As `rothcold-host`, run `rclone config` and create a remote named `gdrive`: type `drive`, your client ID and secret, scope `drive.file`, and in the advanced settings `use_trash = false`. Answer `n` to the browser question and run the printed `rclone authorize` command on a computer with a browser. `drive.file` lets the server see only the files that rclone creates, not the rest of your Drive. Without `use_trash = false`, removed backup data stays in the Drive trash for 30 more days.
@@ -275,6 +275,33 @@ To connect an agent, the user follows `https://mimir.rothcold.me/connect.md`. Th
 
 To turn pairing off, remove the `ROTHCOLD_HOST_AGENT_PAIRING` line and the `pairing` entry, put the `#` back in the Caddyfile and restart the three services. Settings then hides section 04, including Disconnect for agents that are already connected.
 
+## 11. Knowledge base (optional)
+
+The knowledge base is off by default. Section 4 does not install its Git entry: the unit files are in `host-podman/knowledge/`, not in `quadlet/`, so systemd never starts the Git container until you do these steps. The knowledge base requires Agent pairing (section 10). See the [knowledge base contract](../docs/knowledge-base-contract.md) and [ADR 0003](../docs/adr/0003-knowledge-git-entry.md).
+
+1. Allow the Git port: `sudo ufw allow 2222/tcp`.
+2. As `rothcold-host`, install the units, build the Git image from the current release and create the SSH host key:
+
+   ```sh
+   cp ~/host-podman/knowledge/* ~/.config/containers/systemd/
+   systemctl --user daemon-reload
+   ctx=$(mktemp -d)
+   cp ~/rothcold/releases/current/rothcold-agent ~/rothcold/releases/current/LICENSE ~/host-podman/git/sshd_config "$ctx"/
+   podman build --tag localhost/rothcold-git:current --file ~/host-podman/git/Containerfile "$ctx"
+   rm -rf "$ctx"
+   podman volume create --ignore rothcold-git-hostkey
+   podman run --rm --user 0 --entrypoint sh --volume rothcold-git-hostkey:/etc/mimir-git localhost/rothcold-git:current \
+       -c 'ssh-keygen -q -t ed25519 -N "" -f /etc/mimir-git/ssh_host_ed25519_key && chown 10001:10001 /etc/mimir-git/ssh_host_ed25519_key'
+   podman run --rm --entrypoint cat --volume rothcold-git-hostkey:/etc/mimir-git:ro localhost/rothcold-git:current \
+       /etc/mimir-git/ssh_host_ed25519_key.pub >~/rothcold/git_host_keys.pub
+   ```
+
+3. In `~/rothcold/host.env`, remove the `#` from the four knowledge lines. `ROTHCOLD_HOST_GIT_URL` is the address that users and Agents clone from.
+4. In `~/.config/containers/systemd/rothcold-host.container`, remove the `#` from the two knowledge `Volume=` lines.
+5. Run `systemctl --user daemon-reload && systemctl --user restart rothcold-host && systemctl --user start rothcold-git`. The server log must show `Mimir hosted Git entry listening on`.
+
+When you deploy a new release, also rebuild `localhost/rothcold-git:current` with the commands in step 2 (without the host key steps) and restart `rothcold-git`. To turn the knowledge base off, comment the lines again, restart `rothcold-host`, then run `systemctl --user stop rothcold-git` and remove the three knowledge files from `~/.config/containers/systemd/`.
+
 ## Daily operation
 
 All commands as `rothcold-host`.
@@ -319,27 +346,46 @@ To roll back a release that did not change the database schema, point `current` 
 
 ## Restore
 
-On a new server, do sections 2 to 5 first (new database passwords are correct), then configure the `gdrive` remote as in section 8, and copy the saved restic password to `~/rothcold/secrets/restic-password`. As `rothcold-host`:
+On a new server, do sections 2 to 5 first (new database passwords are correct), then configure the `gdrive` remote as in section 8, and copy the saved restic password to `~/rothcold/secrets/restic-password`. Keep ingress and the Git service stopped. Stop the backup and ledger timers before replacing any data. Use the latest independent deletion ledger, not an empty replacement. Run the commands as `rothcold-host` in one shell. Stop on any error.
 
 ```sh
+set -eu
+systemctl --user stop rothcold-backup.timer rothcold-ledger-sync.timer
+systemctl --user stop rothcold-backup.service rothcold-ledger-sync.service
 systemctl --user stop rothcold-web rothcold-host rothcold-postgres
 podman volume rm rothcold-host-state rothcold-pgdata rothcold-pgsocket
 set -a; . ~/rothcold/backup.env; set +a
 export RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password
+test ! -e ~/rothcold/restore
 podman unshare restic restore latest --tag rothcold --target ~/rothcold/restore
+staging=$HOME/rothcold/restore/home/rothcold-host/rothcold/backup-staging
+# On a new machine, restore host.env, web.env and web.json from the parent of $staging now.
 systemctl --user start rothcold-postgres
 podman exec -i rothcold-postgres sh -c 'PGPASSWORD=$(cat /run/secrets/rothcold-pg-app) exec pg_restore --host=/var/run/postgresql --username=rothcold_host --dbname=rothcold --no-owner --no-privileges --exit-on-error' \
-    <~/rothcold/restore/home/rothcold-host/rothcold/backup-staging/rothcold.pgdump
+    <"$staging/rothcold.pgdump"
 podman run --rm --entrypoint /bin/true --volume rothcold-host-state:/var/lib/rothcold localhost/rothcold-host:current
 state=$(podman volume inspect --format '{{.Mountpoint}}' rothcold-host-state)
 podman unshare cp -a ~/rothcold/restore$state/data/. "$state/data/"
 podman unshare rclone copyto "$ROTHCOLD_LEDGER_REMOTE/deleted-accounts" "$state/ledger/deleted-accounts"
 podman unshare sh -c 'chown 10001:10001 "$1" && chmod 0600 "$1"' sh "$state/ledger/deleted-accounts"
+podman exec -i rothcold-postgres pg_restore --list <"$staging/rothcold.pgdump" >"$staging/toc"
+if grep -q ' TABLE rothcold_host knowledge_keys ' "$staging/toc"; then
+    podman unshare install -o 10001 -g 10001 -m 0600 /dev/null "$state/data/.knowledge-restore-required"
+    podman unshare cp -a "$staging/knowledge" "$state/knowledge-snapshot"
+    podman run --rm --network=none --env-file ~/rothcold/host.env \
+        --secret rothcold-host-database-url,type=env,target=ROTHCOLD_HOST_DATABASE_URL \
+        --volume rothcold-host-state:/var/lib/rothcold --volume rothcold-pgsocket:/var/run/postgresql \
+        localhost/rothcold-host:current knowledge restore /var/lib/rothcold/knowledge-snapshot
+    podman unshare rm -rf -- "$state/knowledge-snapshot"
+else
+    [ "$?" -eq 1 ] || exit 1
+fi
 podman unshare rm -rf ~/rothcold/restore
 systemctl --user start rothcold-host rothcold-web
+systemctl --user start rothcold-backup.timer rothcold-ledger-sync.timer
 ```
 
-On a new server, also copy `host.env`, `web.env` and `web.json` from `~/rothcold/restore/home/rothcold-host/rothcold/` before you remove the restore directory. The restored data directory keeps the Noise identity, so the pin and all client configurations stay the same. Devices signed in after the backup must sign in again. At startup the server deletes again every account in the ledger.
+The restored data directory keeps the Noise identity, so the pin and all client configurations stay the same. Devices signed in after the backup must sign in again. The offline `knowledge restore` command replays the ledger, verifies the manifest and bundles, removes stale pending items and orphan refs, and rebuilds attachment links from Git `main`. A missing bundle is not an empty library. If restore fails, do not remove `.knowledge-restore-required` or start the services. Fix the cause and repeat the restore with a fresh database and volume. For a knowledge deployment, verify the Git host keys and configuration from section 11 before starting the Git service. Users must upload their Git public keys again and regenerate Agent keys. A normal backup never changes keys.
 
 ## Not in this guide
 

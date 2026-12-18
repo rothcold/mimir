@@ -57,6 +57,9 @@
 	--space-6: 32px;
 	--settings-index-min: 145px;
 	--settings-index-max: 210px;
+	--knowledge-nav-min: 256px;
+	--knowledge-nav-max: 320px;
+	--knowledge-reader-max: 959px;
 	--font-body: system-ui, sans-serif;
 	--font-code: ui-monospace, monospace;
 	--text-body: 1rem;

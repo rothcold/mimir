@@ -26,6 +26,7 @@ export function App({
 }) {
 	const {
 		gate,
+		offlineNotice,
 		pairing,
 		beginPairing,
 		managePairing,
@@ -233,6 +234,14 @@ export function App({
 							agentConnection={Boolean(pairing)}
 						/>
 					))}
+				{offlineNotice && (
+					<aside className="offline-notice" aria-label="Connection status">
+						<p role="status">Offline. Reconnecting automatically…</p>
+						<Button variant="ghost" type="button" onClick={offlineNotice}>
+							Dismiss
+						</Button>
+					</aside>
+				)}
 				<p id="notice" role="status">
 					{notice}
 				</p>

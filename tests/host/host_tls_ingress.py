@@ -15,7 +15,7 @@ async def copy(source: asyncio.StreamReader, destination: asyncio.StreamWriter):
         destination.write_eof()
 
 
-async def connector_request(reader, upstream, peer):
+async def connector_request(reader, upstream, peer, audit=None):
     # One bounded HTTP/1.1 request per connection in the pairing fixture. Overwrite client input.
     head = (await reader.readuntil(b'\r\n\r\n'))[:-4].split(b'\r\n')
     headers = [head[0]]
@@ -32,17 +32,20 @@ async def connector_request(reader, upstream, peer):
     if not 0 <= size <= 5 * 1024 * 1024:
         raise ValueError('Invalid fixture request size')
     headers.extend([b'X-Rothcold-Connector-IP: ' + peer.encode('ascii'), b'Connection: close', b'', b''])
-    upstream.write(b'\r\n'.join(headers) + await reader.readexactly(size))
+    packet = b'\r\n'.join(headers) + await reader.readexactly(size)
+    if audit is not None:
+        audit(packet)
+    upstream.write(packet)
     await upstream.drain()
 
 
-async def run(address, port, backend_port, certificate, key, ready, connector_peer=False):
+async def run(address, port, backend_port, certificate, key, ready, connector_peer=False, audit=None):
     async def forward(client_reader, client_writer):
         upstream = None
         try:
             upstream_reader, upstream = await asyncio.open_connection('127.0.0.1', backend_port)
             if connector_peer:
-                await connector_request(client_reader, upstream, client_writer.get_extra_info('peername')[0])
+                await connector_request(client_reader, upstream, client_writer.get_extra_info('peername')[0], audit)
                 await copy(upstream_reader, client_writer)
                 return
             pipes = {asyncio.create_task(copy(client_reader, upstream)),

@@ -63,6 +63,9 @@ struct AgentConnectionPanel<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .top) { palette.border.frame(height: 1) }
             .overlay(alignment: .bottom) { palette.border.frame(height: 1) }
+            if workspace.knowledgeAvailable {
+                AgentKnowledgePanel(workspace: workspace, palette: palette, agentName: name)
+            }
             if confirming {
                 VStack(alignment: .leading, spacing: MeridianSize.space2) {
                     Text("Disconnect \(Text(verbatim: name).bold()) from this workspace? It will no longer receive tasks or return results.")

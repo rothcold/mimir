@@ -6,7 +6,9 @@ import type {
 	AgentPairStatus,
 } from "../../../lib/workspace/agent-pairing.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
+import type { KnowledgePairChoice } from "../../../lib/workspace/knowledge.ts";
 import { isPlainLinkClick } from "../../../utils/link-click.ts";
+import { AgentLibraryChoice } from "../../knowledge/index.ts";
 
 export type PairingAction = "allow" | "deny" | "cancel";
 type Phase =
@@ -75,6 +77,9 @@ export function PairingApproval({
 	}));
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState("");
+	// With the knowledge base, allowing a pairing also chooses the agent's library.
+	const knowledge = server.supportsKnowledge;
+	const [library, setLibrary] = useState<KnowledgePairChoice>();
 	const heading = useRef<HTMLHeadingElement>(null);
 	const status = phase.kind === "result" ? phase.status : undefined;
 	const waiting = status === "waiting";
@@ -153,6 +158,7 @@ export function PairingApproval({
 	async function act(action: PairingAction) {
 		if (busy || switching) return;
 		if (action === "cancel" ? !waiting : !preview) return;
+		if (action === "allow" && knowledge && !library) return;
 		if (preview && Math.min(expires, preview.expires_at) <= Date.now() / 1000) {
 			setPhase({ kind: "result", status: "expired" });
 			return;
@@ -169,6 +175,7 @@ export function PairingApproval({
 					user_code: code,
 					generation: preview.generation,
 					decision: action,
+					...(action === "allow" && knowledge && library && { library }),
 				});
 			if (action === "allow") setApprovalAcknowledged(true);
 			setPhase(
@@ -256,13 +263,27 @@ export function PairingApproval({
 							then will it be replaced.
 						</p>
 					)}
+					{knowledge && (
+						<AgentLibraryChoice
+							server={server}
+							code={code}
+							agent={`Hermes · ${preview.instance_name}`}
+							choice={library}
+							onChoice={setLibrary}
+							disabled={busy || switching}
+						/>
+					)}
 					<div className="rename-actions">
 						<Button
 							type="button"
-							disabled={busy || switching}
+							disabled={busy || switching || (knowledge && !library)}
 							onClick={() => void act("allow")}
 						>
-							{preview.replacing ? "Replace and connect" : "Allow connection"}
+							{library?.type === "existing" && library.replace
+								? "Replace binding and connect"
+								: preview.replacing
+									? "Replace and connect"
+									: "Allow connection"}
 						</Button>
 						<Button
 							variant="ghost"

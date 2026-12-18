@@ -16,7 +16,7 @@ PACKAGE = 'mimir'
 WHEEL_NAME = re.compile(r'hermes_mimir-[0-9]+\.[0-9]+\.[0-9]+-py3-none-any\.whl')
 FILES = frozenset({
     '__init__.py', 'adapter.py', 'connect_command.py', 'integration.py', 'pairing.py', 'plugin.yaml', 'slash_catalog.py',
-    'thread_titles.py', 'workspace_management.py',
+    'knowledge.py', 'thread_titles.py', 'workspace_management.py',
 })
 
 

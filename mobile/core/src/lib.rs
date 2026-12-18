@@ -1,3 +1,4 @@
+mod knowledge;
 mod noise;
 
 uniffi::setup_scaffolding!();

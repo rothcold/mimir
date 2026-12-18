@@ -23,6 +23,12 @@ mod deletion;
 #[path = "host_store_invites.rs"]
 mod invites;
 
+#[path = "host_store_knowledge.rs"]
+mod knowledge;
+
+#[path = "host_store_backup.rs"]
+mod backup;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn new_database() -> TestResult<Config> {
@@ -1377,7 +1383,7 @@ fn message_times_migrate_v5_and_project_distinct_idempotent_commits() -> TestRes
     assert_eq!(
         db.query_one("SELECT max(version) FROM rothcold_host.schema_version", &[])?
             .try_get::<_, i32>(0)?,
-        8
+        9
     );
     store.reset_password(PASSWORD)?;
     let scope = store.login_native(&PIN, USER, PASSWORD, "observer")?.scope;

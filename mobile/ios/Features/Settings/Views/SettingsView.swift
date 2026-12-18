@@ -39,6 +39,7 @@ struct SettingsView<ChangeServer: View>: View {
             case .deletion: workspace.isOfficialSession && workspace.supports(.hostedAccountMetadataV1) &&
                 workspace.onboarding.accountEmail != nil && workspace.supports(.deleteAccountV1)
             case .invites: workspace.invitesRequired
+            case .gitKeys: workspace.knowledgeAvailable
             case .connection, .appearance, .devices: true
             }
         }
@@ -79,6 +80,7 @@ struct SettingsView<ChangeServer: View>: View {
                 case .devices: deviceSection
                 case .deletion: deletionSection
                 case .invites: inviteSection
+                case .gitKeys: GitKeysSection(workspace: workspace, palette: palette)
                 }
             }
         }

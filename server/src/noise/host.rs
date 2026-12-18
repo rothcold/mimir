@@ -68,6 +68,9 @@ pub(super) async fn serve(
                 if host.pairing_origin().is_some() {
                     capabilities.push(Capability::AgentPairingV1);
                 }
+                if host.knowledge().is_some() {
+                    capabilities.push(Capability::KnowledgeBaseV1);
+                }
                 if let Some(onboarding) = onboarding {
                     capabilities.push(Capability::HostedRegistrationV1);
                     capabilities.push(Capability::PasswordRecoveryV1);
@@ -146,6 +149,20 @@ pub(super) async fn serve(
                         None => Err(HostedError::Unauthorized),
                     },
                     Request::SyncProfile { backend } => sync_profile(host, session, backend).await,
+                    request
+                        if super::knowledge::is_request(&request) && host.knowledge().is_some() =>
+                    {
+                        let knowledge = host.knowledge().cloned().ok_or(Failure::Close)?;
+                        super::knowledge::handle(
+                            host,
+                            &knowledge,
+                            session.scope.clone(),
+                            link,
+                            request,
+                        )
+                        .await?;
+                        continue;
+                    }
                     request @ Request::Upload { .. } => {
                         let result = transfers
                             .upload(host, session.scope.clone(), link, request)
@@ -154,6 +171,14 @@ pub(super) async fn serve(
                         continue;
                     }
                     Request::Download { id } => {
+                        if let (Some(knowledge), Ok(text)) = (host.knowledge(), uuid(&id))
+                            && let Some(result) =
+                                super::knowledge::download(knowledge, &session.scope, link, text)
+                                    .await
+                        {
+                            link.transfer_result(result).await?;
+                            continue;
+                        }
                         let result = transfers
                             .download(host, session.scope.clone(), link, id)
                             .await;
@@ -436,8 +461,16 @@ fn execute(
             user_code,
             generation,
             decision,
+            library,
         } => {
-            store.pair_decide(scope, &user_code, &generation, decision)?;
+            // The store requires a library choice exactly when the knowledge base is on.
+            store.pair_decide_with_library(
+                scope,
+                &user_code,
+                &generation,
+                decision,
+                library.as_ref(),
+            )?;
             Outcome::Ok
         }
         Request::AgentPairProgress { user_code } => Outcome::AgentPairProgress {

@@ -3,7 +3,7 @@
 FROM docker.io/library/debian:trixie-slim
 
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates libsqlite3-0 \
+    && apt-get install --yes --no-install-recommends ca-certificates git libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 rothcold \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /var/lib/rothcold --shell /usr/sbin/nologin rothcold \

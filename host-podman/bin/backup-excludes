@@ -1,0 +1,5 @@
+# Repositories are backed up only as locked Git bundles in backup-staging.
+workspaces/*/knowledge
+.host-health.sock
+.knowledge-snapshot.sock
+.snapshot-*

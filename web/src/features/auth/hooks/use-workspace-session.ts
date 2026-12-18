@@ -73,6 +73,7 @@ export function useWorkspaceSession(
 		{},
 	);
 	const [notice, report] = useState("");
+	const [dismissed, dismiss] = useState(false);
 	const { busy, submit } = useSubmit(report);
 	const clearDrafts = useCallback(() => {
 		drafts.current = new Map();
@@ -81,7 +82,12 @@ export function useWorkspaceSession(
 	const acceptWorkspaceDevice = useCallback(
 		(client: WorkspaceClient) => {
 			const id = client.deviceId;
-			if (!id || clientRef.current !== client || client.signal.aborted) return;
+			if (
+				!id ||
+				clientRef.current !== client ||
+				(client.signal.aborted && !client.offline)
+			)
+				return;
 			const previous = workspaceDevice.current;
 			const changedDevice =
 				previous !== undefined &&
@@ -160,6 +166,7 @@ export function useWorkspaceSession(
 			});
 			client.onLost(({ uncertain }) => {
 				if (clientRef.current !== client) return;
+				dismiss(false);
 				for (const [key, draft] of drafts.current) {
 					if (isApprovalDraft(draft.text)) drafts.current.delete(key);
 					else if (draft.approval)
@@ -171,7 +178,7 @@ export function useWorkspaceSession(
 						? "A submitted change may have committed without a receipt. Check the workspace after reconnecting; nothing was retried."
 						: "",
 				);
-				setGate({ page: "reconnect", client });
+				setGate({ page: "workspace", client });
 			});
 		},
 		[clearIncompleteUploads, expire],
@@ -212,11 +219,18 @@ export function useWorkspaceSession(
 			const client = new WorkspaceClient(selection);
 			clientRef.current = client;
 			watchConnection(client);
-			const warning = await client.check({ restore: allowRestore.current });
-			if (clientRef.current !== client || client.signal.aborted) return;
+			const warning = await client.check({
+				restore: allowRestore.current,
+				allowCached: !incoming && !beforeDisplay && !pairingEntry.current,
+			});
+			if (
+				clientRef.current !== client ||
+				(client.signal.aborted && !client.offline)
+			)
+				return;
 			if (warning) report(warning.message);
 			beforeDisplay?.();
-			if (client.authorized) restoreWorkspace(client);
+			if (client.authorized || client.offline) restoreWorkspace(client);
 			else {
 				if (workspaceDevice.current || (warning && client.selection.official)) {
 					workspaceDevice.current = undefined;
@@ -405,8 +419,73 @@ export function useWorkspaceSession(
 		!selectedClient?.selection.official || backends.length > 0;
 	const currentServer = gate.page === "workspace" ? gate.client : undefined;
 	useEffect(() => {
-		if (currentServer) watchConnection(currentServer);
+		if (!currentServer) return;
+		watchConnection(currentServer);
+		if (
+			currentServer.supportsKnowledge &&
+			currentServer.authorized &&
+			"serviceWorker" in navigator
+		) {
+			void navigator.serviceWorker.register("/offline.js").catch(() => {
+				if (clientRef.current === currentServer)
+					report("Offline page loading is unavailable in this browser.");
+			});
+		}
 	}, [currentServer, watchConnection]);
+	const disconnected = currentServer?.offline ? currentServer : undefined;
+	useEffect(() => {
+		if (!disconnected) return;
+		let timer: number;
+		let delay = 1000;
+		let trying: WorkspaceClient | undefined;
+		let stopped = false;
+		const retry = async () => {
+			if (stopped || trying || clientRef.current !== disconnected) return;
+			clearTimeout(timer);
+			if (disconnected.expiresAt * 1000 <= Date.now()) {
+				void disconnected.forget().catch(() => {});
+				expire("This device session expired. Sign in again.");
+				return;
+			}
+			const next = new WorkspaceClient(disconnected.selection);
+			trying = next;
+			try {
+				const warning = await next.check();
+				if (stopped || clientRef.current !== disconnected) return next.close();
+				trying = undefined;
+				clientRef.current = next;
+				watchConnection(next);
+				if (next.authorized) restoreWorkspace(next);
+				else {
+					workspaceDevice.current = undefined;
+					clearDrafts();
+					clearWorkspaceRoute();
+					report(warning?.message ?? "Sign in again to continue.");
+					setGate({ page: "login", client: next });
+				}
+			} catch {
+				next.close();
+				trying = undefined;
+				if (!stopped && clientRef.current === disconnected) {
+					timer = window.setTimeout(retry, delay);
+					delay = Math.min(delay * 2, 30000);
+				}
+			}
+		};
+		const resume = () => {
+			if (!document.hidden) void retry();
+		};
+		timer = window.setTimeout(retry, 600);
+		window.addEventListener("online", retry);
+		document.addEventListener("visibilitychange", resume);
+		return () => {
+			stopped = true;
+			clearTimeout(timer);
+			trying?.close();
+			window.removeEventListener("online", retry);
+			document.removeEventListener("visibilitychange", resume);
+		};
+	}, [disconnected, restoreWorkspace, expire, clearDrafts, watchConnection]);
 	const reportWorkspace = useCallback(
 		(detail: string) => {
 			if (clientRef.current === currentServer && !currentServer?.signal.aborted)
@@ -439,6 +518,7 @@ export function useWorkspaceSession(
 		});
 	return {
 		gate,
+		offlineNotice: disconnected && !dismissed ? () => dismiss(true) : undefined,
 		pairing,
 		beginPairing,
 		managePairing: () => setPairing({ kind: "management" }),

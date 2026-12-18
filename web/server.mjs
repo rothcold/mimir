@@ -157,6 +157,24 @@ assets.set("/backends.json", {
 	body: JSON.stringify(publicConfig),
 });
 
+if (publicConfig.official) {
+	const worker = await readFile(join(dist, "offline.js"), "utf8");
+	const shell = {
+		name: `mimir-shell-${sha256(JSON.stringify([release, publicConfig, assets.get("/").etag]))}`,
+		paths: [
+			"/",
+			"/backends.json",
+			...Object.entries(release)
+				.filter(([path]) => path !== "/licenses.md")
+				.map(([, url]) => url),
+		],
+	};
+	assets.set("/offline.js", {
+		type: "text/javascript; charset=utf-8",
+		body: `self.shell = ${JSON.stringify(shell)};\n${worker}`,
+	});
+}
+
 const githubIssuer = "https://github.com/login/oauth";
 const githubCallbackPath = "/auth/callback";
 

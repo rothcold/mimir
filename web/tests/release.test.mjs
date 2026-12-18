@@ -33,6 +33,7 @@ test("official releases preserve old asset bytes across cutover and rollback", a
 		for (const file of [
 			"app.js",
 			"theme.js",
+			"offline.js",
 			"brand/icon-light.svg",
 			"brand/icon-dark.svg",
 			"licenses.md",
@@ -78,6 +79,13 @@ test("official releases preserve old asset bytes across cutover and rollback", a
 			]);
 			const manifest = await get("/release.json");
 			const { assets } = await manifest.json();
+			const worker = await get("/offline.js");
+			assert.equal(worker.headers.get("cache-control"), "no-store");
+			const script = await worker.text();
+			assert.ok(script.includes(assets["/app.js"]));
+			assert.ok(
+				!script.includes("/auth/callback") && !script.includes("/noise/"),
+			);
 			const page = await get("/");
 			assert.equal(page.headers.get("cache-control"), "no-cache");
 			assert.equal(

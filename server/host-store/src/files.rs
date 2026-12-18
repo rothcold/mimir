@@ -86,7 +86,7 @@ impl Store {
         step: impl FnOnce(Attachment) -> Result<T>,
     ) -> Result<T> {
         self.with_device(scope, |tx| {
-            let row = tx.query_opt("SELECT id,filename,mime,kind,size FROM host_attachments WHERE id=$1 AND (device=$2 OR turn IS NOT NULL OR EXISTS(SELECT 1 FROM host_identities i WHERE i.avatar=$1) OR EXISTS(SELECT 1 FROM host_backend_profiles b WHERE b.avatar=$1))", &[&id,&scope.id])?.ok_or(Error::Missing)?;
+            let row = tx.query_opt("SELECT id,filename,mime,kind,size FROM host_attachments WHERE id=$1 AND (device=$2 OR purpose='knowledge' OR turn IS NOT NULL OR EXISTS(SELECT 1 FROM host_identities i WHERE i.avatar=$1) OR EXISTS(SELECT 1 FROM host_backend_profiles b WHERE b.avatar=$1))", &[&id,&scope.id])?.ok_or(Error::Missing)?;
             step(attachment(&row))
         })
     }

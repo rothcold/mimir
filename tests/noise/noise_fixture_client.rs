@@ -98,12 +98,18 @@ impl Client {
         data: &[u8],
         mime: Option<String>,
     ) -> io::Result<Reply> {
-        self.send(&Request::Upload {
+        let request = Request::Upload {
             purpose,
             filename,
             size: data.len() as u64,
             mime,
-        })?;
+        };
+        self.upload_request(&request, data)
+    }
+
+    /// Sends an upload-starting request (`upload` or `knowledge_upload`), then the chunks.
+    pub fn upload_request(&mut self, request: &Request, data: &[u8]) -> io::Result<Reply> {
+        self.send(request)?;
         match self.receive()? {
             Record::Control(Reply::UploadReady) => (),
             Record::Control(error @ Reply::Error { .. }) => return Ok(error),

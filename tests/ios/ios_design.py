@@ -16,7 +16,8 @@ def nodes(node):
 
 def settings_sections(platform):
     document = json.loads((ROOT / f"designs/{platform}.pen").read_text())
-    visible = [board for board in document["children"] if board.get("enabled", True)]
+    boards = [b for top in document["children"] for b in (top["children"] if top.get("type") == "page" else [top])]
+    visible = [board for board in boards if board.get("enabled", True)]
     definitions = [n for board in visible for n in nodes(board) if n.get("reusable")]
     section, = (n for n in definitions if n["name"] == "Settings / Section")
     heading, = (n["id"] for n in section["children"] if n["type"] == "text")
@@ -35,5 +36,5 @@ def settings_sections(platform):
 
 if __name__ == "__main__":
     web, ios = settings_sections("web"), settings_sections("mobile")
-    assert ios == web and len(ios) == 9, f"Settings mismatch: Web {sorted(web)}; iPhone {sorted(ios)}"
-    print("Pencil: native screen instances and all nine Settings sections match the Web contract.")
+    assert ios == web and len(ios) == 10, f"Settings mismatch: Web {sorted(web)}; iPhone {sorted(ios)}"
+    print("Pencil: native screen instances and all ten Settings sections match the Web contract.")

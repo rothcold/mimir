@@ -312,6 +312,7 @@ enum Capability: String, Codable, Sendable, Hashable {
     case changePasswordV1 = "change_password_v1", passwordRecoveryV1 = "password_recovery_v1"
     case setPasswordV1 = "set_password_v1", deleteAccountV1 = "delete_account_v1"
     case hostedInvitesV1 = "hosted_invites_v1"
+    case knowledgeBaseV1 = "knowledge_base_v1"
     case unknown
 
     init(from decoder: any Decoder) throws {
@@ -354,7 +355,7 @@ struct Invite: Decodable, Sendable, Identifiable, Equatable {
 struct InviteList: Decodable, Sendable, Equatable { let allowance: Int; let available: Int; let invites: [Invite] }
 struct CreatedInvite: Decodable, Sendable { let code: String; let invite: Invite }
 
-struct Device: Decodable, Sendable, Identifiable {
+struct Device: Codable, Sendable, Identifiable {
     let id: String
     let name: String
     let createdAt: Int64

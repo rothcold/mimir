@@ -12,6 +12,7 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
         }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--hosted" {
             try onboardingVectors()
+            try await knowledgeUnitTests()
             try await runHosted(executable: CommandLine.arguments[2])
             return
         }
@@ -331,6 +332,7 @@ extension IOSNoiseHarness {
         try await hostedHistoryRevisionPages(peer, workspace: workspace, api: observer)
         try await hostedInboxSuspension(workspace)
         try await hostedAgentConnection(peer, workspace: workspace)
+        try await hostedKnowledge(command: { try await peer.command($0) }, workspace: workspace)
         try await hostedPasswordChanges(peer, workspace: workspace, selection: selection, store: store,
                                         old: original, observer: observer)
         print("Hosted iOS Noise checks passed: verified account, devices, Hermes pairing, history/cache/timestamps and password receipts")
@@ -533,9 +535,10 @@ extension IOSNoiseHarness {
         try await peer.command("drop-send")
         let beforeLoss = try await peer.stats()
         await workspace.send(scope)
-        try verify(workspace.screen == .reconnect && workspace.awaitingReceipt(scope) && workspace.turns.isEmpty,
-                   "lost send keeps pending UUID but clears disconnected workspace/cache")
-        await workspace.reconnect()
+        try verify(workspace.screen == .workspace && workspace.offline && workspace.awaitingReceipt(scope) && !workspace.turns.isEmpty,
+                   "lost send keeps the displayed thread and pending UUID")
+        workspace.nextReconnect = .now
+        await workspace.tick()
         try verify(workspace.screen == .workspace && !workspace.awaitingReceipt(scope) && workspace.turns.last?.text == "Committed with no receipt",
                    "reconnect reconciles committed send by UUID without replay")
         try verify(try await peer.stats()["sends", default: 0] == beforeLoss["sends", default: 0] + 1, "unconfirmed send was never retried")
@@ -577,7 +580,7 @@ extension IOSNoiseHarness {
         workspace.setText(text, scope: scope)
         try await peer.command("drop-send")
         await workspace.send(scope)
-        try verify(workspace.screen == .reconnect && workspace.awaitingReceipt(scope), "lost send retains its pending UUID")
+        try verify(workspace.screen == .workspace && workspace.offline && workspace.awaitingReceipt(scope), "lost send retains its pending UUID")
         let committed = try await api.latestHistory(chat: chat)
         guard let turn = committed.items.last, turn.turn.text == text else { throw CheckFailed(description: "Retry turn was not committed") }
         try await peer.command("unknown/\(chat)/\(turn.id)")
@@ -852,7 +855,7 @@ extension IOSNoiseHarness {
     }
 
     /// Drives the pairing loop the way the sheet does, until the condition holds.
-    @MainActor private static func settle(_ pairing: HermesPairing, _ done: (HermesPairing) -> Bool) async throws {
+    @MainActor static func settle(_ pairing: HermesPairing, _ done: (HermesPairing) -> Bool) async throws {
         for _ in 0..<60 {
             await pairing.advance()
             if done(pairing) { return }

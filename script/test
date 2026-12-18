@@ -24,6 +24,8 @@ install -m755 server/target/release/examples/noise-fixture "$tmp/noise-fixture"
 env -i PATH=/usr/bin:/bin HOME="$tmp/home" HERMES_HOME="$tmp/profile" TMPDIR="$tmp/tmp" \
     HERMES_GATEWAY_LOCK_DIR="$tmp/run" HERMES_DISABLE_LAZY_INSTALLS=1 UV_OFFLINE=1 \
     PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 PYTHONPATH="$tmp/profile/plugins:$core" "$py" -P -B -m unittest discover -s tests/hermes -p test_chat.py -v
+env -i PATH=/usr/bin:/bin HOME="$tmp/home" HERMES_HOME="$tmp/profile" TMPDIR="$tmp/tmp" \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$tmp/profile/plugins:$core" "$py" -P -B -m unittest discover -s tests/hermes -p test_knowledge.py -v
 
 # Web owns browser/TLS/second-workspace fixtures; no client HTTP test routes are staged here.
 if [ -z "${PLAYWRIGHT_DIR:-}" ] && command -v playwright >/dev/null; then

@@ -16,6 +16,7 @@ export const sections = [
 		kind: "deletion",
 	},
 	{ no: "09", id: "invites-heading", title: "Invites", kind: "invites" },
+	{ no: "10", id: "git-keys-heading", title: "Git keys", kind: "gitKeys" },
 ] as const;
 export function SettingsSection({
 	section,

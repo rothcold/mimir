@@ -27,7 +27,7 @@ from host_connect_supervisor import displayed_code
 
 SITE = 'https://agent-dev.rothcold.me:8765'
 CONNECTOR = 'https://agent-dev.rothcold.me:8769'
-PIN = '047d528f6f7cc74a32bbd1f4c379decb8cb19f50'
+PIN = '692af2c8d17ba31b59acba366b8c83ab0f440de8'
 
 
 def check_existing_profiles():

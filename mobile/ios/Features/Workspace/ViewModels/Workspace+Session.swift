@@ -23,6 +23,7 @@ extension Workspace {
             }
             onboarding.reset()
             device = receipt.device
+            configureCache(api.selection, credential: Data(receipt.credential), device: receipt.device)
             screen = .workspace
             try await refreshWorkspace(api)
         } catch APIError.rejected(.unauthorized, _) where isOfficialSession && screen == .signIn {
@@ -56,6 +57,7 @@ extension Workspace {
         guard !busy else { return false }
         busy = true
         defer { busy = false }
+        knowledge.flushDraft()
         discardProfileAvatars()
         await api?.close()
         // The old route must be discarded even if the task switching servers is canceled.
@@ -70,6 +72,7 @@ extension Workspace {
     }
 
     func navigate(_ next: Panel, reply: String? = nil) async {
+        if offline { setPanel(next, reply: reply); return }
         await use { api in
             setPanel(next, reply: reply)
             try await refreshPanel(api)
@@ -108,6 +111,7 @@ extension Workspace {
         foregroundAvatars = true
         historySuspended = false
         guard screen == .workspace else { return }
+        if offline { await reconnect(); return }
         await use(quiet: true) { api in
             if file != nil { try await checkFileAuthorization(api) }
             else { try await refreshWorkspace(api) }
@@ -116,6 +120,10 @@ extension Workspace {
 
     func tick() async {
         guard !busy, !polling, !historySuspended, screen == .workspace else { return }
+        if offline {
+            if ContinuousClock.now >= nextReconnect { await reconnect() }
+            return
+        }
         if let catalogExpiresAt, ContinuousClock.now >= catalogExpiresAt {
             catalog = nil
             self.catalogExpiresAt = nil
@@ -148,6 +156,7 @@ extension Workspace {
     func suspendReadReceipts() { seen.removeAll() }
 
     func suspendForBackground() {
+        knowledge.flushDraft()
         foregroundAvatars = false
         historySuspended = true
         inboxGeneration += 1
@@ -198,7 +207,13 @@ extension Workspace {
             if isOfficialSession && supports(.hostedAccountMetadataV1) { onboarding.accountEmail = try await api.accountEmail() }
             if invitesRequired { onboarding.invites = try await api.invites() }
             if agentPairingAvailable && !agentConnectionFailed { try await loadAgentConnection(api) }
+            if knowledgeAvailable {
+                try await loadGitKeys(api)
+                if agentPairingAvailable, agentConnection?.bound == true { try await loadAgentKnowledge(api) } else { knowledge.agent = nil }
+            }
             try await loadProfileAvatars(api)
+        case .knowledge:
+            try await refreshKnowledge(api)
         case .directory, .category: break
         }
     }

@@ -8,7 +8,7 @@ from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import BaseRequestHandler, ThreadingTCPServer
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 
 RECOVERY_DRAFT = "Keep this exact ordinary draft after losing the send receipt"
 LIVE_DEVICE = "Simulator Live Revocation"
@@ -55,6 +55,8 @@ class RelayPeer(BaseRequestHandler):
         relay = self.server
         assert isinstance(relay, NoiseRelay)
         state = relay.state
+        if relay.name == "primary" and state.offline.is_set():
+            return
         local = self.request
         drop_reply = False
         try:
@@ -70,7 +72,8 @@ class RelayPeer(BaseRequestHandler):
                             drop_reply |= state.before_forward(relay.name, len(packet) - 2)
                             remote.sendall(packet)
                         elif drop_reply:
-                            # A genuine server response exists, but none reaches the app.
+                            # Hold the outage until XCTest observes it, even if the first reconnect is fast.
+                            state.offline.set()
                             return
                         else:
                             local.sendall(packet)
@@ -83,6 +86,7 @@ class Scenario:
         self.stack, self.launch, self.authorize = stack, launch, authorize
         self.simulator = simulator
         self.lock = Lock()
+        self.offline = Event()
         self.frames = {"primary": [], "alias": []}
         self.sends = 0
         self.armed = False
@@ -182,6 +186,7 @@ class Scenario:
             "original-device": lambda: self.check_device(LIVE_DEVICE),
             "alias-request-scope": lambda: self.assert_unauthenticated_selection("alias"),
             "arm": self.arm,
+            "online": self.offline.clear,
             "no-replay": lambda: self.verify_receipt(1),
             "explicit-retry": lambda: self.verify_receipt(2),
             "revoke-before-send": self.revoke_before_send,

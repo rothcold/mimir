@@ -22,7 +22,7 @@ export function WorkspaceCommandBar({
 	setSearchOpen: (open: boolean) => void;
 	rememberThreadOpener: (thread: Chat, trigger: HTMLElement) => void;
 }) {
-	const { inbox, settings, archive, channel, chat } = route;
+	const { inbox, settings, archive, knowledge, channel, chat } = route;
 	const { channels, chats } = activeDirectory(directory);
 	return (
 		<div className="command-bar">
@@ -45,6 +45,9 @@ export function WorkspaceCommandBar({
 						<BreadcrumbItem aria-current="page">Settings</BreadcrumbItem>
 					)}
 					{inbox && <BreadcrumbItem aria-current="page">Inbox</BreadcrumbItem>}
+					{knowledge && (
+						<BreadcrumbItem aria-current="page">Knowledge</BreadcrumbItem>
+					)}
 					{archive && (
 						<BreadcrumbItem aria-current="page">Archived</BreadcrumbItem>
 					)}

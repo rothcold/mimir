@@ -55,8 +55,13 @@ impl Store {
     pub fn issue_integration(&mut self, scope: &DeviceScope) -> Result<String> {
         let raw = random::<32>()?;
         let verifier = hash(b"integration-token", &[&raw]);
+        let knowledge = self.knowledge;
         self.with_device(scope, |tx| {
-            change_grant(tx, scope.account(), Some(&verifier))
+            change_grant(tx, scope.account(), Some(&verifier))?;
+            if knowledge {
+                crate::knowledge::agent::bind_manual_grant(tx)?;
+            }
+            Ok(())
         })?;
         Ok(URL_SAFE_NO_PAD.encode(raw))
     }
@@ -80,6 +85,7 @@ impl Store {
         let raw = random::<32>()?;
         let connection = hash(b"integration-connection", &[&raw]);
         let can_activate = self.pairing && !push_only;
+        let knowledge = self.knowledge;
         let account = self.control(|tx| {
             let account = match routed_account(tx, &token)? {
                 Some(account) => {
@@ -96,7 +102,7 @@ impl Store {
                     match grant(tx, &token) {
                         Ok(_) => (),
                         Err(Error::Unauthorized) => {
-                            crate::pairing::activate_candidate(tx, account, &token)?
+                            crate::pairing::activate_candidate(tx, account, &token, knowledge)?
                         }
                         Err(err) => return Err(err),
                     }
@@ -309,6 +315,13 @@ pub(crate) fn change_grant(
     token: Option<&Key>,
 ) -> Result<()> {
     crate::pairing::invalidate_pairs(tx, account)?;
+    let keys = tx
+        .query_one(
+            "SELECT to_regclass('rothcold_host.knowledge_keys') IS NOT NULL",
+            &[],
+        )?
+        .get::<_, bool>(0);
+    crate::knowledge::agent::grant_changed(tx, account, keys)?;
     if let Some(token) = token {
         tx.execute("INSERT INTO rothcold_host.grant_routes (account,verifier) VALUES ($1,$2) ON CONFLICT (account) DO UPDATE SET verifier=EXCLUDED.verifier", &[&account.as_uuid(), &&token[..]])?;
     } else {

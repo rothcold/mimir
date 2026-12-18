@@ -19,6 +19,11 @@ final class HermesPairing {
     private(set) var notice: String?
     private(set) var submitted = false
     private(set) var approvalAcknowledged = false
+    /// Agent libraries the user may link; `nil` until loaded or when knowledge is not advertised.
+    private(set) var libraries: [KnowledgeLibrary]?
+    private(set) var librariesFailed = false
+    /// Required to allow when knowledge is advertised. Replacing a bound library carries `replace: true`.
+    var libraryChoice: KnowledgePairChoiceInput?
     private let workspace: Workspace
     private var nextPoll = ContinuousClock.now
     /// Changes with every owner action, so a read that started earlier cannot overwrite its result.
@@ -55,6 +60,7 @@ final class HermesPairing {
             guard expires > Self.now else { phase = .result(.expired); return }
             do {
                 let preview = try await workspace.agentCall { [code] in try await $0.agentPairPreview(code: code) }
+                if workspace.knowledgeAvailable { await loadLibraries() }
                 if started == epoch, phase == .loading { phase = .review(preview) }
             } catch {
                 if started == epoch, phase == .loading { phase = .unavailable }
@@ -69,6 +75,21 @@ final class HermesPairing {
         }
     }
 
+    var needsLibraryChoice: Bool { workspace.knowledgeAvailable }
+    var canAllow: Bool { !needsLibraryChoice || libraryChoice != nil }
+
+    private func loadLibraries() async {
+        do {
+            let outcome = try await workspace.agentCall { [code] in try await $0.knowledge(.pairLibraries(userCode: code)) }
+            guard case .pairLibraries(let echoed, let items) = outcome, echoed == code else { throw APIError.incompatible }
+            libraries = items.filter { $0.kind == .agent }
+            librariesFailed = false
+        } catch {
+            libraries = nil
+            librariesFailed = true
+        }
+    }
+
     func retry() {
         epoch += 1
         notice = nil
@@ -80,6 +101,7 @@ final class HermesPairing {
         guard !busy else { return }
         let preview = preview
         if action == .cancel ? status != .waiting : preview == nil { return }
+        if action == .allow && !canAllow { return }
         if let preview, min(expires, preview.expiresAt) <= Self.now {
             phase = .result(.expired)
             return
@@ -92,6 +114,12 @@ final class HermesPairing {
         do {
             if action == .cancel {
                 try await workspace.agentCall { [code] in try await $0.agentPairCancel(code: code) }
+            } else if let preview, action == .allow, needsLibraryChoice {
+                guard let choice = libraryChoice else { throw APIError.rejected(.invalid, "Choose an Agent library.") }
+                let outcome = try await workspace.agentCall { [code] in
+                    try await $0.knowledge(.pairDecide(userCode: code, generation: preview.generation, allow: true, library: choice))
+                }
+                guard case .ok = outcome else { throw APIError.incompatible }
             } else if let preview {
                 let decision: AgentPairDecision = action == .allow ? .allow : .deny
                 try await workspace.agentCall { [code] in

@@ -387,3 +387,42 @@ fn host_invite_vectors_round_trip_and_stay_account_scoped() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn host_knowledge_v1_vectors_round_trip_without_client_selected_authority() -> TestResult {
+    let vectors: Value = serde_json::from_str(include_str!("../vectors/host-knowledge-v1.json"))?;
+    for sample in array(&vectors["requests"])? {
+        let decoded: Request = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(decoded)?, *sample);
+        // The device or Git identity decides account, author and refs; a request cannot.
+        for key in [
+            "account",
+            "workspace",
+            "identity",
+            "pusher",
+            "ref",
+            "force",
+            "token",
+        ] {
+            let mut extra = sample.clone();
+            extra[key] = json!("synthetic extra field");
+            assert!(serde_json::from_value::<Request>(extra).is_err(), "{key}");
+        }
+    }
+    for sample in array(&vectors["outcomes"])? {
+        let decoded: Outcome = serde_json::from_value(sample.clone())?;
+        assert_eq!(serde_json::to_value(decoded)?, *sample);
+    }
+    for sample in array(&vectors["rejected_requests"])? {
+        assert!(
+            serde_json::from_value::<Request>(sample.clone()).is_err(),
+            "{sample}"
+        );
+    }
+    // Clients without the knowledge base still decode the capability as unknown.
+    let status = json!({"type":"status","service":"rothcold-agent","version":1,
+        "capabilities":["knowledge_base_v1"]});
+    assert!(matches!(serde_json::from_value::<Outcome>(status)?,
+        Outcome::Status { capabilities, .. } if matches!(capabilities[..], [Capability::KnowledgeBaseV1])));
+    Ok(())
+}

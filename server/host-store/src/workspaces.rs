@@ -81,8 +81,12 @@ impl Store {
             .map(|row| row.get::<_, i32>(0))
             .collect::<Vec<_>>();
         match versions.as_slice() {
-            [7] => tx.batch_execute(include_str!("../migrations/008_device_activity.sql"))?,
-            [7, 8] => (),
+            [7] => {
+                tx.batch_execute(include_str!("../migrations/008_device_activity.sql"))?;
+                migrate_knowledge(&mut tx)?;
+            }
+            [7, 8] => migrate_knowledge(&mut tx)?,
+            [7, 8, 9] => (),
             _ => return Err(Error::Conflict("Unsupported hosted database schema")),
         }
         install_legacy_guard(&mut tx)?;
@@ -128,6 +132,24 @@ impl Store {
             Ok(tx.query("SELECT id FROM rothcold_host.accounts WHERE ($1::uuid IS NULL OR id > $1) ORDER BY id LIMIT 128", &[&after.map(AccountId::as_uuid)])?.into_iter().map(|row| AccountId(row.get(0))).collect())
         })
     }
+}
+
+const KNOWLEDGE_MIGRATION: &str = include_str!("../migrations/009_knowledge.sql");
+
+/// Version 9 adds the knowledge tables to every existing workspace schema.
+fn migrate_knowledge(tx: &mut Transaction<'_>) -> Result<()> {
+    let accounts = tx
+        .query("SELECT id FROM rothcold_host.accounts ORDER BY id", &[])?
+        .into_iter()
+        .map(|row| AccountId(row.get(0)))
+        .collect::<Vec<_>>();
+    for account in accounts {
+        workspace_path(tx, account)?;
+        tx.batch_execute(KNOWLEDGE_MIGRATION)?;
+    }
+    control_path(tx)?;
+    tx.execute("INSERT INTO rothcold_host.schema_version VALUES (9)", &[])?;
+    Ok(())
 }
 
 pub(crate) fn directory_lock(tx: &mut Transaction<'_>) -> Result<()> {
@@ -222,6 +244,7 @@ pub(crate) fn create_workspace(
         tx.batch_execute(sql)?;
     }
     bind_workspace(tx, id)?;
+    tx.batch_execute(KNOWLEDGE_MIGRATION)?;
     let (salt, verifier) = password.map_or((None, None), |(salt, verifier)| {
         (Some(salt), Some(verifier))
     });

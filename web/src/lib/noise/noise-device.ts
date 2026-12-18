@@ -1,3 +1,5 @@
+import { clearCache } from "../workspace/offline.ts";
+
 export type BrowserDevice = {
 	id: string;
 	publicKey: number[];
@@ -56,7 +58,10 @@ export async function saveDevice(scope: string, device: BrowserDevice) {
 		throw new Error(
 			"This browser cannot preserve a non-extractable device key.",
 		);
+	const previous = await loadDevice(scope);
 	await storage("readwrite", (store) => store.put(device, scope));
+	if (previous && previous.id !== device.id)
+		await clearCache(scope, previous.id);
 }
 export async function removeDevice(scope: string, id: string) {
 	await storage("readwrite", (store) => {
@@ -66,4 +71,5 @@ export async function removeDevice(scope: string, id: string) {
 		};
 		return read;
 	});
+	await clearCache(scope, id);
 }

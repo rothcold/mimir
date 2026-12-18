@@ -11,6 +11,7 @@ mod files;
 mod history;
 mod inbox;
 mod integration;
+pub mod knowledge;
 pub mod onboarding;
 pub mod pairing;
 mod profile;
@@ -57,6 +58,7 @@ pub struct Store {
     client: Client,
     onboarding: bool,
     pairing: bool,
+    knowledge: bool,
 }
 
 impl Store {
@@ -75,6 +77,7 @@ impl Store {
             client,
             onboarding: false,
             pairing: false,
+            knowledge: false,
         }
     }
 }

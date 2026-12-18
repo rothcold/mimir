@@ -58,6 +58,7 @@ async function stage(t, pairing, files) {
 		"app.js",
 		"app.css",
 		"theme.js",
+		"offline.js",
 		"brand/icon-dark.svg",
 		"brand/icon-light.svg",
 	])

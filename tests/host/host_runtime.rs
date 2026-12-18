@@ -21,6 +21,34 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "host_runtime_knowledge.rs"]
+mod knowledge;
+#[path = "host_runtime_release.rs"]
+mod release;
+
+fn check_diagnostics(data: &[u8], markers: &[&str]) {
+    for marker in [PASSWORD, "PRIVATE KEY-----", "openssh-key-v1"]
+        .iter()
+        .chain(markers)
+    {
+        assert!(
+            !data
+                .windows(marker.len())
+                .any(|part| part == marker.as_bytes()),
+            "sensitive marker in Hosted fixture diagnostics"
+        );
+    }
+}
+
+fn check_host_log(mut file: fs::File, markers: &[&str]) -> io::Result<()> {
+    use std::io::Seek;
+    file.rewind()?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    check_diagnostics(&data, markers);
+    Ok(())
+}
+
 const USERNAME: &str = "fixture-owner";
 const PASSWORD: &str = "a synthetic fixture password (before reset)";
 const REPLACEMENT: &str = "a synthetic fixture password (after reset)";
@@ -81,20 +109,26 @@ impl Workspace {
     ) -> io::Result<(Server, SocketAddr, SocketAddr, SocketAddr)> {
         let mut child = Server(command.stdout(Stdio::piped()).spawn()?);
         let mut stdout = BufReader::new(child.0.stdout.take().expect("piped stdout"));
+        // The v6 fixture binary predates the Mimir name.
+        let name = if self.binary == Path::new(BINARY) {
+            "Mimir"
+        } else {
+            "Rothcold Agent"
+        };
         let mut native = String::new();
         let mut integration = String::new();
         stdout.read_line(&mut native)?;
         stdout.read_line(&mut integration)?;
         let integration = integration
             .trim_end()
-            .strip_prefix("Mimir hosted integration listening on ")
+            .strip_prefix(format!("{name} hosted integration listening on ").as_str())
             .expect("hosted integration ready")
             .parse::<SocketAddr>()
             .map_err(io::Error::other)?;
         assert!(integration.ip().is_loopback());
         let addr = native
             .trim_end()
-            .strip_prefix("Mimir hosted native Noise listening on ")
+            .strip_prefix(format!("{name} hosted native Noise listening on ").as_str())
             .expect("normal hosted runtime ready")
             .parse()
             .map_err(io::Error::other)?;
@@ -102,11 +136,20 @@ impl Workspace {
         stdout.read_line(&mut browser)?;
         let browser = browser
             .trim_end()
-            .strip_prefix("Mimir hosted browser Noise listening on ")
+            .strip_prefix(format!("{name} hosted browser Noise listening on ").as_str())
             .expect("hosted browser ready")
             .parse::<SocketAddr>()
             .map_err(io::Error::other)?;
         assert!(browser.ip().is_loopback());
+        // The knowledge listener announces readiness last. Closing the pipe after the
+        // browser line can otherwise terminate the Host with a broken pipe.
+        if command.get_envs().any(|(name, value)| {
+            name == "ROTHCOLD_HOST_KNOWLEDGE" && value.is_some_and(|v| v == "1")
+        }) {
+            let mut git = String::new();
+            stdout.read_line(&mut git)?;
+            assert!(git.starts_with("Mimir hosted Git entry listening on "));
+        }
         Ok((child, addr, integration, browser))
     }
 }
@@ -1396,7 +1439,8 @@ fn normal_binary_negotiates_pairing_and_only_reports_connected_after_claim() -> 
             Request::AgentPairDecide {
                 user_code: user_code.clone(),
                 generation,
-                decision: AgentPairDecision::Allow
+                decision: AgentPairDecision::Allow,
+                library: None,
             }
         )?,
         Outcome::Ok

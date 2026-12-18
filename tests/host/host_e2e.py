@@ -73,10 +73,10 @@ def stop(process):
 
 
 @contextmanager
-def process(args, name, *, env=None, stdin=None):
+def process(args, name, *, env=None, stdin=None, capture_stdout=False):
     with (SCRATCH / (name + '.log')).open('w') as log:
         child = subprocess.Popen(args, cwd=SCRATCH, env=env, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
-                                 stdout=log, stderr=log)
+                                 stdout=subprocess.PIPE if capture_stdout else log, stderr=log)
         try:
             if stdin is not None:
                 assert child.stdin is not None
@@ -184,7 +184,7 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {tls_ports} accept
         fail_unless(len(self.pin_bytes) == 32, 'Hosted service did not print a valid public pin')
         return pin
 
-    def gateway_process(self, command, name, token=None, *, extra_env=None, read_only=()):
+    def gateway_process(self, command, name, token=None, *, extra_env=None, read_only=(), capture_stdout=False):
         env = {
             'PATH': os.environ['PATH'], 'HOME': str(SCRATCH / 'home'), 'HERMES_HOME': str(PROFILE),
             'TMPDIR': str(SCRATCH / 'tmp'), 'XDG_RUNTIME_DIR': str(SCRATCH / 'run'),
@@ -218,27 +218,31 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {tls_ports} accept
             app += ['--ro-bind', '/dev/null', str(CORE / '.env')]
         for path in read_only:
             app += ['--ro-bind', str(path), str(path)]
-        return process(app + command, name, env=env | (extra_env or {}))
+        return process(app + command, name, env=env | (extra_env or {}), capture_stdout=capture_stdout)
 
     @contextmanager
-    def tls(self, *, web=False):
-        label = 'web-ingress' if web else 'ingress'
+    def tls(self, *, web=False, label=None, entrypoint=None):
+        label = label or ('web-ingress' if web else 'ingress')
         marker = SCRATCH / (label + '-ready')
         marker.unlink(missing_ok=True)
         address, port, backend = (self.web_address, self.web_tls_port, self.web_port) if web else (
             HOST_IP, self.tls_port, self.backend_port)
-        args = [sys.executable, '-B', ROOT / 'tests' / 'host_tls_ingress.py', address, str(port),
-                str(backend), SCRATCH / 'tls.pem', SCRATCH / 'tls.key', marker]
+        script = entrypoint or [ROOT / 'tests' / 'host' / 'host_tls_ingress.py']
+        args = [sys.executable, '-B', *script, address, str(port), str(backend), SCRATCH / 'tls.pem',
+                SCRATCH / 'tls.key', marker]
         if self.pairing and not web:
             args.append('--connector-peer')
         with process(args, label) as ingress:
             wait_for(marker.exists, 'TLS ingress ready', 5)
             yield ingress
 
+    def noise_client(self, pin):
+        return NoiseFixture(OBSERVER, self.noise_addr, pin)
+
     @contextmanager
     def device(self, pin):
         def connect():
-            client = NoiseFixture(OBSERVER, self.noise_addr, pin)
+            client = self.noise_client(pin)
             try:
                 status = client.call('status')
                 fail_unless(status['version'] == 1, 'Unexpected Noise version')
@@ -542,12 +546,12 @@ add rule inet host_e2e egress ip daddr {HOST_IP} tcp dport {tls_ports} accept
                 self.rebind(device, gateway, chat, expected, original)
 
 
-def require_isolation():
+def require_isolation(*, interfaces=frozenset({'lo'})):
     if (SCRATCH.parent != Path('/tmp') or not SCRATCH.name.startswith('rothcold-host-e2e.')  # noqa: S108
             or Path(os.environ['HOME']).resolve() != SCRATCH / 'home'
             or Path(os.environ['HERMES_HOME']).resolve() != PROFILE
-            or {name for _, name in socket.if_nameindex()} != {'lo'}):
-        raise RuntimeError('Use script/test-host-e2e with its private scratch and empty network namespace.')
+            or {name for _, name in socket.if_nameindex()} != interfaces):
+        raise RuntimeError('Use script/test-host-e2e with its private scratch and isolated network namespace.')
 
 if __name__ == '__main__':
     require_isolation()

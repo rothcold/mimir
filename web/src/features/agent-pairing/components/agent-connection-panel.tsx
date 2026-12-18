@@ -6,6 +6,7 @@ import type {
 	AgentPresence,
 } from "../../../lib/workspace/agent-pairing.ts";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
+import { AgentKnowledgePanel } from "../../knowledge/index.ts";
 
 const labels: Record<AgentPresence, string> = {
 	connected: "Connected",
@@ -149,6 +150,13 @@ export function AgentConnectionPanel({
 							</dd>
 						</div>
 					</dl>
+					{server.supportsKnowledge && (
+						<AgentKnowledgePanel
+							key={connection.generation}
+							server={server}
+							agentName={name ?? "Hermes"}
+						/>
+					)}
 					{confirming ? (
 						<section
 							className="hermes-disconnect-confirm"
