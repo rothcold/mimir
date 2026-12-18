@@ -303,6 +303,65 @@ test('an explicit save sends one request; a lost receipt retries the same reques
   await shot(page, 'knowledge-editor-published');
 });
 
+test('a second edit starts from the published merge, not the submitted draft', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
+  await openReadme(page);
+  const editor = page.locator('#knowledge-text');
+  const draft = '# My edit\n\nOriginal paragraph.\n';
+  const merged = `${draft}\nPeer edit.\n`;
+  await editor.fill(draft);
+  await page.evaluate(() => {
+    window.knowledgeFixture.readback = new Promise((resolve) => { window.releaseMerge = resolve; });
+  });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
+  await page.waitForFunction(() => window.knowledgeFixture.calls.filter(c => c.type === 'knowledge_read').length === 2);
+  const [, read] = await calls(page, 'knowledge_read');
+  assert.equal(read.fields.commit, '2'.repeat(40));
+  assert.equal(await page.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
+  await page.evaluate((text) => window.releaseMerge(text), merged);
+  await page.locator('.knowledge-reader').getByText('Peer edit.').waitFor();
+  await shot(page, 'knowledge-merged-1280');
+  const cached = await page.evaluate(({ library, path }) => new Promise((resolve, reject) => {
+    const db = indexedDB.open('rothcold-workspace-offline');
+    db.onerror = () => reject(db.error);
+    db.onsuccess = () => {
+      const get = db.result.transaction('cache').objectStore('cache').get(['fixture', 'fixture-device', `file:${library}:${path}`]);
+      get.onsuccess = () => resolve(get.result);
+      db.result.close();
+    };
+  }), read.fields);
+  assert.equal(cached.file.commit, read.fields.commit);
+  assert.equal(cached.text, merged);
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  assert.equal(await editor.inputValue(), merged);
+  assert.ok(await save.isDisabled());
+  await editor.fill(`${await editor.inputValue()}Follow-up.`);
+  await save.click();
+  await page.waitForFunction(() => window.knowledgeFixture.calls.filter(c => c.type === 'knowledge_save').length === 2);
+  const [, second] = await calls(page, 'knowledge_save');
+  assert.equal(second.fields.base, read.fields.commit);
+  assert.equal(second.fields.changes[0].content.text, `${merged}Follow-up.`);
+});
+
+test('a failed read after a confirmed save can retry only the read', async (t) => {
+  const { page } = await browserPage(t, { viewport: { width: 390, height: 844 }, colorScheme: 'dark' });
+  await openReadme(page);
+  await page.locator('#knowledge-text').fill('My draft');
+  await page.evaluate(() => { window.knowledgeFixture.readback = Promise.resolve('Merged document'); });
+  await rejectNextQuotaRequest(page, 'knowledge_read');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const retry = page.getByRole('button', { name: 'Retry read' });
+  await retry.waitFor({ timeout: 5000 });
+  assert.equal(await page.getByRole('button', { name: /^(Retry save|Edit|Save)$/ }).count(), 0);
+  assert.equal(await page.locator('.knowledge-reader').count(), 0);
+  await shot(page, 'knowledge-retry-read-390');
+  await retry.click();
+  await page.locator('.knowledge-reader').getByText('Merged document').waitFor();
+  assert.equal((await calls(page, 'knowledge_save')).length, 1);
+  assert.deepEqual((await calls(page, 'knowledge_read')).map(c => c.fields.commit), [undefined, '2'.repeat(40), '2'.repeat(40)]);
+});
+
 test('text that does not fit one Noise record is staged first', async (t) => {
   const { page } = await browserPage(t, { viewport: { width: 1280, height: 860 } });
   await openReadme(page);
@@ -592,7 +651,9 @@ test('a proposal to an empty global library shows every file as added and approv
   const [changes] = await calls(page, 'knowledge_changes');
   assert.equal(changes.fields.base, '');
   assert.equal(changes.fields.head, '3333333333333333333333333333333333333333');
-  assert.equal(await page.getByLabel('Changed paths').getByText('Added', { exact: true }).count(), 2);
+  const added = page.getByLabel('Changed paths').getByText('Added', { exact: true });
+  await added.first().waitFor();
+  assert.equal(await added.count(), 2);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await shot(page, 'knowledge-proposal-empty-390');
   await page.getByRole('button', { name: 'Approve', exact: true }).click();

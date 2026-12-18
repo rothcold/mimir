@@ -25,17 +25,20 @@ test("an opened file is published at its commit; an edit makes it unpublished", 
 	assert.deepEqual(reverted.status, { kind: "published", commit: base });
 });
 
-test("a save publishes the new commit and moves the base", () => {
-	const state = run(
+test("a receipt locks the draft until the merged text at that commit is read", () => {
+	const reading = run(
 		openEditor(base, "old\n"),
 		{ type: "edit", text: "new\n" },
 		{ type: "save", pending: pending("new\n") },
 		{ type: "saved", commit: "2222222" },
 	);
-	assert.deepEqual(state.status, { kind: "published", commit: "2222222" });
-	assert.equal(state.base, "2222222");
-	assert.equal(state.original, "new\n");
-	assert.equal(state.pending, undefined);
+	assert.equal(reading.base, base);
+	assert.equal(reading.pending, undefined);
+	assert.equal(run(reading, { type: "edit", text: "other" }), reading);
+	const merged = "new\npeer edit\n";
+	const read = { type: "readback", commit: "2222222", text: merged };
+	assert.equal(run(reading, { ...read, commit: "3333333" }), reading);
+	assert.deepEqual(run(reading, read), openEditor("2222222", merged));
 });
 
 test("a lost receipt keeps the identical request for retry", () => {

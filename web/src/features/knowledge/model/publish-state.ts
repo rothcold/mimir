@@ -13,6 +13,8 @@ export type PublishStatus =
 	| { kind: "published"; commit: string | null }
 	| { kind: "unpublished" }
 	| { kind: "saving" }
+	/** The save is confirmed, but main may have merged in changes from another client. */
+	| { kind: "reading"; commit: string }
 	/** The receipt was lost; the server may have published. Retry resends the same request. */
 	| { kind: "unconfirmed" }
 	/** The base is not in the formal history any more; nothing was written. */
@@ -32,6 +34,7 @@ export type EditorEvent =
 	| { type: "edit"; text: string }
 	| { type: "save"; pending: PendingSave }
 	| { type: "saved"; commit: string }
+	| { type: "readback"; commit: string; text: string }
 	| { type: "needs_resolution"; pending: string }
 	| { type: "lost" }
 	| { type: "conflict"; message: string }
@@ -41,7 +44,8 @@ export type EditorEvent =
 
 /** The three states the user distinguishes; saving states count as unpublished. */
 export function publishLabel(status: PublishStatus) {
-	if (status.kind === "published") return "published";
+	if (status.kind === "published" || status.kind === "reading")
+		return "published";
 	if (status.kind === "needs_resolution") return "needs_resolution";
 	return "unpublished";
 }
@@ -84,6 +88,13 @@ export function editorReducer(
 	state: EditorState,
 	event: EditorEvent,
 ): EditorState {
+	if (event.type === "readback") {
+		return state.status.kind === "reading" &&
+			state.status.commit === event.commit
+			? openEditor(event.commit, event.text)
+			: state;
+	}
+	if (state.status.kind === "reading") return state;
 	switch (event.type) {
 		case "edit": {
 			if (state.status.kind === "saving" || event.text === state.text)
@@ -104,10 +115,8 @@ export function editorReducer(
 		case "saved":
 			return {
 				...state,
-				base: event.commit,
-				original: state.text,
 				pending: undefined,
-				status: { kind: "published", commit: event.commit },
+				status: { kind: "reading", commit: event.commit },
 			};
 		case "needs_resolution":
 			return {

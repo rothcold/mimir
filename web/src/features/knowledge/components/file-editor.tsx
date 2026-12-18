@@ -375,8 +375,9 @@ export function FileEditor({
 		setCursor(undefined);
 	}, [cursor]);
 	const initialHead = useRef(current?.head ?? null);
+	const opening = useRef<AbortController>(undefined);
 	useEffect(() => {
-		if (!state) return;
+		if (!state || state.status.kind === "reading") return;
 		const draft =
 			state.status.kind === "saving"
 				? editorReducer(state, { type: "lost" })
@@ -393,6 +394,7 @@ export function FileEditor({
 	}, [key, state, newPath, localKey, server, path]);
 	useEffect(() => {
 		const request = new AbortController();
+		opening.current = request;
 		const { signal } = request;
 		void (async () => {
 			const saved = await cached<{ draft: EditorState; newPath: string }>(
@@ -410,9 +412,17 @@ export function FileEditor({
 			}
 			if (!path) return;
 			try {
-				const { file, text } = await readThrough(server, fileKey, () =>
-					readText(server, library, path, undefined, signal),
-				);
+				const { file, text } = await readThrough(server, fileKey, async () => {
+					const result = await readText(
+						server,
+						library,
+						path,
+						undefined,
+						signal,
+					);
+					signal.throwIfAborted();
+					return result;
+				});
 				if (signal.aborted) return;
 				setError("");
 				setLoaded({ commit: file.commit, references: file.references });
@@ -428,25 +438,79 @@ export function FileEditor({
 		return () => request.abort();
 	}, [server, library, path, key, fileKey, localKey]);
 	const filePath = path ?? newPath;
+	const readback =
+		state?.status.kind === "reading" ? state.status.commit : undefined;
+	useEffect(() => {
+		if (!readback) return;
+		// A slower open or reconnect must not replace the receipt's version.
+		opening.current?.abort();
+		if (error) return;
+		const request = new AbortController();
+		const { signal } = request;
+		void (async () => {
+			try {
+				const result = await readText(
+					server,
+					library,
+					filePath,
+					readback,
+					signal,
+				);
+				if (signal.aborted) return;
+				const { file, text } = result;
+				if (
+					file.commit !== readback ||
+					file.library !== library ||
+					file.path !== filePath
+				)
+					throw new Error("The response did not match the published file.");
+				void cache(server, `file:${library}:${filePath}`, result);
+				setLoaded({ commit: file.commit, references: file.references });
+				dispatch({ type: "readback", commit: file.commit, text });
+				if (!path) open({ name: "file", library, path: filePath });
+			} catch (e) {
+				if (!signal.aborted) setError(failure(e));
+			}
+		})();
+		return () => request.abort();
+	}, [server, library, filePath, path, readback, error, open]);
 	const title = path ? baseName(path) : "New text";
 	const trail = [
 		current?.name ?? "Library",
 		...parentPath(filePath).split("/").filter(Boolean),
 	];
-	if (!state) {
+	if (!state || readback) {
 		return (
 			<KnowledgePane
 				trail={trail}
 				title={title}
 				meta={
-					!error && (
-						<span className="knowledge-version" role="status">
-							Opening file…
-						</span>
-					)
+					<span className="knowledge-version" role="status">
+						{readback && (
+							<>
+								Saved at <Commit id={readback} />
+							</>
+						)}
+						{!error && <span>Opening file…</span>}
+					</span>
 				}
 			>
-				<Problem message={error} />
+				<Problem
+					message={
+						readback && error
+							? `Could not load the saved file. ${error}`
+							: error
+					}
+				/>
+				{readback && error && (
+					<Button
+						type="button"
+						disabled={server.offline}
+						onClick={() => setError("")}
+					>
+						Retry read
+					</Button>
+				)}
 			</KnowledgePane>
 		);
 	}
@@ -461,6 +525,7 @@ export function FileEditor({
 		const problem = pathProblem(filePath);
 		if (problem) return setError(problem);
 		setError("");
+		setBusy(true);
 		const edits: DraftEdit[] = [
 			{ op: "write", path: filePath, text: editing.text },
 		];
@@ -479,32 +544,18 @@ export function FileEditor({
 			if (commit) {
 				forgetDraft(key);
 				void cache(server, localKey, undefined);
-				const file = { commit, references: null };
-				setLoaded(file);
-				void cache(server, `file:${library}:${filePath}`, {
-					file,
-					text: editing.text,
-				});
+				void cache(server, `file:${library}:${filePath}`, undefined);
 				setEditingFile(false);
 				changed();
 				if (path === undefined) {
 					forgetDraft(draftKey(scope, library, filePath));
 					void cache(server, `draft:${library}:${filePath}`, undefined);
-					open({ name: "file", library, path: filePath });
-				} else {
-					void readText(server, library, path, undefined, server.signal).then(
-						(result) => {
-							if (result.file.commit !== commit || server.signal.aborted)
-								return;
-							setLoaded({ commit, references: result.file.references });
-							void cache(server, fileKey, result);
-						},
-						() => {},
-					);
 				}
 			}
 		} catch (e) {
 			setError(failure(e));
+		} finally {
+			setBusy(false);
 		}
 	}
 	async function reload() {
@@ -807,6 +858,7 @@ export function FileEditor({
 									<Input
 										id="knowledge-path"
 										value={newPath}
+										disabled={saving}
 										placeholder={joinPath(directory, "notes.md")}
 										onChange={(event) => setNewPath(event.target.value)}
 									/>

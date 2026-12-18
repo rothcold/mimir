@@ -42,10 +42,12 @@ const texts: Record<string, string> = {
 	"archive/README.md": "# 2025 notes\n\nArchived release notes.\n",
 };
 // An 18-line file: both sides change line 5; only the Agent also changes line 10.
-const debugLines = (line5: string, line10: string) =>
-	`${Array.from({ length: 18 }, (_, index) =>
-		index === 4 ? line5 : index === 9 ? line10 : `Line ${index + 1}`,
-	).join("\n")}\n`;
+const debugLines = (line5: string, line10: string) => {
+	const lines = Array.from({ length: 18 }, (_, index) => `Line ${index + 1}`);
+	lines[4] = line5;
+	lines[9] = line10;
+	return `${lines.join("\n")}\n`;
+};
 const conflictTexts: Record<string, string> = {
 	[c1]: debugLines("Cache key: v1", "Owner: release"),
 	[c2]: debugLines("Cache key: v1 in staging", "Owner: release"),
@@ -65,6 +67,7 @@ const previewCommits = [
 type QuotaError = {
 	type:
 		| "knowledge_search"
+		| "knowledge_read"
 		| "knowledge_save"
 		| "knowledge_import_confirm"
 		| "knowledge_add_key";
@@ -89,6 +92,7 @@ const fixture = {
 	key: "registered" as "none" | "waiting" | "registered" | "failed",
 	access: true,
 	dropSave: false,
+	readback: undefined as Promise<string> | undefined,
 };
 Object.assign(window, { knowledgeFixture: fixture });
 const page = <T,>(items: T[]) => ({ items, next: null });
@@ -176,6 +180,13 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 		}
 		case "knowledge_read": {
 			const commit = fields.commit as string | undefined;
+			if (
+				commit === c2 &&
+				fixture.readback &&
+				fields.path === "work/README.md"
+			) {
+				return file(fields, await fixture.readback, commit);
+			}
 			if (commit && conflictTexts[commit])
 				return file(fields, conflictTexts[commit], commit);
 			const text = texts[fields.path as string];
@@ -279,12 +290,15 @@ async function knowledge(type: string, fields: Record<string, unknown>) {
 					{ path: "runbooks/oncall.md", change: "added", previous: null },
 				]),
 			};
-		case "knowledge_save":
+		case "knowledge_save": {
 			if (fixture.dropSave) {
 				fixture.dropSave = false;
 				throw new Error("Synthetic lost receipt.");
 			}
+			const [edit] = fields.changes as { content?: { text?: string } }[];
+			fixture.readback ??= Promise.resolve(edit.content?.text ?? "Staged text");
 			return { type: "knowledge_saved", library: fields.library, commit: c2 };
+		}
 		case "knowledge_import_preview":
 			return {
 				type,
