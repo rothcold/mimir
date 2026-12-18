@@ -1094,13 +1094,16 @@ impl Ctx<'_> {
             })?;
         let (files, skipped) = (preview.added(), preview.skipped());
         let entries = wire_entries(&preview.entries);
-        let id = self.knowledge.keep_preview(Preview {
-            account: self.account(),
-            library: library.id,
-            base: base.as_ref().map(ToString::to_string),
-            preview,
-            expires: preview_expiry(),
-        });
+        let id = self
+            .knowledge
+            .keep_preview(Preview {
+                account: self.account(),
+                library: library.id,
+                base: base.as_ref().map(ToString::to_string),
+                preview,
+                expires: preview_expiry(),
+            })
+            .ok_or(HostedError::Limit)?;
         let account = self.account();
         let context: [&[u8]; 3] = [account.as_bytes(), id.as_bytes(), b"import"];
         Ok(Outcome::KnowledgeImportPreview {

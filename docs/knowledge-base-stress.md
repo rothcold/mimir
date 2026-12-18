@@ -2,6 +2,14 @@
 
 2026-12-12，Arch Linux x86_64，Git 2.56.1，Rust 1.102.0-nightly（8eb778d04），PostgreSQL 17。使用一次性账号、密钥、裸库和附件。运行时在独立网络命名空间内用回环地址，数据库只通过 Unix socket 访问。所有数值沿用[契约 D12](knowledge-base-contract.md#d12配额)。本次不调整配额。
 
+## 导入预览保留上限（2026-12-18）
+
+macOS arm64，Rust 1.100.1。`cargo test --locked --manifest-path server/Cargo.toml --lib knowledge::runtime::tests` 通过。修复前同一账号的第 5 份小预览仍留在表内，回归测试退出 101。修复后每账号第 5 份、全服务第 33 份均被拒。用分配了容量的合成缓冲区分别填满账号 80 MiB 和全服务 256 MiB 预算，恰好到上限成功，多 1 字节失败。拒绝后已有预览仍可读，跨账号取消失败，取消和过期后可复用额度。此项检查保留容量，不测进程峰值。
+
+另用本地测试程序调用实际的 `stage`、`import::preview` 和 `keep_preview`。同一份 1,381,690 字节的合成 ZIP 解压为 128 个文本，正文共 64 MiB。首次预览成功，第二次被拒，原预览仍可读。取消原预览后可再次预览。
+
+`script/test-host-knowledge` 的知识库、存储和 Git/OpenSSH 测试分别通过 38、2、9 项，含原有 ZIP 边界。脚本在 Linux 专用阶段退出 1。`noise-v1` 的 Linux arm64 交叉编译检查与严格 Clippy 通过。仍需在 Linux 运行同一脚本，核验 PostgreSQL 17 与 Noise 重复预览同一暂存 ZIP 时的 `limit` 回执。
+
 ## 上限负载
 
 - `a6201e8`，`host_runtime::knowledge::agent_attachment_budget_is_per_utc_day_and_survives_rotation_and_restart`。正常 Hosted 测试二进制，单账号、单客户端串行读取正式版本引用的两个附件。81 次 25 MiB 加 1 次 23 MiB，共 2,048 MiB。读取段 17.703 秒，约 115.7 MiB/s；含上传、拒绝检查、重启和模拟跨日的整项测试 40.84 秒，退出码 0。计时从第一次读取前到最后一次响应体解析完毕，不含建库和上传。重复下载相同的合成文件，不是冷缓存磁盘吞吐、跨网性能或多租户容量估算。使用 `RUST_TEST_NOCAPTURE=1 script/test-host-knowledge` 可复测读取段。

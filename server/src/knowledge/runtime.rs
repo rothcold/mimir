@@ -23,6 +23,11 @@ use uuid::Uuid;
 const STAGE_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_STAGED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ACCOUNT_STAGED: usize = 64 * 1024 * 1024;
+// A full 64 MiB import also retains paths and entry metadata. Empty ZIPs still use a slot.
+const MAX_ACCOUNT_PREVIEW_BYTES: usize = 80 * 1024 * 1024;
+const MAX_PREVIEW_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ACCOUNT_PREVIEWS: usize = 4;
+const MAX_PREVIEWS: usize = 32;
 const SEARCH_WINDOW: Duration = Duration::from_secs(60);
 const SEARCHES_PER_MINUTE: usize = 60;
 const ACCOUNT_SEARCHES: usize = 2;
@@ -70,6 +75,22 @@ pub struct Preview {
     pub expires: Instant,
 }
 
+impl Preview {
+    fn retained_bytes(&self) -> usize {
+        let files = &self.preview.files;
+        let entries = &self.preview.entries;
+        size_of::<Self>()
+            + self.base.as_ref().map_or(0, String::capacity)
+            + files.capacity() * size_of::<(String, Vec<u8>)>()
+            + entries.capacity() * size_of::<import::Entry>()
+            + files
+                .iter()
+                .map(|(path, text)| path.capacity() + text.capacity())
+                .sum::<usize>()
+            + entries.iter().map(|e| e.path.capacity()).sum::<usize>()
+    }
+}
+
 pub struct Download {
     pub account: Uuid,
     pub filename: String,
@@ -111,7 +132,7 @@ pub struct Knowledge {
     cursor_key: hmac::Key,
     locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     staged: Mutex<HashMap<Uuid, Staged>>,
-    previews: Mutex<HashMap<Uuid, Arc<Preview>>>,
+    previews: Mutex<HashMap<Uuid, (usize, Arc<Preview>)>>,
     downloads: Mutex<HashMap<Uuid, Arc<Download>>>,
     searches: Arc<Mutex<Searches>>,
 }
@@ -255,25 +276,43 @@ impl Knowledge {
             .map(|s| s.bytes.clone())
     }
 
-    pub fn keep_preview(&self, preview: Preview) -> Uuid {
+    pub fn keep_preview(&self, preview: Preview) -> Option<Uuid> {
+        let bytes = preview.retained_bytes();
         let mut previews = lock(&self.previews);
         let now = Instant::now();
-        previews.retain(|_, p| p.expires > now);
+        previews.retain(|_, (_, p)| p.expires > now);
+        let mut total = bytes;
+        let mut mine = bytes;
+        let mut count = 0;
+        for (size, p) in previews.values() {
+            total += size;
+            if p.account == preview.account {
+                mine += size;
+                count += 1;
+            }
+        }
+        if previews.len() >= MAX_PREVIEWS
+            || count >= MAX_ACCOUNT_PREVIEWS
+            || total > MAX_PREVIEW_BYTES
+            || mine > MAX_ACCOUNT_PREVIEW_BYTES
+        {
+            return None;
+        }
         let id = Uuid::new_v4();
-        previews.insert(id, Arc::new(preview));
-        id
+        previews.insert(id, (bytes, Arc::new(preview)));
+        Some(id)
     }
 
     pub fn preview(&self, account: Uuid, id: Uuid) -> Option<Arc<Preview>> {
         lock(&self.previews)
             .get(&id)
-            .filter(|p| p.account == account && p.expires > Instant::now())
-            .cloned()
+            .filter(|(_, p)| p.account == account && p.expires > Instant::now())
+            .map(|(_, p)| p.clone())
     }
 
     pub fn drop_preview(&self, account: Uuid, id: Uuid) -> bool {
         let mut previews = lock(&self.previews);
-        if previews.get(&id).is_some_and(|p| p.account == account) {
+        if previews.get(&id).is_some_and(|(_, p)| p.account == account) {
             previews.remove(&id);
             return true;
         }
@@ -667,6 +706,66 @@ mod tests {
             k.stage(a, lib, Purpose::Import, vec![0; MAX_ACCOUNT_STAGED])
                 .is_none()
         );
+        Ok(())
+    }
+
+    fn preview(account: Uuid, bytes: usize) -> Preview {
+        Preview {
+            account,
+            library: Uuid::new_v4(),
+            base: None,
+            preview: import::Preview {
+                files: vec![("note.md".into(), Vec::with_capacity(bytes))],
+                entries: Vec::new(),
+            },
+            expires: preview_expiry(),
+        }
+    }
+
+    #[test]
+    fn repeated_previews_cannot_fill_the_server() -> Result<(), Box<dyn std::error::Error>> {
+        let k = knowledge()?;
+        let account = Uuid::new_v4();
+        let first = k.keep_preview(preview(account, 0)).ok_or("first")?;
+        for _ in 1..MAX_ACCOUNT_PREVIEWS {
+            assert!(k.keep_preview(preview(account, 0)).is_some());
+        }
+        assert!(k.keep_preview(preview(account, 0)).is_none());
+        assert!(!k.drop_preview(Uuid::new_v4(), first));
+        assert!(k.preview(account, first).is_some());
+        for _ in MAX_ACCOUNT_PREVIEWS..MAX_PREVIEWS {
+            assert!(k.keep_preview(preview(Uuid::new_v4(), 0)).is_some());
+        }
+        assert!(k.keep_preview(preview(Uuid::new_v4(), 0)).is_none());
+        assert!(k.drop_preview(account, first));
+        assert!(k.keep_preview(preview(account, 0)).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn preview_bytes_are_bounded_across_libraries_and_accounts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let k = knowledge()?;
+        let account = Uuid::new_v4();
+        let overhead = preview(account, 0).retained_bytes();
+        let sized = |owner, bytes| preview(owner, bytes - overhead);
+        let full = import::MAX_EXPANDED as usize;
+        let first = k.keep_preview(sized(account, full)).ok_or("first")?;
+        let remaining = MAX_ACCOUNT_PREVIEW_BYTES - full;
+        assert!(k.keep_preview(sized(account, remaining + 1)).is_none());
+        assert!(k.keep_preview(sized(account, remaining)).is_some());
+        for _ in 0..2 {
+            assert!(k.keep_preview(sized(Uuid::new_v4(), full)).is_some());
+        }
+        let room = MAX_PREVIEW_BYTES - MAX_ACCOUNT_PREVIEW_BYTES - 2 * full;
+        assert!(k.keep_preview(sized(Uuid::new_v4(), room + 1)).is_none());
+        assert!(k.keep_preview(sized(Uuid::new_v4(), room)).is_some());
+        assert!(k.drop_preview(account, first));
+        let mut expired = sized(account, full);
+        expired.expires = Instant::now();
+        let id = k.keep_preview(expired).ok_or("expired fixture")?;
+        assert!(k.keep_preview(sized(account, full)).is_some());
+        assert!(!lock(&k.previews).contains_key(&id));
         Ok(())
     }
 

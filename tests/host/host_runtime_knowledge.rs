@@ -1698,6 +1698,23 @@ fn an_import_preview_writes_nothing_and_its_confirmation_is_one_commit() -> io::
     // Cancel: nothing is written, and the cancelled preview cannot be confirmed later.
     let (cancelled, base) = preview(&mut owner)?;
     assert_eq!(base.as_deref(), Some(c1.as_str()));
+    // Reusing a single staged ZIP must not bypass the account's preview budget.
+    let mut retained = Vec::new();
+    for _ in 1..4 {
+        retained.push(preview(&mut owner)?.0);
+    }
+    denied(
+        &mut owner,
+        Request::KnowledgeImportPreview {
+            library: library.clone(),
+            upload: staged.clone(),
+        },
+        ErrorCode::Limit,
+    )?;
+    for id in retained {
+        let cancel = Request::KnowledgeImportCancel { preview: id };
+        assert!(matches!(request(&mut owner, cancel)?, Outcome::Ok));
+    }
     let cancel = Request::KnowledgeImportCancel {
         preview: cancelled.clone(),
     };
