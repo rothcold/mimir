@@ -328,7 +328,8 @@ Install Python 3.13 and GitHub CLI 2.106.0 or later with `gh release verify-asse
 
 ```sh
 install -m 0755 ~/host-podman/bin/rothcold-update ~/rothcold/bin/
-install -m 0644 ~/host-podman/systemd/rothcold-update.{timer,service} ~/.config/systemd/user/
+install -m 0644 ~/host-podman/systemd/rothcold-update.{timer,service} ~/host-podman/systemd/rothcold-backup.service \
+    ~/.config/systemd/user/
 for unit in rothcold-host rothcold-web rothcold-git; do
     install -Dm 0644 ~/host-podman/update-guard.conf \
         ~/.config/systemd/user/$unit.service.d/update-guard.conf
@@ -352,7 +353,7 @@ Before extraction, the updater checks the installed commit's ancestry, the candi
 
 It builds the new images before taking a blocking backup. A verification, build or backup failure leaves the running version in place. During cutover expect a short outage. The updater keeps `previous`, rotates `current`, and changes only the verified guide digest if pairing is on. It starts the server, which can migrate PostgreSQL, checks readiness, starts Web and the previously active Git entry if present, and checks the Web asset digest on loopback. Old releases and images are not pruned automatically.
 
-A failed cutover stops the application units and emits a critical journal message. Monitor the journal and failed units. `~/rothcold/update-failed` prevents application restarts and further automatic installations. `~/rothcold/update-pending` without a live updater indicates an interrupted cutover. The application units cannot start with that marker unless the updater holds the startup lock after switching both files and images. A reboot or process death releases the lock. In either case, stop the timer, check the journal, database schema, release links, image tags and guide digest. Prefer fixing forward. If the schema changed, follow [Restore](#restore) before running an older binary. The updater never restores a database or the deletion ledger. Only after selecting compatible files and data, remove the failure or interruption marker, start the units, verify health and re-enable the timer.
+A failed cutover stops the application units and emits a critical journal message. Monitor the journal and failed units. `~/rothcold/update-failed` prevents application restarts and further automatic installations. `~/rothcold/update-pending` without a live updater indicates an interrupted cutover. The application units cannot start with that marker unless the updater holds the startup lock after switching both files and images. A reboot or process death releases the lock. Nightly backups skip while either marker exists, so the snapshot from before the cutover stays in the repository. In either case, stop the update and backup timers, check the journal, database schema, release links, image tags and guide digest. Prefer fixing forward. If the schema changed, follow [Restore](#restore) before running an older binary. Replace `latest` in the restore command with the ID of the last snapshot before the cutover. `restic snapshots` shows the times. The updater never restores a database or the deletion ledger. Only after selecting compatible files and data, remove the failure or interruption marker, start the units, verify health and re-enable both timers.
 
 ## Deploy a new release
 

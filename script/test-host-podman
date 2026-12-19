@@ -217,12 +217,14 @@ test -f ~/fake-drive/rothcold/ledger/deleted-accounts
 RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password restic snapshots --quiet --tag rothcold | grep -q rothcold
 '
 
-# A cutover interrupted before startup must not resume on its own.
+# A cutover interrupted before startup must not resume on its own, and the nightly
+# backup must not replace the snapshot taken before it.
 as '
 systemctl --user stop rothcold-web rothcold-host
 touch ~/rothcold/update-pending
-systemctl --user start rothcold-host rothcold-web
+systemctl --user start rothcold-host rothcold-web rothcold-backup.service
 if systemctl --user is-active --quiet rothcold-host rothcold-web; then exit 1; fi
+[ "$(systemctl --user show -P ConditionResult rothcold-backup.service)" = no ]
 rm ~/rothcold/update-pending
 systemctl --user start rothcold-host rothcold-web
 '
