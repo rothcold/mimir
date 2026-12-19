@@ -76,7 +76,7 @@ def candidate(current):
 
 def download(stage, tag, sha):
     name = f'rothcold-host-{sha[:12]}'
-    archive = stage / f'{name}.tar.gz'
+    archive = stage / f'mimir-host-{sha[:12]}.tar.gz'
     github('release', 'verify', tag)
     github('release', 'download', tag, '--pattern', archive.name, '--dir', str(stage))
     github('release', 'verify-asset', tag, str(archive))

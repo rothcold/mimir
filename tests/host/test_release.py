@@ -36,7 +36,7 @@ class ReleaseTest(unittest.TestCase):
         (self.home / 'web.env').write_text('ROTHCOLD_WEB_PORT=8765\nROTHCOLD_WEB_ORIGIN=https://example.test\n')
         self.config = self.home / 'web.json'
         self.config.write_text(json.dumps({'official': {'pin': '1' * 64, 'pairing': {'guideSha256': '0' * 64}}}))
-        self.archive = self.home / f'{NAME}.tar.gz'
+        self.archive = self.home / f'mimir-host-{SHA[:12]}.tar.gz'
         root = self.home / NAME
         (root / 'web/dist').mkdir(parents=True)
         (root / 'web/connect.md').write_text('approved guide')

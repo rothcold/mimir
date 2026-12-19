@@ -83,7 +83,7 @@ git push origin refs/tags/v1.2.3
 Pushing the tag publishes a [GitHub Release](https://github.com/rothcold/mimir/releases) after the Linux build, checks and disposable deployment pass. Keep immutable releases enabled and restrict creation of `v*` tags to release maintainers. The workflow uploads the assets to a draft before publication. If an upload fails, inspect the draft and remove only that unpublished draft before rerunning. Never move a published tag. A correction requires a new version.
 
 - `mimir-web.tar.gz` contains the standalone Node edge and its static assets. `mimir-server-linux-amd64.tar.gz` contains the server and license.
-- `rothcold-host-<12-character commit>.tar.gz` combines both for [Debian 13 x86-64 deployment and automatic updates](host-podman/README.md#automatic-mimir-updates).
+- `mimir-host-<12-character commit>.tar.gz` combines both for [Debian 13 x86-64 deployment and automatic updates](host-podman/README.md#automatic-mimir-updates).
 - The `hermes_mimir-*.whl` and [native `mimir.bundle`](docs/hermes-native-plugin.md#install-a-reviewed-generic-build) use the adapter's own version. `mimir.bundle.commit` identifies the plugin revision, not the Mimir source commit. Verify the files for the exact product tag before installing them separately. A product release does not replace the independently approved `hermes-connect-v*` installer or change an existing Gateway.
 - `SHA256SUMS` lists the assets. Use `gh release verify` and `gh release verify-asset` for the tag and each downloaded asset. The workflow also issues GitHub build provenance.
 

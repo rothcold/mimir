@@ -29,7 +29,7 @@ On your build machine, from the repository root, with the toolchain in [AGENTS.m
 
 ```sh
 script/host-release
-scp -r host-podman dist/host-release/rothcold-host-<commit>.tar.gz ginnungagap:
+scp -r host-podman dist/host-release/mimir-host-$(git rev-parse --short=12 HEAD).tar.gz ginnungagap:
 ```
 
 `script/host-release` stops if the binary needs a newer glibc than Debian 13 has. The archive contains `SHA256SUMS` for its files and the Hermes connector guide `web/connect.md` (section 10).
@@ -98,7 +98,7 @@ The service user has no password, no SSH key and no sudo. Its containers cannot 
 sudo useradd --create-home --shell /bin/bash rothcold-host
 grep rothcold-host /etc/subuid /etc/subgid
 sudo loginctl enable-linger rothcold-host
-sudo cp -R ~/host-podman ~/rothcold-host-*.tar.gz /home/rothcold-host/
+sudo cp -R ~/host-podman ~/mimir-host-*.tar.gz /home/rothcold-host/
 sudo chown -R rothcold-host:rothcold-host /home/rothcold-host
 sudo machinectl shell rothcold-host@
 ```
@@ -107,13 +107,14 @@ If `grep` shows no range, run `sudo usermod --add-subuids 200000-265535 --add-su
 
 ## 4. Install the files
 
-As `rothcold-host`. Set `R` to the release name without `.tar.gz`.
+As `rothcold-host`, replace `0123456789ab` with the 12-character commit in the archive name. `mimir-host-<commit>.tar.gz` extracts to `rothcold-host-<commit>/` to preserve existing deployment paths.
 
 ```sh
-R=rothcold-host-<commit>
+revision=0123456789ab
+R=rothcold-host-$revision
 mkdir -p ~/rothcold/releases ~/rothcold/secrets ~/.config/containers/systemd ~/.config/systemd/user
 chmod 700 ~/rothcold ~/rothcold/secrets
-tar -C ~/rothcold/releases -xzf ~/$R.tar.gz
+tar -C ~/rothcold/releases -xzf ~/mimir-host-"$revision".tar.gz
 (cd ~/rothcold/releases/$R && sha256sum --quiet -c SHA256SUMS)
 ln -sfn $R ~/rothcold/releases/current
 ln -sfn $R ~/rothcold/releases/previous
@@ -357,12 +358,13 @@ A failed cutover stops the application units and emits a critical journal messag
 
 ## Deploy a new release
 
-Build and copy the release as in section 1, then as `rothcold-host`:
+Build and copy the release as in section 1. As `rothcold-host`, replace `0123456789ab` with the new 12-character commit:
 
 ```sh
+revision=0123456789ab
 systemctl --user start rothcold-backup      # a schema upgrade cannot be undone without it
-R=rothcold-host-<new commit>
-tar -C ~/rothcold/releases -xzf ~/$R.tar.gz
+R=rothcold-host-$revision
+tar -C ~/rothcold/releases -xzf ~/mimir-host-"$revision".tar.gz
 (cd ~/rothcold/releases/$R && sha256sum --quiet -c SHA256SUMS)
 # With pairing on (section 10): use the guide of the new release.
 guide=$(sha256sum ~/rothcold/releases/$R/web/connect.md | cut -d' ' -f1)

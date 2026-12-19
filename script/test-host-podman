@@ -23,7 +23,9 @@ scratch=$(mktemp -d)
 trap cleanup EXIT INT TERM
 
 archive=${ROTHCOLD_HOST_RELEASE:-$(script/host-release | tail -1)}
-release=$(basename "$archive" .tar.gz)
+archive_name=$(basename "$archive")
+release=${archive_name%.tar.gz}
+case $release in mimir-host-*) release=rothcold-host-${release#mimir-host-} ;; esac
 cargo build --locked --release --manifest-path server/Cargo.toml --target-dir server/target --example noise-fixture
 fixture=server/target/release/examples/noise-fixture
 
@@ -64,12 +66,12 @@ as() {
 
 # Step: copy the deployment files and the release (README "Install the files").
 docker cp host-podman "$box:/home/$user/host-podman"
-docker cp "$archive" "$box:/home/$user/$release.tar.gz"
+docker cp "$archive" "$box:/home/$user/$archive_name"
 root chown -R "$user:$user" "/home/$user"
 as "
 mkdir -p ~/rothcold/releases ~/rothcold/secrets ~/.config/containers/systemd ~/.config/systemd/user
 chmod 700 ~/rothcold ~/rothcold/secrets
-tar -C ~/rothcold/releases -xzf ~/$release.tar.gz
+tar -C ~/rothcold/releases -xzf ~/$archive_name
 cd ~/rothcold/releases/$release && sha256sum --quiet -c SHA256SUMS
 ln -sfn $release ~/rothcold/releases/current
 ln -sfn $release ~/rothcold/releases/previous

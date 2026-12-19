@@ -11,7 +11,10 @@ if [ -d dist/release ]; then
     tar -xzf mimir-web.tar.gz -C "$scratch"
     tar -xzf mimir-server-linux-amd64.tar.gz -C "$scratch"
     cmp "$scratch/rothcold-agent" ../rothcold-agent
-    diff -r "$scratch/web" "../host-release/rothcold-host-$(git rev-parse --short=12 HEAD)/web"
+    revision=$(git rev-parse --short=12 HEAD)
+    tar -xzf "mimir-host-$revision.tar.gz" -C "$scratch"
+    diff -r "$scratch/web" "$scratch/rothcold-host-$revision/web"
+    cmp "$scratch/rothcold-agent" "$scratch/rothcold-host-$revision/rothcold-agent"
     git clone --quiet --bare mimir.bundle "$scratch/mimir.git"
     test "$(git -C "$scratch/mimir.git" rev-parse HEAD)" = "$(cat mimir.bundle.commit)"
     python3 -I -S ../../script/stage_wheel.py ./*.whl "$scratch/plugins"

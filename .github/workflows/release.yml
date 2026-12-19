@@ -105,7 +105,7 @@ jobs:
       - name: Exercise the release in a disposable Debian 13 host
         run: |
           export ROTHCOLD_HOST_RELEASE
-          ROTHCOLD_HOST_RELEASE=$(realpath dist/release/rothcold-host-*.tar.gz)
+          ROTHCOLD_HOST_RELEASE=$(realpath dist/release/mimir-host-*.tar.gz)
           script/test-host-podman
 
   publish:

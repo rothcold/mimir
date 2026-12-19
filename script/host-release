@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the Hosted server and Web edge, and pack one release for host-podman/.
-# Output: dist/host-release/rothcold-host-<commit>.tar.gz
+# Output: dist/host-release/mimir-host-<commit>.tar.gz
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --locked --release --manifest-path server/Cargo.toml --target-dir server/target --bin rothcold-agent
@@ -16,10 +16,13 @@ glibc=$(objdump -T "$binary" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail
     exit 1
   }
 
-name=rothcold-host-$(git rev-parse --short=12 HEAD)
-git diff --quiet HEAD -- || name=$name-dirty
+revision=$(git rev-parse --short=12 HEAD)
+git diff --quiet HEAD -- || revision=$revision-dirty
+# Keep the installed directory name compatible with existing Hosted deployments.
+name=rothcold-host-$revision
 out=dist/host-release/$name
-rm -rf "$out" "$out.tar.gz"
+archive=dist/host-release/mimir-host-$revision.tar.gz
+rm -rf "$out" "$archive"
 mkdir -p "$out/web"
 install -m 0755 "$binary" "$out/rothcold-agent"
 install -m 0644 LICENSE host-podman/Containerfile host-podman/git/sshd_config "$out/"
@@ -29,5 +32,5 @@ install -m 0644 web/server.mjs web/deployment.mjs web/default-web-config.json "$
 install -m 0644 hermes-adapter/connect.md "$out/web/connect.md"
 cp -R web/dist "$out/web/dist"
 (cd "$out" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum >SHA256SUMS)
-tar -C dist/host-release -czf "$out.tar.gz" "$name"
-echo "$out.tar.gz"
+tar -C dist/host-release -czf "$archive" "$name"
+echo "$archive"
