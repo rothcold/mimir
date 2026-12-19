@@ -76,6 +76,9 @@ ln -sfn $release ~/rothcold/releases/previous
 cp -R ~/host-podman/bin ~/host-podman/postgres-init ~/rothcold/
 cp ~/host-podman/quadlet/* ~/.config/containers/systemd/
 cp ~/host-podman/systemd/* ~/.config/systemd/user/
+for unit in rothcold-host rothcold-web rothcold-git; do
+    install -Dm 0644 ~/host-podman/update-guard.conf ~/.config/systemd/user/\$unit.service.d/update-guard.conf
+done
 install -m 0600 ~/host-podman/config/host.env.example ~/rothcold/host.env
 install -m 0600 ~/host-podman/config/web.env.example ~/rothcold/web.env
 install -m 0600 ~/host-podman/config/backup.env.example ~/rothcold/backup.env
@@ -212,6 +215,16 @@ systemctl --user enable --now rothcold-backup.timer rothcold-ledger-sync.timer >
 systemctl --user start rothcold-backup.service
 test -f ~/fake-drive/rothcold/ledger/deleted-accounts
 RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password restic snapshots --quiet --tag rothcold | grep -q rothcold
+'
+
+# A cutover interrupted before startup must not resume on its own.
+as '
+systemctl --user stop rothcold-web rothcold-host
+touch ~/rothcold/update-pending
+systemctl --user start rothcold-host rothcold-web
+if systemctl --user is-active --quiet rothcold-host rothcold-web; then exit 1; fi
+rm ~/rothcold/update-pending
+systemctl --user start rothcold-host rothcold-web
 '
 
 # Cut over a second copy of the verified archive through the real backup and units.

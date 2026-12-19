@@ -82,6 +82,8 @@ class ReleaseTest(unittest.TestCase):
             return self.real_run(args, **kwargs)
         self.assertIn(args[0], ('systemctl', 'podman'))
         self.commands.append(args)
+        if args[2:4] == ('start', 'rothcold-host'):
+            self.assertTrue(UPDATE.__globals__['can_start'](self.home))
         if args == self.failure:
             raise subprocess.CalledProcessError(1, args)
         if args[2:] == ('is-active', '--quiet', 'rothcold-git') and not self.git:
@@ -169,6 +171,17 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'stale web assets'):
             UPDATE(self.home, False)
         self.assert_stopped()
+
+    def test_application_start_guard_survives_loss_of_the_updater(self):
+        can_start = UPDATE.__globals__['can_start']
+        self.assertTrue(can_start(self.home))
+        with (self.home / 'update-pending').open('x') as marker:
+            self.assertFalse(can_start(self.home))
+            fcntl.flock(marker, fcntl.LOCK_EX)
+            self.assertTrue(can_start(self.home))
+        self.assertFalse(can_start(self.home))
+        (self.home / 'update-pending').rename(self.home / 'update-failed')
+        self.assertFalse(can_start(self.home))
 
     def test_concurrent_and_interrupted_updates_are_blocked(self):
         with (self.home / 'update.lock').open('a') as lock:

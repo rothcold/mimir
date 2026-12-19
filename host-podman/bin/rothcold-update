@@ -119,6 +119,22 @@ def check_web(host, port, root):
     raise RuntimeError('The Web edge did not serve the new release')
 
 
+def can_start(home):
+    # Only the updater holds this lock, and only after both files and images match.
+    # The kernel releases it on process death, including across a reboot.
+    if (home / 'update-failed').exists():
+        return False
+    try:
+        with (home / 'update-pending').open('rb') as pending:
+            try:
+                fcntl.flock(pending, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+    except FileNotFoundError:
+        return not (home / 'update-failed').exists()
+
+
 def deploy(home, stage, current, root, check):
     releases = home / 'releases'
     target = releases / root.name
@@ -157,7 +173,15 @@ def deploy(home, stage, current, root, check):
     # Snapshot Git through the running host. The backup is a blocking oneshot.
     run(*SYSTEMCTL, 'start', 'rothcold-backup.service')
     pending = home / 'update-pending'
-    pending.write_text(f'{current.name} -> {target.name}\n')
+    with pending.open('x') as marker:
+        marker.write(f'{current.name} -> {target.name}\n')
+        marker.flush()
+        os.fsync(marker.fileno())
+    directory_fd = os.open(home, os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
     try:
         run(*SYSTEMCTL, 'stop', *reversed(units))
         root.rename(target)
@@ -169,13 +193,15 @@ def deploy(home, stage, current, root, check):
             (stage / 'web.json').replace(config)
         for image in images:
             run('podman', 'tag', f'localhost/{image}:{target.name}', f'localhost/{image}:current')
-        run(*SYSTEMCTL, 'start', 'rothcold-host')
-        run('podman', 'healthcheck', 'run', 'rothcold-host')
-        run(*SYSTEMCTL, 'start', *units[1:])
-        check_web(origin.netloc, port, target)
-        for unit in units:
-            run(*SYSTEMCTL, 'is-active', '--quiet', unit)
-        pending.unlink()
+        with pending.open('r+') as marker:
+            fcntl.flock(marker, fcntl.LOCK_EX)
+            run(*SYSTEMCTL, 'start', 'rothcold-host')
+            run('podman', 'healthcheck', 'run', 'rothcold-host')
+            run(*SYSTEMCTL, 'start', *units[1:])
+            check_web(origin.netloc, port, target)
+            for unit in units:
+                run(*SYSTEMCTL, 'is-active', '--quiet', unit)
+            pending.unlink()
     except BaseException:
         # Startup may already have migrated PostgreSQL. Never restore data here.
         print('<2>Mimir cutover failed. Stopping services for manual recovery; check the database schema.',
@@ -213,5 +239,10 @@ def update(home, check):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='verify a newer release without installing it')
+    parser.add_argument('--can-start', action='store_true', help='systemd application start guard')
+    args = parser.parse_args()
+    home = Path.home() / 'rothcold'
+    if args.can_start:
+        sys.exit(0 if can_start(home) else 1)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    update(Path.home() / 'rothcold', parser.parse_args().check)
+    update(home, args.check)

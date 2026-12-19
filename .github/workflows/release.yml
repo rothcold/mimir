@@ -67,6 +67,8 @@ jobs:
             libsqlite3-dev pkg-config binutils
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
             --target wasm32-unknown-unknown
+          # script/pnpm drops RUSTUP_TOOLCHAIN in its isolated build env.
+          rustup default "$RUSTUP_TOOLCHAIN"
           python -m pip install --only-binary=:all: uv==0.13.9
           python -m venv "$HERMES_SOURCE/venv"
           script/uv lock --check --no-build
