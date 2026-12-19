@@ -320,6 +320,40 @@ Updates:
 - `podman-auto-update.timer` pulls new `postgres:17` and `node:26-trixie-slim` images every night and restarts the changed units. It returns to the previous image when the new container does not start. A PostgreSQL restart also restarts the server.
 - The server image uses `debian:trixie-slim`. Rebuild it monthly to get its security fixes: `podman build --pull=always` with the commands in "Deploy a new release".
 
+## Automatic Mimir updates
+
+This optional user timer is separate from Podman's base image updates. Use it only on an existing Debian 13 x86-64 installation with working backup and ledger services. It follows the highest stable `vX.Y.Z` [product release](../README.md#release-a-version) from `rothcold/mimir`, not GitHub's latest-release pointer. It skips drafts, pre-releases and separate Hermes tags. The adapter runs on the user's Gateway. This timer never installs it or restarts a Gateway.
+
+Install Python 3.13 and GitHub CLI 2.106.0 or later with `gh release verify-asset` and `gh attestation verify`. Use the [GitHub CLI Debian repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md). As `rothcold-host`, copy the following files from a reviewed checkout of this version. Do not replace existing Quadlet, origin, pin, backup or secret settings.
+
+```sh
+install -m 0755 ~/host-podman/bin/rothcold-update ~/rothcold/bin/
+install -m 0644 ~/host-podman/systemd/rothcold-update.{timer,service} ~/.config/systemd/user/
+for unit in rothcold-host rothcold-web rothcold-git; do
+    install -Dm 0644 ~/host-podman/update-guard.conf \
+        ~/.config/systemd/user/$unit.service.d/update-guard.conf
+done
+systemctl --user daemon-reload
+```
+
+Create a read-only GitHub token for `rothcold/mimir` with Contents and Attestations read permissions. Store only its value in `~/rothcold/secrets/github-token` (owner `rothcold-host`, mode `0600`). Do not put the value in a unit, environment file or command line. The service passes the systemd credential only to `gh`. Check the backup and preview the update before enabling it:
+
+```sh
+systemctl --user start rothcold-backup.service
+CREDENTIALS_DIRECTORY="$HOME/rothcold/secrets" ~/rothcold/bin/rothcold-update --check
+systemctl --user enable --now rothcold-update.timer
+systemctl --user list-timers rothcold-update.timer
+journalctl --user -u rothcold-update.service -e
+```
+
+The first check is five minutes after the user manager starts, then every 30 minutes with up to two minutes of jitter. For an immediate check and installation, use `systemctl --user start rothcold-update.service`. Stop the timer before manual maintenance. Ensure that no update is running. Never run the installer as root.
+
+Before extraction, the updater checks the installed commit's ancestry, the candidate's membership in `main`, GitHub's immutable release and asset attestations, and the build provenance for the exact repository, workflow, tag and commit. It checks the extracted files against `SHA256SUMS`. A dirty or unrecognized current directory and private handtest downloads are not supported. The first installation must have a `current` link as in section 4.
+
+It builds the new images before taking a blocking backup. A verification, build or backup failure leaves the running version in place. During cutover expect a short outage. The updater keeps `previous`, rotates `current`, and changes only the verified guide digest if pairing is on. It starts the server, which can migrate PostgreSQL, checks readiness, starts Web and the previously active Git entry if present, and checks the Web asset digest on loopback. Old releases and images are not pruned automatically.
+
+A failed cutover stops the application units and emits a critical journal message. Monitor the journal and failed units. `~/rothcold/update-failed` prevents application restarts and further automatic installations. `~/rothcold/update-pending` indicates an interrupted cutover. In either case, stop the timer, check the journal, database schema, release links, image tags and guide digest. Prefer fixing forward. If the schema changed, follow [Restore](#restore) before running an older binary. The updater never restores a database or the deletion ledger. Only after selecting compatible files and data, remove the failure or interruption marker, start the units, verify health and re-enable the timer.
+
 ## Deploy a new release
 
 Build and copy the release as in section 1, then as `rothcold-host`:

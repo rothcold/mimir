@@ -22,7 +22,8 @@ out=dist/host-release/$name
 rm -rf "$out" "$out.tar.gz"
 mkdir -p "$out/web"
 install -m 0755 "$binary" "$out/rothcold-agent"
-install -m 0644 LICENSE host-podman/Containerfile "$out/"
+install -m 0644 LICENSE host-podman/Containerfile host-podman/git/sshd_config "$out/"
+install -m 0644 host-podman/git/Containerfile "$out/Containerfile.git"
 install -m 0644 web/server.mjs web/deployment.mjs web/default-web-config.json "$out/web/"
 # The Hermes connector guide; the Web edge serves it only when web.json enables pairing.
 install -m 0644 hermes-adapter/connect.md "$out/web/connect.md"

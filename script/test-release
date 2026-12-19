@@ -1,0 +1,18 @@
+#!/bin/sh
+# Offline updater checks, plus real release assets when run after script/package-release.
+set -eu
+cd "$(dirname "$0")/.."
+python3 -I -B tests/host/test_release.py
+if [ -d dist/release ]; then
+    cd dist/release
+    sha256sum --check --strict SHA256SUMS
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    tar -xzf mimir-web.tar.gz -C "$scratch"
+    tar -xzf mimir-server-linux-amd64.tar.gz -C "$scratch"
+    cmp "$scratch/rothcold-agent" ../rothcold-agent
+    diff -r "$scratch/web" "../host-release/rothcold-host-$(git rev-parse --short=12 HEAD)/web"
+    git clone --quiet --bare mimir.bundle "$scratch/mimir.git"
+    test "$(git -C "$scratch/mimir.git" rev-parse HEAD)" = "$(cat mimir.bundle.commit)"
+    python3 -I -S ../../script/stage_wheel.py ./*.whl "$scratch/plugins"
+fi

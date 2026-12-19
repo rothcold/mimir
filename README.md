@@ -70,6 +70,23 @@ script/test-gateway
 
 `script/test-noise` is the normal-binary, synthetic server/codec smoke. `script/test-gateway` packages only the allowlisted wheel, hides the owner home, and uses a loopback-only namespace, the typed native fixture client and a fake model. It retains queued restart, FIFO, title modeling/race, attachment-only delivery and slash command/skill checks. Do not replace it with a live-profile run. If port 8766 is occupied, use a separate network namespace for test processes; do not stop the live platform for tests. `SCREENSHOTS=1 script/test` is the full server/adapter and browser regression gate on the supported Linux fixture host. It stages the verified wheel and typed Noise driver in a disposable home for the pinned Python adapter assertions, then invokes `script/test-web` for browser, TLS and workspace isolation checks. See the [regression inventory](docs/README.md#regression-migration-inventory) and [Web fixture guide](docs/noise-web.md#disposable-browser-checks). Use [the native guide](docs/noise-ios.md) for Apple silicon host and disposable simulator tests; they do not imply physical iPhone coverage.
 
+## Release a version
+
+The [release workflow](.github/workflows/release.yml) builds a pull request that changes the release process without publishing it. After review and the release checks, tag a commit on the first-parent history of `main`. Use a new stable `vX.Y.Z` tag. For example, if the approved version is `v1.2.3`:
+
+```sh
+git fetch origin main --tags
+git tag -a v1.2.3 origin/main -m 'Mimir v1.2.3'
+git push origin refs/tags/v1.2.3
+```
+
+Pushing the tag publishes a [GitHub Release](https://github.com/rothcold/mimir/releases) after the Linux build, checks and disposable deployment pass. Keep immutable releases enabled and restrict creation of `v*` tags to release maintainers. The workflow uploads the assets to a draft before publication. If an upload fails, inspect the draft and remove only that unpublished draft before rerunning. Never move a published tag. A correction requires a new version.
+
+- `mimir-web.tar.gz` contains the standalone Node edge and its static assets. `mimir-server-linux-amd64.tar.gz` contains the server and license.
+- `rothcold-host-<12-character commit>.tar.gz` combines both for [Debian 13 x86-64 deployment and automatic updates](host-podman/README.md#automatic-mimir-updates).
+- The `hermes_mimir-*.whl` and [native `mimir.bundle`](docs/hermes-native-plugin.md#install-a-reviewed-generic-build) use the adapter's own version. `mimir.bundle.commit` identifies the plugin revision, not the Mimir source commit. Verify the files for the exact product tag before installing them separately. A product release does not replace the independently approved `hermes-connect-v*` installer or change an existing Gateway.
+- `SHA256SUMS` lists the assets. Use `gh release verify` and `gh release verify-asset` for the tag and each downloaded asset. The workflow also issues GitHub build provenance.
+
 ## Run separately
 
 After building, stage into a fresh release directory you own. `py` is a Python interpreter for staging the adapter only. The platform binary links system SQLite. Keep `LICENSE` alongside the binary. Separately stage `web/server.mjs`, `web/deployment.mjs`, and `web/default-web-config.json` together alongside a copy of the complete `web/dist/` as its `dist/` directory (including `licenses.md`). Run Node 26.14.0 on that `server.mjs` with only web settings; no Node dependencies or build are needed after staging.

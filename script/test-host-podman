@@ -31,7 +31,7 @@ docker build --quiet --tag "$image" - >/dev/null <<'EOF'
 FROM docker.io/library/debian:trixie
 RUN apt-get update && apt-get install --yes --no-install-recommends \
       systemd systemd-sysv dbus dbus-user-session libpam-systemd systemd-container \
-      podman uidmap passt catatonit restic rclone sudo curl socat ca-certificates gnupg \
+      podman uidmap passt catatonit restic rclone sudo curl socat ca-certificates gnupg python3 \
       debian-keyring debian-archive-keyring apt-transport-https \
  && curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg \
  && curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' >/etc/apt/sources.list.d/caddy-stable.list \
@@ -213,6 +213,26 @@ systemctl --user start rothcold-backup.service
 test -f ~/fake-drive/rothcold/ledger/deleted-accounts
 RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password restic snapshots --quiet --tag rothcold | grep -q rothcold
 '
+
+# Cut over a second copy of the verified archive through the real backup and units.
+# Discovery and provenance checks run separately in script/test-release and the publisher.
+as 'python3 -I -' <<'PY'
+import runpy, shutil, tempfile
+from pathlib import Path
+home = Path.home() / 'rothcold'
+releases = home / 'releases'
+old = (releases / 'current').resolve()
+updater = runpy.run_path(str(home / 'bin/rothcold-update'))
+with tempfile.TemporaryDirectory(dir=releases) as directory:
+    stage = Path(directory)
+    root = stage / 'rothcold-host-0123456789ab'
+    shutil.copytree(old, root)
+    updater['deploy'](home, stage, old, root, False)
+    assert (releases / 'previous').resolve() == old
+    assert (releases / 'current').resolve() == releases / root.name
+PY
+login
+web https://mimir.rothcold.me/backends.json | grep -q "$pin"
 
 # Restore on empty volumes (README "Restore").
 as '

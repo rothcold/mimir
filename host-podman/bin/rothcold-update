@@ -1,0 +1,217 @@
+#!/usr/bin/python3 -I
+"""Install a verified Mimir Hosted release as the rootless service user."""
+
+import argparse
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+REPO = 'rothcold/mimir'
+WORKFLOW = f'{REPO}/.github/workflows/release.yml'
+NUMBER = r'(0|[1-9][0-9]*)'
+VERSION = re.compile(rf'v{NUMBER}\.{NUMBER}\.{NUMBER}')
+SYSTEMCTL = ('systemctl', '--user')
+
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
+
+
+def github(*args):
+    env = dict(os.environ, GH_HOST='github.com', GH_REPO=REPO, GH_PROMPT_DISABLED='1')
+    if 'CREDENTIALS_DIRECTORY' in env:
+        token = Path(env['CREDENTIALS_DIRECTORY']) / 'github-token'
+        env['GH_TOKEN'] = token.read_text().strip()
+    return subprocess.check_output(['gh', *args], env=env, text=True)
+
+
+def api(path, *args):
+    return json.loads(github('api', f'repos/{REPO}/{path}', *args))
+
+
+def version(tag):
+    match = VERSION.fullmatch(tag)
+    if not match:
+        raise ValueError('Invalid Mimir release tag')
+    return tuple(map(int, match.groups()))
+
+
+def candidate(current):
+    pages = api('releases?per_page=100', '--paginate', '--slurp')
+    latest = max((item for page in pages for item in page
+                  if not item['draft'] and not item['prerelease'] and VERSION.fullmatch(item['tag_name'])),
+                 key=lambda item: version(item['tag_name']), default=None)
+    if not latest:
+        return None
+    tag = latest['tag_name']
+    installed = current / '.mimir-tag'
+    if installed.exists() and version(tag) <= version(installed.read_text().strip()):
+        return None
+    if not latest.get('immutable'):
+        raise ValueError(f'{tag} is not an immutable release')
+    sha = api(f'commits/{tag}')['sha']
+    if not re.fullmatch('[0-9a-f]{40}', sha):
+        raise ValueError('Invalid release commit')
+    old = current.name.removeprefix('rothcold-host-')
+    if sha.startswith(old):
+        return None
+    # A manual installation may predate the first automated release.
+    if api(f'compare/{old}...{sha}')['status'] != 'ahead':
+        raise ValueError('Release is not a fast-forward of the installed commit')
+    if api(f'compare/{sha}...main')['status'] not in ('ahead', 'identical'):
+        raise ValueError('Release commit is not on main')
+    return tag, sha
+
+
+def download(stage, tag, sha):
+    name = f'rothcold-host-{sha[:12]}'
+    archive = stage / f'{name}.tar.gz'
+    github('release', 'verify', tag)
+    github('release', 'download', tag, '--pattern', archive.name, '--dir', str(stage))
+    github('release', 'verify-asset', tag, str(archive))
+    github('attestation', 'verify', str(archive), '--repo', REPO, '--signer-workflow', WORKFLOW,
+           '--source-ref', f'refs/tags/{tag}', '--source-digest', sha, '--deny-self-hosted-runners')
+    with tarfile.open(archive, 'r:gz') as package:
+        for entry in package:
+            parts = Path(entry.name).parts
+            if not parts or parts[0] != name or '..' in parts or not (entry.isfile() or entry.isdir()):
+                raise ValueError('Unexpected path or entry type in Hosted archive')
+        package.extractall(stage, filter='data')
+    root = stage / name
+    run('sha256sum', '--strict', '--quiet', '--check', 'SHA256SUMS', cwd=root)
+    (root / '.mimir-tag').write_text(tag + '\n')
+    return root
+
+
+def setting(path, key):
+    # Podman env files are literal data, not shell scripts.
+    values = [s.split('=', 1)[1] for s in path.read_text().splitlines() if s.startswith(key + '=')]
+    if len(values) != 1:
+        raise ValueError(f'Expected one {key} in {path.name}')
+    return values[0]
+
+
+def check_web(host, port, root):
+    digest = hashlib.sha256((root / 'web/dist/app.js').read_bytes()).hexdigest()
+    for _ in range(30):
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+        try:
+            connection.request('GET', '/release.json', headers={'Host': host})
+            response = connection.getresponse()
+            if response.status == 200 and json.loads(response.read())['assets']['/app.js'] == f'/assets/{digest}/app.js':
+                return
+        except (OSError, http.client.HTTPException):
+            pass  # The Node process may still be starting.
+        finally:
+            connection.close()
+        time.sleep(1)
+    raise RuntimeError('The Web edge did not serve the new release')
+
+
+def deploy(home, stage, current, root, check):
+    releases = home / 'releases'
+    target = releases / root.name
+    if target.exists() or target.is_symlink():
+        raise ValueError(f'{target} already exists; inspect it before updating')
+    web_env = home / 'web.env'
+    origin = urlsplit(setting(web_env, 'ROTHCOLD_WEB_ORIGIN'))
+    port = int(setting(web_env, 'ROTHCOLD_WEB_PORT'))
+    config = home / 'web.json'
+    settings = json.loads(config.read_text())
+    pairing = settings['official'].get('pairing')
+    if pairing:
+        if 'handtestDownloads' in pairing:
+            raise ValueError('Private handtest deployments cannot follow public releases')
+        guide = hashlib.sha256((root / 'web/connect.md').read_bytes()).hexdigest()
+        if pairing['guideSha256'] != guide:
+            pairing['guideSha256'] = guide
+            revised = stage / 'web.json'
+            revised.write_text(json.dumps(settings, indent='\t') + '\n')
+            revised.chmod(config.stat().st_mode & 0o777)
+    if check:
+        print(f'Verified {root.name}; no changes made')
+        return
+
+    units = ['rothcold-host', 'rothcold-web']
+    git_active = subprocess.run((*SYSTEMCTL, 'is-active', '--quiet', 'rothcold-git'), check=False).returncode == 0
+    if git_active or 'ROTHCOLD_HOST_KNOWLEDGE=1' in (home / 'host.env').read_text().splitlines():
+        units.append('rothcold-git')
+    for unit in units:
+        run(*SYSTEMCTL, 'is-active', '--quiet', unit)
+    images = {'rothcold-host': 'Containerfile'}
+    if 'rothcold-git' in units:
+        images['rothcold-git'] = 'Containerfile.git'
+    for image, recipe in images.items():
+        run('podman', 'build', '--tag', f'localhost/{image}:{root.name}', '--file', root / recipe, root)
+    # Snapshot Git through the running host. The backup is a blocking oneshot.
+    run(*SYSTEMCTL, 'start', 'rothcold-backup.service')
+    pending = home / 'update-pending'
+    pending.write_text(f'{current.name} -> {target.name}\n')
+    try:
+        run(*SYSTEMCTL, 'stop', *reversed(units))
+        root.rename(target)
+        for name, directory in [('previous', current), ('current', target)]:
+            link = stage / name
+            link.symlink_to(directory.name)
+            link.replace(releases / name)
+        if (stage / 'web.json').exists():
+            (stage / 'web.json').replace(config)
+        for image in images:
+            run('podman', 'tag', f'localhost/{image}:{target.name}', f'localhost/{image}:current')
+        run(*SYSTEMCTL, 'start', 'rothcold-host')
+        run('podman', 'healthcheck', 'run', 'rothcold-host')
+        run(*SYSTEMCTL, 'start', *units[1:])
+        check_web(origin.netloc, port, target)
+        for unit in units:
+            run(*SYSTEMCTL, 'is-active', '--quiet', unit)
+        pending.unlink()
+    except BaseException:
+        # Startup may already have migrated PostgreSQL. Never restore data here.
+        print('<2>Mimir cutover failed. Stopping services for manual recovery; check the database schema.',
+              file=sys.stderr, flush=True)
+        try:
+            pending.replace(home / 'update-failed')
+        finally:
+            run(*SYSTEMCTL, 'stop', *reversed(units))
+        raise
+
+
+def update(home, check):
+    with (home / 'update.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if (home / 'update-failed').exists() or (home / 'update-pending').exists():
+            raise RuntimeError('Previous cutover failed or was interrupted; manual recovery required')
+        releases = home / 'releases'
+        current = (releases / 'current').resolve(strict=True)
+        if current.parent != releases.resolve() or not re.fullmatch('rothcold-host-[0-9a-f]{12}', current.name):
+            raise ValueError('Expected an installed clean script/host-release build')
+        release = candidate(current)
+        if not release:
+            print('No newer stable Mimir release')
+            return
+        tag, sha = release
+        print(f'Checking Mimir {tag} ({sha})', flush=True)
+        with tempfile.TemporaryDirectory(dir=releases) as temporary:
+            stage = Path(temporary)
+            root = download(stage, tag, sha)
+            deploy(home, stage, current, root, check)
+        if not check:
+            print(f'Installed Mimir {tag} ({sha})')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='verify a newer release without installing it')
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    update(Path.home() / 'rothcold', parser.parse_args().check)

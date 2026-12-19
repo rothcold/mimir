@@ -1,0 +1,150 @@
+name: Mimir release
+
+'on':
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - script/host-release
+      - script/package-release
+      - script/test-release
+      - script/test-host-podman
+      - script/build
+      - script/build-hermes-plugin
+      - host-podman/**
+      - tests/host/test_release.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      HERMES_SOURCE: ${{ github.workspace }}/.tools/hermes-qualified
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a stable tag on the main history
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          n='(0|[1-9][0-9]*)'
+          version="^v${n}[.]${n}[.]${n}$"
+          [[ $GITHUB_REF_NAME =~ $version ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          git rev-list --first-parent origin/main | grep -Fx "$GITHUB_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: caafe5389ae585ef77387a962aee05b1bcf17029
+          path: .tools/hermes-qualified
+          persist-credentials: false
+      - name: Prepare the build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libsqlite3-dev pkg-config binutils
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
+            --target wasm32-unknown-unknown
+          python -m pip install --only-binary=:all: uv==0.13.9
+          python -m venv "$HERMES_SOURCE/venv"
+          script/uv lock --check --no-build
+      - name: Build and verify Server, Adapter and Web
+        run: |
+          script/build
+          script/host-release
+          script/pnpm typecheck
+          script/pnpm test
+          cargo test --locked --manifest-path server/Cargo.toml \
+            --lib --bin rothcold-agent
+          script/package-release
+          script/test-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mimir-release
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
+
+  deployment:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: mimir-release
+          path: dist/release
+      - name: Exercise the release in a disposable Debian 13 host
+        run: |
+          export ROTHCOLD_HOST_RELEASE
+          ROTHCOLD_HOST_RELEASE=$(realpath dist/release/rothcold-host-*.tar.gz)
+          script/test-host-podman
+
+  publish:
+    needs: deployment
+    if: github.event_name == 'push' && github.repository == 'rothcold/mimir'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: mimir-release
+          path: release
+          digest-mismatch: error
+      - name: Check the tag and the transferred files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref="repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME"
+          test "$(gh api "$ref" --jq .sha)" = "$GITHUB_SHA"
+          cd release
+          sha256sum --strict --check SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*
+          create-storage-record: false
+      - name: Upload all assets before publishing the immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          gh release create "$tag" release/* --verify-tag --draft \
+            --target "$GITHUB_SHA" --title "Mimir $tag" --generate-notes
+          gh release edit "$tag" --draft=false --verify-tag
+          gh release verify "$tag"
+          for asset in release/*; do
+            gh release verify-asset "$tag" "$asset"
+          done
