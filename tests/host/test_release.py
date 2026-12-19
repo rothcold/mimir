@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-UPDATE = runpy.run_path('host-podman/bin/rothcold-update')['update']
+UPDATE = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'host-podman/bin/rothcold-update'))['update']
 SHA = 'b' * 40
 NAME = f'rothcold-host-{SHA[:12]}'
 TAG = 'v1.10.0'
