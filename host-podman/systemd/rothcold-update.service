@@ -1,0 +1,9 @@
+[Unit]
+Description=Verify and install a stable Mimir Hosted release
+ConditionPathExists=!%h/rothcold/update-failed
+
+[Service]
+Type=oneshot
+LoadCredential=github-token:%h/rothcold/secrets/github-token
+ExecStart=%h/rothcold/bin/rothcold-update
+TimeoutStartSec=1h

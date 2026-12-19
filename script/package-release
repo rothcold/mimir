@@ -1,0 +1,35 @@
+#!/bin/sh
+# Publish only the reviewed outputs of script/build and script/host-release.
+set -eu
+cd "$(dirname "$0")/.."
+git diff --quiet HEAD -- || { echo 'Release requires a clean checkout' >&2; exit 1; }
+revision=$(git rev-parse --short=12 HEAD)
+archive=dist/host-release/mimir-host-$revision.tar.gz
+out=dist/release
+stage=$(mktemp -d dist/release.XXXXXXXX)
+trap 'rm -rf "$stage"' EXIT
+
+tar -C "$stage" -xzf "$archive"
+root=$stage/rothcold-host-$revision
+(cd "$root" && sha256sum --strict --check --quiet SHA256SUMS)
+file "$root/rothcold-agent" | grep -q 'ELF 64-bit LSB .*x86-64' || {
+    echo 'Expected a Linux x86-64 server' >&2; exit 1
+}
+cmp dist/rothcold-agent "$root/rothcold-agent"
+for file in web/dist/index.html web/dist/app.js web/dist/licenses.md web/connect.md \
+    web/server.mjs web/deployment.mjs web/default-web-config.json Containerfile.git sshd_config; do
+    test -s "$root/$file"
+done
+
+mkdir "$stage/assets"
+cp "$archive" "$stage/assets/"
+tar -C "$root" -czf "$stage/assets/mimir-web.tar.gz" web LICENSE
+tar -C "$root" -czf "$stage/assets/mimir-server-linux-amd64.tar.gz" rothcold-agent LICENSE
+set -- dist/*.whl
+test "$#" -eq 1
+script/build-hermes-plugin "$1" "$stage/mimir.bundle" > "$stage/assets/mimir.bundle.commit"
+cmp dist/mimir.bundle "$stage/mimir.bundle"
+cp "$1" dist/mimir.bundle "$stage/assets/"
+(cd "$stage/assets" && sha256sum ./* > SHA256SUMS && sha256sum --strict --check SHA256SUMS)
+rm -rf "$out"
+mv "$stage/assets" "$out"
