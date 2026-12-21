@@ -1,5 +1,8 @@
 [Unit]
 Description=Rothcold nightly backup
+# Keep the snapshot taken before a Mimir update until manual recovery.
+ConditionPathExists=!%h/rothcold/update-failed
+ConditionPathExists=!%h/rothcold/update-pending
 
 [Service]
 Type=oneshot

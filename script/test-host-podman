@@ -23,7 +23,9 @@ scratch=$(mktemp -d)
 trap cleanup EXIT INT TERM
 
 archive=${ROTHCOLD_HOST_RELEASE:-$(script/host-release | tail -1)}
-release=$(basename "$archive" .tar.gz)
+archive_name=$(basename "$archive")
+release=${archive_name%.tar.gz}
+case $release in mimir-host-*) release=rothcold-host-${release#mimir-host-} ;; esac
 cargo build --locked --release --manifest-path server/Cargo.toml --target-dir server/target --example noise-fixture
 fixture=server/target/release/examples/noise-fixture
 
@@ -31,7 +33,7 @@ docker build --quiet --tag "$image" - >/dev/null <<'EOF'
 FROM docker.io/library/debian:trixie
 RUN apt-get update && apt-get install --yes --no-install-recommends \
       systemd systemd-sysv dbus dbus-user-session libpam-systemd systemd-container \
-      podman uidmap passt catatonit restic rclone sudo curl socat ca-certificates gnupg \
+      podman uidmap passt catatonit restic rclone sudo curl socat ca-certificates gnupg python3 \
       debian-keyring debian-archive-keyring apt-transport-https \
  && curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg \
  && curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' >/etc/apt/sources.list.d/caddy-stable.list \
@@ -64,18 +66,21 @@ as() {
 
 # Step: copy the deployment files and the release (README "Install the files").
 docker cp host-podman "$box:/home/$user/host-podman"
-docker cp "$archive" "$box:/home/$user/$release.tar.gz"
+docker cp "$archive" "$box:/home/$user/$archive_name"
 root chown -R "$user:$user" "/home/$user"
 as "
 mkdir -p ~/rothcold/releases ~/rothcold/secrets ~/.config/containers/systemd ~/.config/systemd/user
 chmod 700 ~/rothcold ~/rothcold/secrets
-tar -C ~/rothcold/releases -xzf ~/$release.tar.gz
+tar -C ~/rothcold/releases -xzf ~/$archive_name
 cd ~/rothcold/releases/$release && sha256sum --quiet -c SHA256SUMS
 ln -sfn $release ~/rothcold/releases/current
 ln -sfn $release ~/rothcold/releases/previous
 cp -R ~/host-podman/bin ~/host-podman/postgres-init ~/rothcold/
 cp ~/host-podman/quadlet/* ~/.config/containers/systemd/
 cp ~/host-podman/systemd/* ~/.config/systemd/user/
+for unit in rothcold-host rothcold-web rothcold-git; do
+    install -Dm 0644 ~/host-podman/update-guard.conf ~/.config/systemd/user/\$unit.service.d/update-guard.conf
+done
 install -m 0600 ~/host-podman/config/host.env.example ~/rothcold/host.env
 install -m 0600 ~/host-podman/config/web.env.example ~/rothcold/web.env
 install -m 0600 ~/host-podman/config/backup.env.example ~/rothcold/backup.env
@@ -213,6 +218,38 @@ systemctl --user start rothcold-backup.service
 test -f ~/fake-drive/rothcold/ledger/deleted-accounts
 RESTIC_PASSWORD_FILE=~/rothcold/secrets/restic-password restic snapshots --quiet --tag rothcold | grep -q rothcold
 '
+
+# A cutover interrupted before startup must not resume on its own, and the nightly
+# backup must not replace the snapshot taken before it.
+as '
+systemctl --user stop rothcold-web rothcold-host
+touch ~/rothcold/update-pending
+systemctl --user start rothcold-host rothcold-web rothcold-backup.service
+if systemctl --user is-active --quiet rothcold-host rothcold-web; then exit 1; fi
+[ "$(systemctl --user show -P ConditionResult rothcold-backup.service)" = no ]
+rm ~/rothcold/update-pending
+systemctl --user start rothcold-host rothcold-web
+'
+
+# Cut over a second copy of the verified archive through the real backup and units.
+# Discovery and provenance checks run separately in script/test-release and the publisher.
+as 'python3 -I -' <<'PY'
+import runpy, shutil, tempfile
+from pathlib import Path
+home = Path.home() / 'rothcold'
+releases = home / 'releases'
+old = (releases / 'current').resolve()
+updater = runpy.run_path(str(home / 'bin/rothcold-update'))
+with tempfile.TemporaryDirectory(dir=releases) as directory:
+    stage = Path(directory)
+    root = stage / 'rothcold-host-0123456789ab'
+    shutil.copytree(old, root)
+    updater['deploy'](home, stage, old, root, False)
+    assert (releases / 'previous').resolve() == old
+    assert (releases / 'current').resolve() == releases / root.name
+PY
+login
+web https://mimir.rothcold.me/backends.json | grep -q "$pin"
 
 # Restore on empty volumes (README "Restore").
 as '
