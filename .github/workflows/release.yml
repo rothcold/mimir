@@ -146,7 +146,30 @@ jobs:
           gh release create "$tag" release/* --verify-tag --draft \
             --target "$GITHUB_SHA" --title "Mimir $tag" --generate-notes
           gh release edit "$tag" --draft=false --verify-tag
-          gh release verify "$tag"
+      - name: Verify the published release and its assets
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          # The tag attestation can take time to appear after publication.
+          verify_when_ready() {
+            local output
+            until output=$(gh release "$@" 2>&1); do
+              printf '%s\n' "$output" >&2
+              case "$output" in
+                *"no attestations for tag $tag ("*|\
+                *"no attestations found for tag $tag ("*) sleep 5 ;;
+                *) return 1 ;;
+              esac
+            done
+            printf '%s\n' "$output"
+          }
+
+          verify_when_ready verify "$tag"
           for asset in release/*; do
-            gh release verify-asset "$tag" "$asset"
+            verify_when_ready verify-asset "$tag" "$asset"
           done
