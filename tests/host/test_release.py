@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +21,48 @@ TAG = 'v1.10.0'
 
 def release(tag, **flags):
     return {'tag_name': tag, 'draft': False, 'prerelease': False, 'immutable': True, **flags}
+
+
+class PublishTest(unittest.TestCase):
+    def verify(self, *errors, success=True):
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/release.yml').read_text()
+        step = workflow.split('- name: Verify the published release and its assets\n', 1)[1].split('\n      - ', 1)[0]
+        settings, script = step.split('run: |\n', 1)
+        self.assertIn('timeout-minutes: 2\n', settings)
+        # Each gh invocation consumes one response. An empty line or EOF means success.
+        stubs = '''
+gh() {
+    echo "$*" >> calls
+    local error
+    IFS= read -r error || return 0
+    if [[ -n $error ]]; then echo "$error" >&2; return 1; fi
+}
+sleep() { echo "sleep $*" >> calls; }
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'release').mkdir()
+            for name in ('a', 'b'):
+                (root / 'release' / name).touch()
+            result = subprocess.run(['bash', '-c', stubs + textwrap.dedent(script)], cwd=root,
+                                    env={'GITHUB_REF_NAME': TAG}, input=''.join(e + '\n' for e in errors),
+                                    text=True, capture_output=True, check=False, timeout=5)
+            self.assertEqual(result.returncode == 0, success, result.stderr)
+            return (root / 'calls').read_text().splitlines()
+
+    def test_wait_for_release_and_asset_attestations(self):
+        verify = f'release verify {TAG}'
+        first = f'release verify-asset {TAG} release/a'
+        last = f'release verify-asset {TAG} release/b'
+        self.assertEqual(self.verify(), [verify, first, last])
+        calls = self.verify(f'no attestations for tag {TAG} (sha1:abc)', '',
+                            f'no attestations found for tag {TAG} (sha1:abc)')
+        self.assertEqual(calls, [verify, 'sleep 5', verify, first, 'sleep 5', first, last])
+
+    def test_invalid_attestations_stop_verification(self):
+        self.assertEqual(self.verify('failed to verify attestations', success=False), [f'release verify {TAG}'])
+        self.assertEqual(self.verify('', 'attestation does not contain subject', success=False),
+                         [f'release verify {TAG}', f'release verify-asset {TAG} release/a'])
 
 
 class ReleaseTest(unittest.TestCase):
