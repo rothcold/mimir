@@ -169,7 +169,11 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
     assert_eq!(libraries[0].kind, KnowledgeLibraryKind::Global);
     assert_eq!(libraries[0].head, None);
     let library = libraries[0].id.clone();
-    assert_eq!(libraries[0].clone_url, format!("{GIT_URL}/{library}.git"));
+    assert_eq!(
+        libraries[0].clone_url,
+        format!("{GIT_URL}/{USERNAME}/knowledge-base.git")
+    );
+    let url = libraries[0].clone_url.clone();
 
     // One explicit save is one commit; a lost receipt retried with the same ID is the same.
     let (id, first) = save(None, &library, "版本一\n第二行\n");
@@ -205,7 +209,6 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
         root: temp.path(),
         ssh,
     };
-    let url = format!("{GIT_URL}/{library}.git");
     let out = git.run(temp.path(), &["clone", "--quiet", &url, "copy"])?;
     assert!(
         out.status.success(),
@@ -234,6 +237,12 @@ fn normal_binary_keeps_knowledge_off_by_default_and_serves_one_formal_commit() -
     }
     let pushed = git.run(&copy, &["rev-parse", "HEAD"])?;
     let c2 = String::from_utf8_lossy(&pushed.stdout).trim().to_owned();
+    let by_id = git.run(
+        &copy,
+        &["ls-remote", &format!("{GIT_URL}/{library}.git"), "HEAD"],
+    )?;
+    assert!(by_id.status.success());
+    assert!(String::from_utf8_lossy(&by_id.stdout).starts_with(&c2));
     let Outcome::KnowledgeLibraries { libraries } =
         request(&mut owner, Request::KnowledgeLibraries {})?
     else {

@@ -81,6 +81,13 @@ B 的实测没有运行：本机没有 Docker 和 PostgreSQL，下载的 Postgre
 - 内部事件沿用会话上次的提示，所以收回访问后，下一条人发消息之前的内部事件仍可能带着提示。提示不授予权限；工具调用仍由服务端拒绝。
 - 运行时证明放在 `script/test-host-e2e`（Linux）：真实 Gateway 中提示每次只出现一次，且不进入会话记录。
 
+## 用户的 Git 克隆地址
+
+- `knowledge_libraries` 的 `clone_url` 使用两段路径。标准 SSH 端口示例：`git@mimir.rothcold.me:rothcold/knowledge-base.git` 和 `git@mimir.rothcold.me:rothcold/hermes.git`。非标准端口使用 `ssh://git@mimir.rothcold.me:2222/rothcold/hermes.git`。
+- 用户名区分大小写，不改写。用户名不能安全地用作单个路径段时（例如包含空格、`@` 或 `/`），继续返回 UUID 地址。
+- 全局库保留 `knowledge-base`。Agent 库按建库时的库名生成别名：保留字母和数字，ASCII 字母转小写，其他连续字符用一个 `-` 分隔，空名用 `agent`。同一账号内重名依次加 `-2`、`-3`。PG 010 按创建时间、UUID 的顺序为已有库分配别名。解绑、换绑不改变别名。
+- 旧 UUID 地址继续有效。Agent 集成接口仍返回 UUID 地址，不向 Gateway 新增披露站点用户名。公钥决定账号，别名不授予访问权。
+
 ## D8：Agent 密钥的本机保存和使用
 
 - 算法：Ed25519。adapter 用 `cryptography` 生成密钥。`cryptography==50.0.2` 是固定 Hermes 的核心直接依赖（Hermes `pyproject.toml` 第 117 行），adapter 不需要新依赖，wheel 声明的依赖不变。

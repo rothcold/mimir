@@ -297,7 +297,7 @@ The knowledge base is off by default. Section 4 does not install its Git entry: 
        /etc/mimir-git/ssh_host_ed25519_key.pub >~/rothcold/git_host_keys.pub
    ```
 
-3. In `~/rothcold/host.env`, remove the `#` from the four knowledge lines. `ROTHCOLD_HOST_GIT_URL` is the address that users and Agents clone from.
+3. In `~/rothcold/host.env`, remove the `#` from the four knowledge lines. Set `ROTHCOLD_HOST_GIT_URL` to the public SSH base URL, not a repository path. With port 2222, users copy addresses such as `ssh://git@mimir.rothcold.me:2222/rothcold/hermes.git`. Only if public port 22 routes to the Git entry, use `ssh://git@mimir.rothcold.me` for addresses such as `git@mimir.rothcold.me:rothcold/hermes.git`. This setting does not change the listening port.
 4. In `~/.config/containers/systemd/rothcold-host.container`, remove the `#` from the two knowledge `Volume=` lines.
 5. Run `systemctl --user daemon-reload && systemctl --user restart rothcold-host && systemctl --user start rothcold-git`. The server log must show `Mimir hosted Git entry listening on`.
 

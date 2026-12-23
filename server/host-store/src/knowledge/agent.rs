@@ -171,9 +171,10 @@ pub(crate) fn apply_pair_choice(
         None => {
             let name: String = instance.chars().take(80).collect();
             let name = if name.trim().is_empty() { "Agent".to_owned() } else { name };
+            let git_name = super::git_names::for_agent(tx, &name)?;
             tx.execute(
-                "INSERT INTO host_knowledge_libraries (id,kind,name,created_at,binding,bound_generation) VALUES ($1,'agent',$2,$3,$4,$5)",
-                &[&new_id()?, &name, &now(), &binding, &generation],
+                "INSERT INTO host_knowledge_libraries (id,kind,name,created_at,binding,bound_generation,git_name) VALUES ($1,'agent',$2,$3,$4,$5,$6)",
+                &[&new_id()?, &name, &now(), &binding, &generation, &git_name],
             )?;
         }
     }
@@ -192,9 +193,10 @@ pub(crate) fn bind_manual_grant(tx: &mut Transaction<'_>) -> Result<()> {
     if !active || bound(tx, generation)?.is_some() {
         return Ok(());
     }
+    let git_name = super::git_names::for_agent(tx, "Agent")?;
     tx.execute(
-        "INSERT INTO host_knowledge_libraries (id,kind,name,created_at,binding,bound_generation) VALUES ($1,'agent','Agent',$2,$3,$4)",
-        &[&new_id()?, &now(), &new_id()?, &generation],
+        "INSERT INTO host_knowledge_libraries (id,kind,name,created_at,binding,bound_generation,git_name) VALUES ($1,'agent','Agent',$2,$3,$4,$5)",
+        &[&new_id()?, &now(), &new_id()?, &generation, &git_name],
     )?;
     tx.execute(
         "UPDATE host_knowledge_agent SET access=true,access_epoch=access_epoch+1 WHERE singleton",
@@ -346,9 +348,10 @@ impl Store {
                     };
                     let name: String = instance.map_or_else(|| "Agent".to_owned(), |n| n.chars().take(80).collect());
                     let id = new_id()?;
+                    let git_name = super::git_names::for_agent(tx, &name)?;
                     if tx.execute(
-                        "INSERT INTO host_knowledge_libraries (id,kind,name,created_at,binding,bound_generation,upgrade_generation) VALUES ($1,'agent',$2,$3,$4,$5,$5) ON CONFLICT (upgrade_generation) DO NOTHING",
-                        &[&id, &name, &now(), &new_id()?, &generation],
+                        "INSERT INTO host_knowledge_libraries (id,kind,name,created_at,binding,bound_generation,upgrade_generation,git_name) VALUES ($1,'agent',$2,$3,$4,$5,$5,$6) ON CONFLICT (upgrade_generation) DO NOTHING",
+                        &[&id, &name, &now(), &new_id()?, &generation, &git_name],
                     )? == 0
                     {
                         // An earlier run created this generation's library; it was unbound since.

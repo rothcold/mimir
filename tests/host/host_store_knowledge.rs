@@ -9,7 +9,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rothcold_host_store::{
     Enqueue, Error, IntegrationPoll, Store, Upload,
     knowledge::{
-        GitAccess, KeyOwner, LibraryKind, RefUpdate,
+        GitAccess, GitTarget, KeyOwner, LibraryKind, RefUpdate,
         agent::{KEY_RESEND, Registered},
         parse_public_key,
     },
@@ -115,7 +115,7 @@ fn migration_009_adds_knowledge_tables_to_every_workspace_once() -> TestResult {
         .into_iter()
         .map(|r| r.get(0))
         .collect();
-    assert_eq!(versions, [7, 8, 9]);
+    assert_eq!(versions, [7, 8, 9, 10]);
     let schemas: i64 = db
         .query_one(
             "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relname='host_knowledge_libraries' AND n.nspname LIKE 'rothcold_ws_%'",
@@ -124,7 +124,7 @@ fn migration_009_adds_knowledge_tables_to_every_workspace_once() -> TestResult {
         .get(0);
     assert_eq!(schemas, 2);
     // An unknown later version is refused instead of guessed at.
-    db.execute("INSERT INTO rothcold_host.schema_version VALUES (10)", &[])?;
+    db.execute("INSERT INTO rothcold_host.schema_version VALUES (11)", &[])?;
     assert!(matches!(
         Store::new(config.connect(NoTls)?).migrate(),
         Err(Error::Conflict(_))
@@ -202,7 +202,7 @@ fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> Test
             workspace(account)
         ))?;
     }
-    tx.batch_execute("DELETE FROM rothcold_host.schema_version WHERE version=9")?;
+    tx.batch_execute("DELETE FROM rothcold_host.schema_version WHERE version IN (9,10)")?;
     // The fixture has the layout that migrations 001 to 006 and the account column give.
     tx.batch_execute("CREATE SCHEMA v8_reference; SET LOCAL search_path TO v8_reference, pg_temp")?;
     install_legacy(&mut tx, 6)?;
@@ -222,7 +222,7 @@ fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> Test
     // The new binary starts: version 9 reaches both populated workspaces.
     let mut store = Store::new(config.connect(NoTls)?);
     store.migrate()?;
-    assert_eq!(versions(&mut db)?, [7, 8, 9]);
+    assert_eq!(versions(&mut db)?, [7, 8, 9, 10]);
     let schemas: i64 = db
         .query_one(
             "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relname='host_knowledge_libraries' AND n.nspname LIKE 'rothcold_ws_%'",
@@ -275,8 +275,8 @@ fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> Test
             "INSERT INTO rothcold_host.schema_version VALUES (8)",
         ),
         (
-            "INSERT INTO rothcold_host.schema_version VALUES (10)",
-            "DELETE FROM rothcold_host.schema_version WHERE version=10",
+            "INSERT INTO rothcold_host.schema_version VALUES (11)",
+            "DELETE FROM rothcold_host.schema_version WHERE version=11",
         ),
     ] {
         config.connect(NoTls)?.batch_execute(change)?;
@@ -287,7 +287,7 @@ fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> Test
         config.connect(NoTls)?.batch_execute(undo)?;
         assert_eq!(snapshot()?, rows);
     }
-    assert_eq!(versions(&mut config.connect(NoTls)?)?, [7, 8, 9]);
+    assert_eq!(versions(&mut config.connect(NoTls)?)?, [7, 8, 9, 10]);
     assert_eq!(store.history(&a, chat, 0)?.len(), 1);
     Ok(())
 }
@@ -583,11 +583,133 @@ fn git_access_resolves_only_the_keys_own_account_and_follows_removal() -> TestRe
         (access.kind, access.owner, access.prefix.as_str()),
         (LibraryKind::Global, KeyOwner::User, "user")
     );
+    let alias = GitTarget::parse("fixture-a/knowledge-base").ok_or("invalid clone path")?;
+    assert_eq!(store.knowledge_library(&a, own)?.git_target, alias);
+    assert_eq!(
+        store.git_access(id, alias.clone())?.map(|a| a.library),
+        Some(own)
+    );
+    for path in [
+        "fixture-b/knowledge-base",
+        "fixture-a/unknown",
+        "Fixture-a/knowledge-base",
+    ] {
+        assert!(
+            store
+                .git_access(id, GitTarget::parse(path).ok_or("invalid path")?)?
+                .is_none()
+        );
+    }
     assert!(store.git_access(id, other)?.is_none());
     assert!(store.git_access(id, Uuid::new_v4())?.is_none());
     store.remove_knowledge_key(&a, added.id)?;
     assert_eq!(store.git_key(&key)?, None);
     assert!(store.git_access(id, own)?.is_none());
+    assert!(store.git_access(id, alias)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn migration_010_and_new_pairings_keep_clone_names_stable() -> TestResult {
+    let (config, mut store) = database()?;
+    store.create_account("rothcold", PASSWORD)?;
+    store.install_pairing_schema()?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "rothcold", PASSWORD, "owner")?
+        .scope;
+    let mut db = config.connect(NoTls)?;
+    let schema = workspace(scope.account().as_uuid());
+    // An existing v9 workspace can have identically named libraries created in the same second.
+    let global = store.knowledge_libraries(&scope)?[0].id;
+    db.batch_execute(&format!(
+        "ALTER TABLE {schema}.host_knowledge_libraries DROP COLUMN git_name;
+        DELETE FROM rothcold_host.schema_version WHERE version=10"
+    ))?;
+    for (n, name) in [(3, "Hermes"), (2, "Hermes"), (1, "Knowledge Base")] {
+        db.execute(&format!("INSERT INTO {schema}.host_knowledge_libraries (id,kind,name,created_at) VALUES ($1,'agent',$2,1)"), &[&Uuid::from_u128(n), &name])?;
+    }
+    store.migrate()?;
+    let target = |name: &str| GitTarget::Named {
+        username: "rothcold".into(),
+        name: name.into(),
+    };
+    assert_eq!(
+        store.knowledge_library(&scope, global)?.git_target,
+        target("knowledge-base")
+    );
+    for (n, name) in [(1, "knowledge-base-2"), (2, "hermes"), (3, "hermes-2")] {
+        assert_eq!(
+            store
+                .knowledge_library(&scope, Uuid::from_u128(n))?
+                .git_target,
+            target(name)
+        );
+    }
+    let token = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::New),
+        "Hermes",
+    )?;
+    store.connect_integration(&token, false)?;
+    let (new, _) = store
+        .knowledge_agent_context(&token)?
+        .library
+        .ok_or("not bound")?;
+    assert_eq!(
+        store.knowledge_library(&scope, new)?.git_target,
+        target("hermes-3")
+    );
+    let old = Uuid::from_u128(2);
+    let token = pair(
+        &mut store,
+        &scope,
+        &config,
+        Some(KnowledgePairChoice::Existing {
+            id: old.to_string(),
+            replace: true,
+        }),
+        "Different name",
+    )?;
+    store.connect_integration(&token, false)?;
+    store.migrate()?;
+    assert_eq!(
+        store.knowledge_library(&scope, old)?.git_target,
+        target("hermes")
+    );
+    assert_eq!(
+        store.knowledge_library(&scope, new)?.git_target,
+        target("hermes-3")
+    );
+    let connection = store.connect_integration(&token, false)?;
+    let lease = store.authenticate_integration(&token, &connection)?;
+    store.knowledge_hello(&token, Some(&connection))?;
+    let IntegrationPoll::KnowledgeKey(request) = store.poll_integration(&lease)? else {
+        return Err("expected a key request".into());
+    };
+    let key = parse_public_key(KEY, KeyOwner::Agent)?;
+    store.register_agent_key(&token, request.request, &key)?;
+    let id = store.git_key(&key)?.ok_or("no key")?;
+    assert_eq!(
+        store.git_access(id, target("hermes"))?.map(|a| a.library),
+        Some(old)
+    );
+    assert!(store.git_access(id, target("hermes-3"))?.is_none());
+    Ok(())
+}
+
+#[test]
+fn usernames_with_path_separators_keep_uuid_remotes() -> TestResult {
+    let (_config, mut store) = database()?;
+    store.create_account("account/other", PASSWORD)?;
+    store.install_knowledge_schema()?;
+    let scope = store
+        .login_native(&PIN, "account/other", PASSWORD, "owner")?
+        .scope;
+    let library = &store.knowledge_libraries(&scope)?[0];
+    assert_eq!(library.git_target, GitTarget::Id(library.id));
     Ok(())
 }
 
@@ -1033,6 +1155,11 @@ fn pairing_binds_a_library_only_on_activation_and_rotation_revokes_agent_keys() 
     );
     let id = store.git_key(&key)?.ok_or("agent key not found")?;
     assert!(store.git_access(id, first[0].0)?.is_some());
+    let alias = GitTarget::parse("fixture-a/gateway-a").ok_or("invalid clone path")?;
+    assert_eq!(
+        store.git_access(id, alias.clone())?.map(|a| a.library),
+        Some(first[0].0)
+    );
     // The same key cannot also be registered as a user key, and the reply reveals nothing.
     assert_eq!(
         store
@@ -1050,6 +1177,7 @@ fn pairing_binds_a_library_only_on_activation_and_rotation_revokes_agent_keys() 
     let epoch = store.knowledge_agent_context(&token)?.access_epoch;
     store.set_knowledge_access(&scope, &agent.generation, false)?;
     assert!(store.git_access(id, first[0].0)?.is_none());
+    assert!(store.git_access(id, alias.clone())?.is_none());
     assert!(!store.knowledge_agent_context(&token)?.access);
     store.set_knowledge_access(&scope, &agent.generation, true)?;
     assert!(store.git_access(id, first[0].0)?.is_some());
@@ -1097,6 +1225,7 @@ fn pairing_binds_a_library_only_on_activation_and_rotation_revokes_agent_keys() 
     )?;
     store.connect_integration(&replacement, false)?;
     assert!(store.git_access(id, first[0].0)?.is_none());
+    assert!(store.git_access(id, alias)?.is_none());
     assert_eq!(store.git_key(&key)?, None);
     assert!(matches!(
         store.knowledge_agent_context(&token),
