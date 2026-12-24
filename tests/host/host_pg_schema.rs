@@ -49,10 +49,13 @@ pub fn seed_password_account(
     )?;
     tx.execute("UPDATE host_workspace SET account_id=$1 WHERE id", &[&id])?;
     tx.batch_execute("ALTER TABLE host_workspace ALTER COLUMN account_id SET NOT NULL")?;
-    // Every workspace created after `migrate` has the version 9 knowledge tables.
     tx.batch_execute(include_str!(
         "../../server/host-store/migrations/009_knowledge.sql"
     ))?;
+    tx.batch_execute(include_str!(
+        "../../server/host-store/migrations/010_knowledge_git_names.sql"
+    ))?;
+    tx.batch_execute("ALTER TABLE host_knowledge_libraries ALTER COLUMN git_name SET NOT NULL")?;
     tx.execute(&format!("INSERT INTO host_account(singleton,username,salt,verifier) SELECT true,$1,salt,verifier FROM rothcold_ws_{source}.host_account"), &[&username])?;
     tx.commit()?;
     Ok(id)

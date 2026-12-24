@@ -1383,7 +1383,7 @@ fn message_times_migrate_v5_and_project_distinct_idempotent_commits() -> TestRes
     assert_eq!(
         db.query_one("SELECT max(version) FROM rothcold_host.schema_version", &[])?
             .try_get::<_, i32>(0)?,
-        9
+        10
     );
     store.reset_password(PASSWORD)?;
     let scope = store.login_native(&PIN, USER, PASSWORD, "observer")?.scope;

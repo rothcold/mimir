@@ -10,7 +10,7 @@ use crate::host_state::HostedState;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{hmac, rand::SystemRandom};
 use rothcold_host_store::knowledge::{
-    GitAccess, KeyOwner, LibraryKind, RefUpdate, parse_public_key,
+    GitAccess, GitTarget, KeyOwner, LibraryKind, RefUpdate, parse_public_key,
 };
 use std::{
     collections::HashMap,
@@ -176,12 +176,21 @@ impl Knowledge {
         repository(&self.data_dir, account, library)
     }
 
-    pub fn clone_url(&self, library: Uuid) -> String {
-        format!(
-            "{}/{}.git",
-            self.config.clone_base.trim_end_matches('/'),
-            library.hyphenated()
-        )
+    pub fn clone_url(&self, target: impl Into<GitTarget>) -> String {
+        let base = self.config.clone_base.trim_end_matches('/');
+        match target.into() {
+            GitTarget::Id(id) => format!("{base}/{id}.git"),
+            GitTarget::Named { username, name } => {
+                // SCP syntax cannot specify a port. Keep the URI for custom ports and IPv6.
+                let remote = base.trim_start_matches("ssh://");
+                let remote = remote.strip_suffix(":22").unwrap_or(remote);
+                if remote.contains(':') {
+                    format!("{base}/{username}/{name}.git")
+                } else {
+                    format!("{remote}:{username}/{name}.git")
+                }
+            }
+        }
     }
 
     /// Serializes the server's own writes to one library.
@@ -378,14 +387,16 @@ pub struct HostAuthority {
 }
 
 impl HostAuthority {
-    async fn resolve(&self, key: &str, library: Uuid) -> Option<(GitAccess, Repo)> {
+    async fn resolve(&self, key: &str, target: GitTarget) -> Option<(GitAccess, Repo)> {
         let key = Uuid::parse_str(key).ok()?;
         let access = self
             .state
-            .run(move |host| host.store().git_access(key, library))
+            .run(move |host| host.store().git_access(key, target))
             .await
             .ok()??;
-        let repo = self.knowledge.repo(access.account.as_uuid(), library);
+        let repo = self
+            .knowledge
+            .repo(access.account.as_uuid(), access.library);
         repo.init().await.ok()?;
         Some((access, repo))
     }
@@ -427,11 +438,11 @@ impl Authority for HostAuthority {
         Some(id.to_string())
     }
 
-    async fn open(&self, key: &str, library: Uuid, _write: bool) -> Option<Access> {
-        let (access, repo) = self.resolve(key, library).await?;
+    async fn open(&self, key: &str, target: GitTarget, _write: bool) -> Option<Access> {
+        let (access, repo) = self.resolve(key, target).await?;
         Some(Access {
             account: access.account.as_uuid(),
-            library,
+            library: access.library,
             repo: repo.dir().to_owned(),
             policy: policy(&access),
         })
@@ -448,7 +459,10 @@ impl Authority for HostAuthority {
         updates: Vec<Update>,
     ) -> Result<(), &'static str> {
         let library = access.library;
-        let (current, repo) = self.resolve(key, library).await.ok_or("access revoked")?;
+        let (current, repo) = self
+            .resolve(key, library.into())
+            .await
+            .ok_or("access revoked")?;
         if current.account.as_uuid() != access.account
             || repo.dir() != access.repo
             || policy(&current) != access.policy
@@ -479,7 +493,7 @@ impl Authority for HostAuthority {
     }
 
     async fn received(&self, key: &str, access: &Access, updates: Vec<Update>) {
-        let Some((current, repo)) = self.resolve(key, access.library).await else {
+        let Some((current, repo)) = self.resolve(key, access.library.into()).await else {
             return;
         };
         // The receive session holds the library lock from pre-receive through this callback.
@@ -687,6 +701,32 @@ mod tests {
             k.clone_url(library),
             "ssh://git@agent.example:2222/00000000-0000-0000-0000-000000000002.git"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn named_clone_urls_keep_nonstandard_ports() -> Result<(), Box<dyn std::error::Error>> {
+        let mut k = knowledge()?;
+        let target = GitTarget::parse("rothcold/hermes").ok_or("invalid target")?;
+        assert_eq!(
+            k.clone_url(target.clone()),
+            "ssh://git@agent.example:2222/rothcold/hermes.git"
+        );
+        for base in [
+            "ssh://git@mimir.rothcold.me",
+            "ssh://git@mimir.rothcold.me:22",
+        ] {
+            k.config.clone_base = base.into();
+            assert_eq!(
+                k.clone_url(target.clone()),
+                "git@mimir.rothcold.me:rothcold/hermes.git"
+            );
+            let global = GitTarget::parse("rothcold/knowledge-base").ok_or("invalid global")?;
+            assert_eq!(
+                k.clone_url(global),
+                "git@mimir.rothcold.me:rothcold/knowledge-base.git"
+            );
+        }
         Ok(())
     }
 

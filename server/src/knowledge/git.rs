@@ -3,6 +3,7 @@
 //! identity, then runs `git upload-pack` or `git receive-pack` with its own hook and policy.
 use super::hook::{self, Policy, Update};
 use super::repo::isolated;
+use rothcold_host_store::knowledge::GitTarget;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -44,7 +45,7 @@ pub trait Authority: Send + Sync + 'static {
     fn open(
         &self,
         key: &str,
-        library: Uuid,
+        target: GitTarget,
         write: bool,
     ) -> impl Future<Output = Option<Access>> + Send;
     /// Shared with editor writes, decisions and online snapshots.
@@ -251,10 +252,10 @@ impl<A: Authority> Service<A> {
             let _ = writeln!(stderr, "Mimir: {message}");
             128
         };
-        let Some((write, library)) = parse_command(command) else {
+        let Some((write, target)) = parse_command(command) else {
             return fail("only git clone, fetch and push are available");
         };
-        let Some(access) = self.authority.open(key, library, write).await else {
+        let Some(access) = self.authority.open(key, target, write).await else {
             return fail("repository not found");
         };
         let Some(_slot) = self.slot(access.account, key) else {
@@ -391,8 +392,8 @@ pub fn disk_usage(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// `git-upload-pack '/<library>.git'` or `git-receive-pack '<library>'`, as sent by OpenSSH.
-pub fn parse_command(command: &str) -> Option<(bool, Uuid)> {
+/// `git-upload-pack '/<username>/<name>.git'` or `git-receive-pack '<uuid>'`, as sent by OpenSSH.
+pub fn parse_command(command: &str) -> Option<(bool, GitTarget)> {
     let (service, argument) = command.split_once(' ')?;
     let write = match service {
         "git-upload-pack" => false,
@@ -402,9 +403,8 @@ pub fn parse_command(command: &str) -> Option<(bool, Uuid)> {
     let argument = argument.strip_prefix('\'')?.strip_suffix('\'')?;
     let argument = argument.strip_prefix('/').unwrap_or(argument);
     let argument = argument.strip_suffix('/').unwrap_or(argument);
-    let id = argument.strip_suffix(".git").unwrap_or(argument);
-    let library = Uuid::parse_str(id).ok()?;
-    (library.hyphenated().to_string() == id).then_some((write, library))
+    let path = argument.strip_suffix(".git").unwrap_or(argument);
+    Some((write, GitTarget::parse(path)?))
 }
 
 async fn receive(stream: &UnixStream) -> io::Result<(Message, Vec<OwnedFd>)> {
@@ -585,7 +585,7 @@ async fn ask(socket: &Path, message: Message) -> io::Result<Reply> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Access, Authority, Service, Update, parse_command};
+    use super::{Access, Authority, GitTarget, Service, Update, parse_command};
     use std::{future::Future, path::PathBuf};
     use uuid::Uuid;
 
@@ -596,7 +596,7 @@ mod tests {
             None
         }
 
-        async fn open(&self, _key: &str, _library: Uuid, _write: bool) -> Option<Access> {
+        async fn open(&self, _key: &str, _target: GitTarget, _write: bool) -> Option<Access> {
             None
         }
 
@@ -675,14 +675,26 @@ mod tests {
     }
 
     #[test]
-    fn only_git_transport_commands_for_a_library_id_are_served() {
+    fn only_git_transport_commands_for_a_library_id_or_name_are_served() {
         let id = Uuid::nil();
         for (command, write) in [
             (format!("git-upload-pack '/{id}.git'"), false),
             (format!("git-receive-pack '{id}.git'"), true),
             (format!("git-upload-pack '/{id}'"), false),
         ] {
-            assert_eq!(parse_command(&command), Some((write, id)));
+            assert_eq!(parse_command(&command), Some((write, GitTarget::Id(id))));
+        }
+        for (command, write) in [
+            ("git-upload-pack '/rothcold/knowledge-base.git'", false),
+            ("git-receive-pack 'rothcold/knowledge-base.git'", true),
+            ("git-upload-pack 'rothcold/knowledge-base'", false),
+            ("git-receive-pack '/rothcold/knowledge-base.git/'", true),
+        ] {
+            let target = GitTarget::Named {
+                username: "rothcold".into(),
+                name: "knowledge-base".into(),
+            };
+            assert_eq!(parse_command(command), Some((write, target)));
         }
         for command in [
             format!("git-upload-archive '/{id}.git'"),
@@ -690,6 +702,15 @@ mod tests {
             format!("git-upload-pack /{id}.git"),
             format!("git-upload-pack '/../{id}.git'"),
             format!("git-upload-pack '/{}.git'", id.simple()),
+            "git-upload-pack '//rothcold/knowledge-base.git'".to_owned(),
+            "git-upload-pack 'rothcold//knowledge-base.git'".to_owned(),
+            "git-upload-pack 'rothcold/knowledge-base.git//'".to_owned(),
+            "git-upload-pack 'rothcold/knowledge-base/extra.git'".to_owned(),
+            "git-upload-pack 'rothcold/../knowledge-base.git'".to_owned(),
+            "git-upload-pack 'rothcold/..'".to_owned(),
+            "git-upload-pack 'rothcold/.git'".to_owned(),
+            "git-upload-pack 'rothcold/knowledge-base.git' 'extra'".to_owned(),
+            "git-receive-pack 'rothcold/knowledge-base.git'; id".to_owned(),
             "sh -c id".to_owned(),
             String::new(),
         ] {

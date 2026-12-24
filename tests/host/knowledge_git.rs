@@ -6,6 +6,7 @@ use rothcold_agent::knowledge::{
     hook::{LibraryKind, Policy, Pusher, Update},
     repo::Repo,
 };
+use rothcold_host_store::knowledge::GitTarget;
 use std::{
     collections::HashMap,
     os::unix::fs::PermissionsExt,
@@ -30,6 +31,7 @@ struct Library {
 #[derive(Default)]
 struct Fixture {
     libraries: HashMap<Uuid, Library>,
+    aliases: HashMap<(String, String), Uuid>,
     /// Real OpenSSH public keys (base64 blob) and the fixture key name they stand for.
     openssh: Mutex<HashMap<String, &'static str>>,
     revoked: AtomicBool,
@@ -60,8 +62,12 @@ impl Authority for Shared {
         identity(key).map(|_| key.to_owned())
     }
 
-    async fn open(&self, key: &str, library: Uuid, _write: bool) -> Option<Access> {
+    async fn open(&self, key: &str, target: GitTarget, _write: bool) -> Option<Access> {
         let (account, pusher, id) = identity(key)?;
+        let library = match target {
+            GitTarget::Id(id) => id,
+            GitTarget::Named { username, name } => *self.0.aliases.get(&(username, name))?,
+        };
         let found = self.0.libraries.get(&library)?;
         if found.account != account || self.0.revoked.load(Ordering::SeqCst) {
             return None;
@@ -148,6 +154,11 @@ impl Harness {
         let agent_library = make(ACCOUNT, LibraryKind::Agent, Some("a1")).await?;
         let other_agent_library = make(ACCOUNT, LibraryKind::Agent, Some("a0")).await?;
         let stranger_library = make(OTHER_ACCOUNT, LibraryKind::Global, None).await?;
+        for (username, library) in [("rothcold", global), ("stranger", stranger_library)] {
+            fixture
+                .aliases
+                .insert((username.into(), "knowledge-base".into()), library);
+        }
         let fixture = Arc::new(fixture);
         // Keep the socket path short for macOS sockaddr_un.
         let socket = PathBuf::from(format!("/tmp/mimir-kb-{}.sock", Uuid::new_v4().simple()));
@@ -202,7 +213,7 @@ impl Harness {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_SSH_COMMAND", &self.ssh)
-            .env("GIT_SSH_VARIANT", "simple")
+            .env("GIT_SSH_VARIANT", "ssh")
             .env("MIMIR_TEST_KEY", key)
             .env("GIT_AUTHOR_NAME", "Synthetic")
             .env("GIT_AUTHOR_EMAIL", "synthetic@example.invalid")
@@ -339,6 +350,42 @@ async fn create_empty_commits(h: &Harness, work: &Path, count: usize) -> Test {
     let status = child.wait()?;
     if !status.success() {
         return Err("git fast-import failed".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn scp_and_ssh_aliases_share_the_uuid_repository_and_enforce_ownership() -> Test {
+    let h = Harness::start().await?;
+    let scp = "git@fixture.invalid:rothcold/knowledge-base.git";
+    let ssh = "ssh://git@fixture.invalid:2222/rothcold/knowledge-base.git";
+    let work = h.clone("user-key", h.global, "work").await?;
+    write(&work, "notes.md", b"same repository\n")?;
+    commit(&h, &work, "notes").await?;
+    let push = h.git(&work, "user-key", &["push", scp, "main"]).await?;
+    assert!(push.status.success(), "{}", stderr(&push));
+
+    let clone = h.git(&h.root, "user-key", &["clone", ssh, "named"]).await?;
+    assert!(clone.status.success(), "{}", stderr(&clone));
+    let by_id = h.clone("user-key", h.global, "by-id").await?;
+    for dir in [h.root.join("named"), by_id] {
+        assert_eq!(std::fs::read(dir.join("notes.md"))?, b"same repository\n");
+    }
+    for (key, url) in [
+        ("stranger-key", scp),
+        (
+            "user-key",
+            "git@fixture.invalid:stranger/knowledge-base.git",
+        ),
+        ("user-key", "git@fixture.invalid:rothcold/missing.git"),
+    ] {
+        let out = h.git(&h.root, key, &["ls-remote", url]).await?;
+        assert!(!out.status.success(), "{url}");
+        assert!(
+            stderr(&out).contains("Mimir: repository not found"),
+            "{}",
+            stderr(&out)
+        );
     }
     Ok(())
 }
@@ -929,7 +976,7 @@ async fn real_openssh_runs_git_auth_and_the_forced_command() -> Test {
         h.root.join("user_key").display(),
         known.display()
     );
-    let url = format!("ssh://{user}@127.0.0.1:{port}/{}.git", h.global);
+    let url = format!("ssh://{user}@127.0.0.1:{port}/rothcold/knowledge-base.git");
     let run = |args: Vec<String>, cwd: PathBuf| {
         let ssh_command = ssh_command.clone();
         let home = h.root.clone();
@@ -990,7 +1037,11 @@ async fn real_openssh_runs_git_auth_and_the_forced_command() -> Test {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    assert!(h.head(h.global).is_some());
+    let head = h.head(h.global).ok_or("missing global head")?;
+    let legacy = format!("ssh://{user}@127.0.0.1:{port}/{}.git", h.global);
+    let out = run(vec!["ls-remote".into(), legacy, "HEAD".into()], copy).await??;
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with(&head));
     // An unregistered key is refused by OpenSSH itself.
     keygen(&h.root.join("other_key"))?;
     let refused = format!(

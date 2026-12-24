@@ -9,6 +9,9 @@ use uuid::Uuid;
 
 pub mod agent;
 pub mod backup;
+mod git_names;
+pub use git_names::GitTarget;
+pub(crate) use git_names::migrate_git_names;
 
 pub const MAX_USER_KEYS: i64 = 10;
 pub const MAX_OPEN_CONFLICTS: i64 = 20;
@@ -30,6 +33,7 @@ pub struct Library {
     pub id: Uuid,
     pub kind: LibraryKind,
     pub name: String,
+    pub git_target: GitTarget,
     pub created_at: i64,
     /// The Agent identity bound to this library by the current grant.
     pub binding: Option<Uuid>,
@@ -775,7 +779,11 @@ impl Store {
 
     /// Resolves a Git key's current access to one library. A missing library, another
     /// account's library and a revoked or unbound key all give `None`.
-    pub fn git_access(&mut self, key: Uuid, library: Uuid) -> Result<Option<GitAccess>> {
+    pub fn git_access(
+        &mut self,
+        key: Uuid,
+        target: impl Into<GitTarget>,
+    ) -> Result<Option<GitAccess>> {
         self.knowledge_enabled()?;
         let Some((account, owner, generation, binding)) = self.control(|tx| {
             Ok(tx
@@ -792,6 +800,17 @@ impl Store {
             return Ok(None);
         };
         match self.transaction(account, |tx| {
+            // The public key selected this workspace. A username can only narrow the lookup.
+            let library = match target.into() {
+                GitTarget::Id(id) => id,
+                GitTarget::Named { username, name } => {
+                    let Some(row) = tx.query_opt(
+                        "SELECT l.id FROM host_knowledge_libraries l, host_account a WHERE a.singleton AND a.username=$1 AND l.git_name=$2",
+                        &[&username, &name],
+                    )? else { return Ok(None); };
+                    row.get(0)
+                }
+            };
             let Some(found) = libraries(tx, Some(library))?.into_iter().next() else {
                 return Ok(None);
             };
@@ -949,8 +968,8 @@ pub(crate) fn ensure_global(tx: &mut Transaction<'_>) -> Result<Uuid> {
     }
     let id = new_id()?;
     tx.execute(
-        "INSERT INTO host_knowledge_libraries (id,kind,name,created_at) VALUES ($1,'global',$2,$3)",
-        &[&id, &GLOBAL_NAME, &now()],
+        "INSERT INTO host_knowledge_libraries (id,kind,name,created_at,git_name) VALUES ($1,'global',$2,$3,$4)",
+        &[&id, &GLOBAL_NAME, &now(), &git_names::GLOBAL],
     )?;
     Ok(id)
 }
@@ -958,9 +977,10 @@ pub(crate) fn ensure_global(tx: &mut Transaction<'_>) -> Result<Uuid> {
 fn libraries(tx: &mut Transaction<'_>, only: Option<Uuid>) -> Result<Vec<Library>> {
     Ok(tx
         .query(
-            "SELECT l.id,l.kind,l.name,l.created_at,CASE WHEN i.verifier IS NOT NULL AND l.bound_generation=i.generation THEN l.binding END AS binding
-               FROM host_knowledge_libraries l, host_integration i
-              WHERE i.singleton AND ($1::uuid IS NULL OR l.id=$1)
+            "SELECT l.id,l.kind,l.name,l.created_at,CASE WHEN i.verifier IS NOT NULL AND l.bound_generation=i.generation THEN l.binding END AS binding,
+                    a.username,l.git_name
+               FROM host_knowledge_libraries l, host_integration i, host_account a
+              WHERE i.singleton AND a.singleton AND ($1::uuid IS NULL OR l.id=$1)
               ORDER BY l.kind='agent', l.created_at, l.id",
             &[&only],
         )?
@@ -971,6 +991,7 @@ fn libraries(tx: &mut Transaction<'_>, only: Option<Uuid>) -> Result<Vec<Library
             name: row.get(2),
             created_at: row.get(3),
             binding: row.get(4),
+            git_target: GitTarget::named(row.get(5), row.get(6)).unwrap_or_else(|| GitTarget::Id(row.get(0))),
         })
         .collect())
 }

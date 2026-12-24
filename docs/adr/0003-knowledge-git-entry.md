@@ -33,7 +33,7 @@ PRD 用公钥识别用户和 Agent，所以用 SSH 传输。比较四个选项�
 1. 新容器 `rothcold-git` 使用 Debian trixie 的 `openssh-server`，以非 root 用户运行，所有客户端都以 `git@` 登录。它只监听 TCP 端口 2222；不挂数据卷，不连 PostgreSQL，不保存仓库。Caddy 不能转发 SSH，所以这个端口直接对公网开放。
 2. `AuthorizedKeysCommand` 调用 `rothcold-agent git-auth <type> <key>`，经新的私有 Unix socket 询问服务端。服务端查全站公钥表（D8）。已登记的公钥得到一行 `restrict,command="rothcold-agent git-serve <key-id>" <key>`；未登记的公钥得到空结果。
 3. `git-serve` 把 `SSH_ORIGINAL_COMMAND` 和标准输入输出转给服务端。服务端每次重新检查当前身份、库和读写权限，然后在服务端容器中启动 `git upload-pack` 或 `git receive-pack`。服务端镜像增加 Debian `git` 包。
-4. clone 地址是 `ssh://git@<主机>:<端口>/<库 UUID>.git`，不含凭据。路径只给出库 ID；账号和权限只由公钥身份决定，不从路径推出。库不存在和无权访问返回同一个结果。
+4. 用户复制的地址为 `git@<主机>:<用户名>/<库别名>.git`，非标准端口或 IPv6 使用 `ssh://git@<主机>:<端口>/<用户名>/<库别名>.git`。保留原来的 UUID 地址。先用公钥确定账号，再在该账号内精确匹配用户名和库别名。路径不能选择账号、数据库 schema 或磁盘目录。仍按库 UUID 和当前授权检查权限；库不存在和无权访问返回同一个结果。
 5. 撤销：每条 SSH 命令（包括 ControlMaster 复用连接上的新命令）和每次 pre-receive 都回服务端重查。正在传输的 fetch 可以结束；下一次操作被拒绝，符合 PRD「下一次操作」的要求。
 6. 限流：sshd 的 `MaxStartups`、`MaxSessions`、`LoginGraceTime`，加服务端按账号的并发和速率限制（D12）。
 7. 日志：sshd 只记连接、公钥指纹和结果；服务端只记库、动作、结果和提交号，不记正文。

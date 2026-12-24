@@ -83,10 +83,11 @@ impl Store {
         match versions.as_slice() {
             [7] => {
                 tx.batch_execute(include_str!("../migrations/008_device_activity.sql"))?;
-                migrate_knowledge(&mut tx)?;
+                migrate_knowledge(&mut tx, 8)?;
             }
-            [7, 8] => migrate_knowledge(&mut tx)?,
-            [7, 8, 9] => (),
+            [7, 8] => migrate_knowledge(&mut tx, 8)?,
+            [7, 8, 9] => migrate_knowledge(&mut tx, 9)?,
+            [7, 8, 9, 10] => (),
             _ => return Err(Error::Conflict("Unsupported hosted database schema")),
         }
         install_legacy_guard(&mut tx)?;
@@ -136,8 +137,8 @@ impl Store {
 
 const KNOWLEDGE_MIGRATION: &str = include_str!("../migrations/009_knowledge.sql");
 
-/// Version 9 adds the knowledge tables to every existing workspace schema.
-fn migrate_knowledge(tx: &mut Transaction<'_>) -> Result<()> {
+/// Versions 9 and 10 add the knowledge tables and stable Git names to each workspace.
+fn migrate_knowledge(tx: &mut Transaction<'_>, from: i32) -> Result<()> {
     let accounts = tx
         .query("SELECT id FROM rothcold_host.accounts ORDER BY id", &[])?
         .into_iter()
@@ -145,10 +146,16 @@ fn migrate_knowledge(tx: &mut Transaction<'_>) -> Result<()> {
         .collect::<Vec<_>>();
     for account in accounts {
         workspace_path(tx, account)?;
-        tx.batch_execute(KNOWLEDGE_MIGRATION)?;
+        if from < 9 {
+            tx.batch_execute(KNOWLEDGE_MIGRATION)?;
+        }
+        crate::knowledge::migrate_git_names(tx)?;
     }
     control_path(tx)?;
-    tx.execute("INSERT INTO rothcold_host.schema_version VALUES (9)", &[])?;
+    if from < 9 {
+        tx.execute("INSERT INTO rothcold_host.schema_version VALUES (9)", &[])?;
+    }
+    tx.execute("INSERT INTO rothcold_host.schema_version VALUES (10)", &[])?;
     Ok(())
 }
 
@@ -245,6 +252,7 @@ pub(crate) fn create_workspace(
     }
     bind_workspace(tx, id)?;
     tx.batch_execute(KNOWLEDGE_MIGRATION)?;
+    crate::knowledge::migrate_git_names(tx)?;
     let (salt, verifier) = password.map_or((None, None), |(salt, verifier)| {
         (Some(salt), Some(verifier))
     });

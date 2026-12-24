@@ -481,7 +481,7 @@ impl Ctx<'_> {
             bound: library.binding.is_some(),
             head: head.map(|h| h.to_string()),
             updated_at,
-            clone_url: self.knowledge.clone_url(library.id),
+            clone_url: self.knowledge.clone_url(library.git_target),
         })
     }
 
