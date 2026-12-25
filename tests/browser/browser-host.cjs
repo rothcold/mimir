@@ -371,8 +371,18 @@ async function checkLateFinal(primary, reader, fixture, cert, observer) {
 	assert.equal(await reader.locator("#turns").getByText(marker, { exact: true }).count(), 1, "late final appears on its original turn exactly once");
 	assert.equal(await reader.getByRole("link", { name: "Notifications 1 unread" }).count(), 1, "fetching earlier pages is not a receipt");
 	await reader.bringToFront();
-	await final.scrollIntoViewIfNeeded();
+	await reader.getByRole("link", { name: "Notifications 1 unread" }).click();
+	await event.getByText(/Unread/).waitFor();
+	await openHash(reader, fixture.chat);
+	await latest.waitFor();
+	assert.equal(await finalRow.count(), 0, "earliest unread is outside the reopened window");
+	await reader.getByRole("button", { name: "First unread", exact: true }).click();
 	await reader.getByRole("link", { name: "Notifications 0 unread" }).waitFor();
+	assert(await finalRow.getByText("Unread", { exact: true }).evaluate(el => {
+		const box = el.closest("#turns").getBoundingClientRect();
+		const marker = el.getBoundingClientRect();
+		return marker.top >= box.top && marker.bottom <= box.bottom;
+	}), "the jump reveals the paged late final and keeps its marker after the receipt");
 	await checkTimeLayout(reader, finalRow);
 	await screenshots(reader, "official-history-late-final", ".assistant-turn .speaker time.message-time");
 	await reader.getByRole("link", { name: /Notifications [0-9]+ unread/ }).click();

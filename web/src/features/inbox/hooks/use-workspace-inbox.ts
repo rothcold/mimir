@@ -7,8 +7,16 @@ export function useWorkspaceInbox(
 	server: WorkspaceClient,
 	report: Report,
 	alerts: BrowserAlerts,
+	thread?: string,
 ) {
 	const [events, setEvents] = useState<InboxEvent[] | null>(null);
+	// Only the first successful poll of this visit supplies its markers. The
+	// previous poll can predate a new reply or a read on another device.
+	const [visit, setVisit] = useState<{
+		thread?: string;
+		unread?: ReadonlySet<string>;
+	}>({ thread });
+	if (visit.thread !== thread) setVisit({ thread });
 	const [revision, refresh] = useState(0);
 	const { capture, fresh } = alerts;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: explicit reads invalidate the inbox revision
@@ -21,6 +29,16 @@ export function useWorkspaceInbox(
 				if (active) {
 					capture(rows);
 					setEvents(rows);
+					if (thread)
+						setVisit((current) => {
+							if (current.thread !== thread || current.unread) return current;
+							const unread = new Set(
+								rows
+									.filter((e) => e.chat === thread && e.unread)
+									.map((e) => e.request),
+							);
+							return { thread, unread };
+						});
 				}
 			} catch (e) {
 				if (active) {
@@ -35,7 +53,7 @@ export function useWorkspaceInbox(
 			active = false;
 			clearTimeout(timer);
 		};
-	}, [server, report, revision, capture]);
+	}, [server, report, revision, capture, thread]);
 	const onRead = useCallback(
 		async (id: string, chat: string) => {
 			try {
@@ -59,6 +77,10 @@ export function useWorkspaceInbox(
 	async function markRead(id: string) {
 		try {
 			await server.call("read_thread", { chat: id });
+			setEvents(
+				(rows) =>
+					rows?.map((e) => (e.chat === id ? { ...e, unread: 0 } : e)) ?? null,
+			);
 			refresh((n) => n + 1);
 		} catch (e) {
 			report(failure(e));
@@ -73,6 +95,6 @@ export function useWorkspaceInbox(
 		);
 		refresh((n) => n + 1);
 	}
-	return { events, onRead, markRead, moveEvents };
+	return { events, unreadAtOpen: visit.unread, onRead, markRead, moveEvents };
 }
 export type InboxState = ReturnType<typeof useWorkspaceInbox>;

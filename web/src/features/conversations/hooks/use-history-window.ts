@@ -9,6 +9,7 @@ import {
 } from "../../../lib/workspace/history-window.ts";
 import type { Turn, TurnUpdate } from "../../../lib/workspace/models.ts";
 import type { Report } from "../../../utils/report.ts";
+import { unreadWindow } from "../model/unread-window.ts";
 
 export type WindowTurn = Turn & { has_updates?: boolean; receipt?: boolean };
 type HistoryView = {
@@ -16,12 +17,14 @@ type HistoryView = {
 	receipts: ReceiptedTurn[];
 	verified: boolean;
 	loadingOlder: boolean;
+	findingUnread: boolean;
 };
-type PendingRead = "latest" | "changes" | "older";
+type PendingRead = "latest" | "changes" | "older" | "unread";
 type ReaderControls = {
 	refresh(): void;
 	showLatest(): void;
 	loadOlder(beforePrepend: () => void): void;
+	findUnread(ids: ReadonlySet<string>, found: () => void): void;
 	receipt(): void;
 };
 
@@ -35,6 +38,7 @@ function initialView(
 		receipts: enabled ? server.historyCache.receipts(chat) : [],
 		verified: false,
 		loadingOlder: false,
+		findingUnread: false,
 	};
 }
 
@@ -54,6 +58,7 @@ function historyEffect(
 	let showLatest = !window;
 	let refresh = true;
 	let beforePrepend: (() => void) | undefined;
+	let seek: { ids: ReadonlySet<string>; found: () => void } | undefined;
 	const active = () => !signal.aborted && !server.signal.aborted;
 	const emit = () => {
 		if (active())
@@ -61,6 +66,7 @@ function historyEffect(
 				window,
 				verified,
 				loadingOlder: beforePrepend !== undefined,
+				findingUnread: seek !== undefined,
 				receipts: cache.receipts(chat),
 			});
 	};
@@ -70,13 +76,26 @@ function historyEffect(
 	}
 	async function read() {
 		if (!active() || running) return;
-		if (showLatest || !window) running = "latest";
+		if (seek) running = "unread";
+		else if (showLatest || !window) running = "latest";
 		else if (beforePrepend && window.older) running = "older";
 		else running = "changes";
 		if (running !== "older") refresh = false;
 		if (running === "latest") showLatest = false;
 		try {
-			if (running === "older" && window?.older) {
+			if (running === "unread" && seek) {
+				const next = await unreadWindow(seek.ids, (older) => {
+					if (!seek || !active())
+						throw new DOMException("Cancelled", "AbortError");
+					return server.latestHistory(chat, signal, older);
+				});
+				if (!active() || !seek) return;
+				if (!next) return report("The unread reply is no longer available.");
+				window = next;
+				verified = true;
+				cache.reconcile(chat, next.rows);
+				seek.found();
+			} else if (running === "older" && window?.older) {
 				const page = await server.latestHistory(chat, signal, window.older);
 				if (!active() || showLatest || !beforePrepend) return;
 				const next = prependHistory(window, page);
@@ -108,18 +127,19 @@ function historyEffect(
 				}
 			}
 		} catch (error) {
-			if (active())
+			if (active() && (running !== "unread" || seek))
 				report(
 					error instanceof Error ? error.message : "Could not read history.",
 				);
 		} finally {
 			if (running === "older") beforePrepend = undefined;
+			if (running === "unread") seek = undefined;
 			running = undefined;
 			if (beforePrepend && !window?.older) beforePrepend = undefined;
 			emit();
 			const unsettled =
 				!window || pendingWindow(window) || cache.receipts(chat).length > 0;
-			if (beforePrepend || showLatest || refresh) schedule(0);
+			if (seek || beforePrepend || showLatest || refresh) schedule(0);
 			else if (unsettled || document.visibilityState === "visible")
 				schedule(unsettled ? 1500 : 4500);
 		}
@@ -139,7 +159,18 @@ function historyEffect(
 				refresh = true;
 				schedule(0);
 			},
+			findUnread(ids, found) {
+				if (seek || running === "unread") return;
+				seek = { ids, found };
+				beforePrepend = undefined;
+				emit();
+				schedule(0);
+			},
 			showLatest() {
+				if (seek) {
+					seek = undefined;
+					emit();
+				}
 				if (
 					running === "latest" ||
 					showLatest ||
@@ -152,12 +183,13 @@ function historyEffect(
 				schedule(0);
 			},
 			loadOlder(before: () => void) {
-				if (!window?.older || beforePrepend || showLatest) return;
+				if (!window?.older || beforePrepend || showLatest || seek) return;
 				beforePrepend = before;
 				emit();
 				schedule(0);
 			},
 			receipt() {
+				seek = undefined;
 				beforePrepend = undefined;
 				if (window && !window.includesLatest) {
 					window = undefined;
@@ -327,6 +359,9 @@ export function useHistoryWindow(
 		hasOlder: Boolean(view.window?.older),
 		atLatest: view.window?.includesLatest ?? true,
 		loadingOlder: view.loadingOlder,
+		findingUnread: view.findingUnread,
+		findUnread: (ids: ReadonlySet<string>, found: () => void) =>
+			reader.current?.findUnread(ids, found),
 		loadOlder: (before: () => void) => reader.current?.loadOlder(before),
 		showLatest,
 		sent: () => reader.current?.receipt(),

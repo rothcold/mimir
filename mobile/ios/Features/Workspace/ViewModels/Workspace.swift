@@ -7,6 +7,13 @@ import UniformTypeIdentifiers
 final class Workspace {
     enum Screen { case connect, signIn, workspace, reconnect }
     enum Panel: Hashable { case directory, category(String), thread(String), inbox, settings, knowledge }
+    enum ReplyTarget: Equatable {
+        case inbox(String), firstUnread(String)
+
+        var id: String {
+            switch self { case .inbox(let id), .firstUnread(let id): id }
+        }
+    }
     enum DraftScope: Hashable { case category(String), thread(String) }
     enum IdentityRole: String, Identifiable {
         case owner, agent
@@ -28,7 +35,9 @@ final class Workspace {
 
     var screen = Screen.connect
     var selection: ServerSelection?
-    var panel = Panel.directory
+    var panel = Panel.directory {
+        didSet { if panel != oldValue { entryUnread = nil } }
+    }
     var busy = false
     var transferring = false
     var message: String?
@@ -61,7 +70,9 @@ final class Workspace {
     let officialConfigError: String?
     var updates: [String: [TurnUpdate]] = [:]
     var file: DownloadedFile?
-    var replyTarget: String?
+    // Unlike the history window, this snapshot survives receipts, paging and backgrounding.
+    var entryUnread: Set<String>?
+    var replyTarget: ReplyTarget?
     let store: any SessionStore
     let preferences: UserDefaults
     var api: NativeAPI?

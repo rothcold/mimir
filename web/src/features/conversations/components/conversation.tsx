@@ -61,6 +61,7 @@ export function Conversation(props: ConversationProps) {
 		report,
 		server,
 		events,
+		unreadAtOpen,
 	} = props;
 	const archiveReason = archivedThreadReason(chat, channel);
 	const [controlsOpen, setControlsOpen] = useState(false);
@@ -76,6 +77,16 @@ export function Conversation(props: ConversationProps) {
 	);
 	const { turns, invalidate } = windowed ? window : legacy;
 	const follow = useRef(true);
+	const [jump, setJump] = useState(false);
+	function firstUnread() {
+		if (!unreadAtOpen || !turns) return;
+		const loaded = turns.filter(
+			(turn) => turn.answer !== null && unreadAtOpen.has(turn.id),
+		);
+		if (windowed && loaded.length < unreadAtOpen.size) {
+			window.findUnread(unreadAtOpen, () => setJump(true));
+		} else setJump(true);
+	}
 	return (
 		<section className="conversation" aria-labelledby="thread-heading">
 			<div className="pane-head">
@@ -89,6 +100,8 @@ export function Conversation(props: ConversationProps) {
 					archived={chat.archived}
 					archiveReason={archiveReason}
 					markRead={markRead}
+					firstUnread={unreadAtOpen?.size && turns ? firstUnread : undefined}
+					findingUnread={window.findingUnread}
 					setControlsOpen={setControlsOpen}
 					rename={rename}
 					report={report}
@@ -97,6 +110,7 @@ export function Conversation(props: ConversationProps) {
 			<TurnTimeline
 				turns={turns}
 				follow={follow}
+				onUnreadJump={jump ? () => setJump(false) : undefined}
 				history={windowed ? window : undefined}
 				workspace={{ ...props, obscured: props.obscured || controlsOpen }}
 				actions={threadActions(chat.id, server, report, invalidate)}

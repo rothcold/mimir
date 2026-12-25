@@ -123,6 +123,8 @@ def check_business(harness, driver, env, adapter, artifacts):
         adapter_call(adapter, "final", chat=chat, id=turn, text="Late final remains on the original turn")
         assert client.history(chat)[0]["answer"] == "Late final remains on the original turn"
         assert client.pages("inbox")[0]["unread"] is True
+        adapter_call(adapter, "push", chat=chat, id=str(uuid4()), text="Proactive delivery")
+        subprocess.run([harness, "unread", chat, turn], env=runner_env, check=True, timeout=5)
     finally:
         client.call("logout")
         client.close()

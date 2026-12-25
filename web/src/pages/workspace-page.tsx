@@ -139,7 +139,7 @@ export function WorkspacePage(config: WorkspaceProps) {
 		route.channel?.id,
 	);
 	useFirstMessageFocus(workspace, history);
-	const inbox = useWorkspaceInbox(server, report, alerts);
+	const inbox = useWorkspaceInbox(server, report, alerts, route.threadId);
 	let profileView: "settings" | "thread" | "other" = "other";
 	if (route.settings) profileView = "settings";
 	else if (route.chat) profileView = "thread";

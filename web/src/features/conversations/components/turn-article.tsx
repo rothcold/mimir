@@ -300,6 +300,7 @@ export type TurnArticleContext = {
 	profile: Profile | undefined;
 	mediaClient: WorkspaceClient;
 	events: InboxEvent[];
+	unreadAtOpen?: ReadonlySet<string>;
 	alerts: BrowserAlerts;
 	obscured: boolean;
 	onRead: (id: string, chat: string) => Promise<boolean>;
@@ -335,6 +336,7 @@ export function TurnArticle({
 	} = workspace;
 	const answered = turn.answer !== null;
 	const delivered = answered && !turn.text && !turn.attachments?.length;
+	const marked = answered && workspace.unreadAtOpen?.has(turn.id);
 	return (
 		<article className="turn" data-turn={turn.id}>
 			<OwnerTurn
@@ -344,7 +346,11 @@ export function TurnArticle({
 				mediaClient={mediaClient}
 				report={report}
 			/>
-			<div className="assistant-turn">
+			<div
+				className="assistant-turn"
+				data-unread={marked || undefined}
+				tabIndex={marked ? -1 : undefined}
+			>
 				<IdentityAvatar
 					identity="agent"
 					id={profile?.agent.avatar}
@@ -358,6 +364,7 @@ export function TurnArticle({
 						{delivered ? "Delivery" : "Reply"}
 						{sequence && ` / ${sequence}`}
 					</span>
+					{marked && <Badge className="turn-index reply-unread">Unread</Badge>}
 					{answered && <MessageTime seconds={turn.answered_at} />}
 					{answered && turn.state === "released" && (
 						<Badge className="push-tag">
@@ -387,6 +394,7 @@ export function TurnArticle({
 						id={turn.id}
 						chat={chat.id}
 						read={
+							!workspace.unreadAtOpen ||
 							!events.some((event) => event.request === turn.id && event.unread)
 						}
 						alert={alerts.fresh.current.has(turn.id)}

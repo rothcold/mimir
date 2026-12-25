@@ -30,12 +30,14 @@ function anchorTurn(timeline: HTMLDivElement): TurnAnchor | undefined {
 export function TurnTimeline({
 	turns,
 	follow,
+	onUnreadJump,
 	workspace,
 	actions,
 	history,
 }: {
 	turns: WindowTurn[] | null;
 	follow: RefObject<boolean>;
+	onUnreadJump?: () => void;
 	workspace: TurnArticleContext;
 	actions: TurnActions;
 	history?: WindowHistory;
@@ -81,7 +83,23 @@ export function TurnTimeline({
 		}
 		const anchor = before.current;
 		before.current = undefined;
-		if (anchor) {
+		if (onUnreadJump) {
+			const reply = el.querySelector<HTMLElement>(
+				".assistant-turn[data-unread]",
+			);
+			if (reply) {
+				reply.focus({ preventScroll: true });
+				el.scrollTop +=
+					reply.getBoundingClientRect().top -
+					el.getBoundingClientRect().top -
+					8;
+				follow.current =
+					el.scrollHeight - el.scrollTop - el.clientHeight <= 1 &&
+					atLatest !== false;
+				setFollowing(follow.current);
+			}
+			onUnreadJump();
+		} else if (anchor) {
 			const row = Array.from(
 				el.querySelectorAll<HTMLElement>("[data-turn]"),
 			).find((node) => node.dataset.turn === anchor.id);
@@ -90,12 +108,12 @@ export function TurnTimeline({
 					row.getBoundingClientRect().top -
 					el.getBoundingClientRect().top -
 					anchor.offset;
-		} else if (turns && follow.current) {
+		} else if (turns && follow.current && atLatest !== false) {
 			if (!following) setFollowing(true);
 			el.scrollTop = el.scrollHeight;
 		}
 		previousTop.current = el.scrollTop;
-	}, [turns, following, follow]);
+	}, [turns, following, follow, onUnreadJump, atLatest]);
 	function loadOlder() {
 		history?.loadOlder(() => {
 			if (timeline.current) before.current = anchorTurn(timeline.current);
@@ -118,6 +136,8 @@ export function TurnTimeline({
 				ref={timeline}
 				onScroll={(event) => {
 					const el = event.currentTarget;
+					// Do not let our own positioning re-enable near-bottom following.
+					if (el.scrollTop === previousTop.current) return;
 					follow.current =
 						el.scrollHeight - el.scrollTop - el.clientHeight < 48;
 					if (history) setFollowing(follow.current);

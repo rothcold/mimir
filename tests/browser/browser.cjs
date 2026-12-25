@@ -338,6 +338,8 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await move.click();
   await destination.click();
   await page.getByRole('option', {name:'Research', exact:true}).click();
+  // The closing menu keeps its desktop coordinates until hidden.
+  await page.locator('.select-positioner').waitFor({state:'hidden'});
   await shot('thread-move-offline', '.pane-head, #turns, #compose');
   await page.getByRole('button', {name:'Move', exact:true}).click();
   await page.getByRole('link', {name:'Back to Research'}).waitFor();
@@ -428,6 +430,7 @@ async function profilesAttachmentsAndMoves(page, origin, fixture) {
   await move.click();
   await destination.click();
   await page.getByRole('option', {name:'Archive', exact:true}).click();
+  await page.locator('.select-positioner').waitFor({state:'hidden'});
   await shot('thread-move-online', '.pane-head, #turns, #compose');
   await page.getByRole('button', {name:'Move', exact:true}).click();
   await page.getByRole('link', {name:'Back to Archive'}).waitFor();
@@ -592,6 +595,8 @@ async function navigation(page, origin, hash, fixture) {
   await fixture.eventually(async () => (await fixture.pages({type:'inbox'})).find(item => item.request === obscured)?.unread === false);
   await page.keyboard.press('Escape');
   await controls.waitFor({state:'hidden'});
+  assert(await page.locator(`[data-turn="${pushId}"] .reply-unread`).isVisible(), 'explicit read keeps the entry marker');
+  assert.equal(await page.locator(`[data-turn="${obscured}"] .reply-unread`).count(), 0, 'delivery during the visit gets no entry marker');
 }
 
 module.exports = async function workspaceBrowserRegressions(page, origin, fixture) {
