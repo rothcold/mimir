@@ -372,12 +372,18 @@ extension DirectoryCategory: Decodable, Identifiable {
                   archived: try box.decode(Bool.self, forKey: .archived))
     }
 }
-extension DirectoryThread: Decodable, Identifiable {
-    private enum Key: String, CodingKey { case id, title, channel, archived }
-    public init(from decoder: any Decoder) throws {
+extension DirectoryThread: Identifiable {}
+
+struct DirectoryThreadRow: Decodable, Sendable {
+    let thread: DirectoryThread
+    let activitySeq: Int64
+
+    private enum Key: String, CodingKey { case id, title, channel, archived, activitySeq }
+    init(from decoder: any Decoder) throws {
         let box = try decoder.container(keyedBy: Key.self)
-        self.init(id: try box.decode(String.self, forKey: .id), title: try box.decode(String.self, forKey: .title),
-                  channel: try box.decode(String.self, forKey: .channel), archived: try box.decode(Bool.self, forKey: .archived))
+        thread = DirectoryThread(id: try box.decode(String.self, forKey: .id), title: try box.decode(String.self, forKey: .title),
+                                 channel: try box.decode(String.self, forKey: .channel), archived: try box.decode(Bool.self, forKey: .archived))
+        activitySeq = try box.decodeIfPresent(String.self, forKey: .activitySeq).flatMap(Int64.init) ?? 0
     }
 }
 extension NativeAttachment: Decodable, Identifiable {

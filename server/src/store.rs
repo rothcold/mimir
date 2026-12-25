@@ -63,7 +63,7 @@ pub fn init(db: &mut Connection) -> Result<()> {
         0 | 1 => {
             tx.execute(INTERRUPT, [])?;
         }
-        2..=8 => (),
+        2..=9 => (),
         _ => return Err(Error::Conflict("Unsupported history database version")),
     }
     if version < 3 {
@@ -100,6 +100,10 @@ pub fn init(db: &mut Connection) -> Result<()> {
             ALTER TABLE turn_updates ADD COLUMN recorded_at INTEGER;",
         )?;
         tx.pragma_update(None, "user_version", 8)?;
+    }
+    if version < 9 {
+        tx.execute_batch(include_str!("store/thread_activity.sql"))?;
+        tx.pragma_update(None, "user_version", 9)?;
     }
     // Old clients queued slash replies without the prompt ID. Never deliver those after an upgrade.
     for row in rows(&tx, "SELECT id,text FROM turns WHERE state='queued'", [])? {
@@ -209,6 +213,15 @@ pub fn record_update(
     tx.commit()?;
     Ok(())
 }
+// Immediate write transactions serialize the sequence across all 128 threads.
+fn record_activity(tx: &rusqlite::Transaction<'_>, chat: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE chats SET activity_seq=(SELECT max(activity_seq)+1 FROM chats) WHERE id=?",
+        [chat],
+    )?;
+    Ok(())
+}
+
 pub fn push(db: &mut Connection, chat: &str, id: &str, text: &str) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     title(&tx, chat)?;
@@ -246,6 +259,7 @@ pub fn push(db: &mut Connection, chat: &str, id: &str, text: &str) -> Result<()>
         params![id, chat, text],
     )?;
     inbox::record(&tx, id, text)?;
+    record_activity(&tx, chat)?;
     tx.commit()?;
     Ok(())
 }
@@ -265,6 +279,7 @@ pub fn finish(db: &mut Connection, chat: &str, id: &str, text: &str) -> Result<(
                 [text, id],
             )?;
             inbox::record(&tx, id, text)?;
+            record_activity(&tx, chat)?;
         }
         Some(Some(old)) if old == text => (),
         _ => return Err(Error::Conflict("Unmatched final")),
@@ -330,6 +345,7 @@ pub(crate) fn create_empty_thread(db: &mut Connection, cat: &str, title: &str) -
     let id = Uuid::new_v4().to_string();
     check_new_thread(&tx, &id, cat)?;
     insert_thread(&tx, &id, cat, title)?;
+    record_activity(&tx, &id)?;
     tx.commit()?;
     Ok(id)
 }
@@ -465,6 +481,7 @@ pub fn enqueue(
             "INSERT INTO turns(id,chat,text,state,sent_at) VALUES(?,?,?,'queued',unixepoch())",
             params![id, chat, text],
         )?;
+        record_activity(&tx, chat)?;
         if category.is_some() && !text.trim().is_empty() {
             super::thread_titles::schedule(&tx, chat, id)?;
         }

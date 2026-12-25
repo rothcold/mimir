@@ -85,7 +85,8 @@ final class IOSWorkspaceUITests: XCTestCase {
         app.launch()
         selectServer(app, address: try XCTUnwrap(env["IOS_NOISE_TEST_ADDRESS"]), pin: try XCTUnwrap(env["IOS_NOISE_TEST_PIN"]))
         enroll(app, owner: try XCTUnwrap(env["IOS_NOISE_TEST_OWNER"]), label: "Simulator Timeline")
-
+        captureGroupedInbox(app, theme: "light")
+        tap(app.buttons["Workspace directory"], in: app)
         tap(app.buttons["General"], in: app)
         tap(app.buttons["Timeline reading"], in: app)
         let timeline = app.scrollViews["threadTimeline"]
@@ -101,7 +102,7 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(sendFrame.width, 44)
         XCTAssertGreaterThanOrEqual(sendFrame.height, 44)
         XCTAssertLessThan(timeline.frame.maxY, sendFrame.minY)
-        try await expectReadState(control, earliest: true, specific: true)
+        try await expectReadState(control, earliest: true, specific: nil)
 
         let earlier = try XCTUnwrap(findEarlierFinal(in: app, timeline: timeline))
         let earlierY = earlier.frame.minY
@@ -143,7 +144,12 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Latest message"].exists)
 
         tap(app.buttons["Inbox"], in: app)
-        tap(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Specific Inbox destination")).firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Growing final")).firstMatch.waitForExistence(timeout: 10))
+        _ = try await fixture(control, "late-inbox-final")
+        let preview = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Specific Inbox destination")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 12), "A foreground poll replaces the group's preview")
+        try await expectReadState(control, earliest: true, specific: true)
+        tap(preview, in: app)
         let specific = final("Specific Inbox destination", in: app)
         XCTAssertTrue(specific.waitForExistence(timeout: 10))
         let specificY = specific.frame.minY
@@ -194,6 +200,7 @@ final class IOSWorkspaceUITests: XCTestCase {
         app.launchArguments = ["-appearance", "Dark"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Workspace"].waitForExistence(timeout: 10))
+        captureGroupedInbox(app, theme: "dark")
         captureOverview(app, theme: "dark")
     }
 
@@ -556,15 +563,36 @@ final class IOSWorkspaceUITests: XCTestCase {
                        "Expected the end of the message in the viewport (reply: \(reply.frame), timeline: \(timeline.frame))", file: file, line: line)
     }
 
-    private func expectReadState(_ control: URL, earliest: Bool, specific: Bool) async throws {
+    private func expectReadState(_ control: URL, earliest: Bool, specific: Bool?) async throws {
         var actual: [String: Bool] = [:]
-        let expected = ["earliest": earliest, "specific": specific, "initial": false]
+        var expected = ["earliest": earliest, "initial": false]
+        expected["specific"] = specific
         for _ in 0..<10 {
             actual = try JSONDecoder().decode([String: Bool].self, from: try await fixture(control, "read-state"))
             if actual == expected { break }
             try await Task.sleep(for: .milliseconds(400))
         }
         XCTAssertEqual(actual, expected, "Only replies seen in the timeline may get receipts")
+    }
+
+    private func captureGroupedInbox(_ app: XCUIApplication, theme: String) {
+        tap(app.buttons["Inbox"], in: app)
+        XCTAssertTrue(app.staticTexts["LATEST BY THREAD"].waitForExistence(timeout: 10))
+        let reading = app.staticTexts.matching(identifier: "Timeline reading")
+        XCTAssertTrue(reading.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(reading.count, 1)
+        XCTAssertLessThan(reading.firstMatch.frame.minY, app.staticTexts["Timeline overview"].frame.minY)
+        XCTAssertLessThan(app.staticTexts["Timeline overview"].frame.minY, app.staticTexts["Release notes"].frame.minY)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "General").count, 3)
+        XCTAssertTrue(app.staticTexts.matching(identifier: "Read").firstMatch.exists)
+        if theme == "light" {
+            XCTAssertTrue(app.staticTexts["9 unread"].exists)
+            XCTAssertTrue(app.staticTexts["1 unread"].exists)
+            XCTAssertFalse(app.staticTexts["Earliest final stays unread off-screen."].exists)
+        }
+        let preview = theme == "light" ? "Initial long final" : "Later Inbox fixture final."
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", preview)).firstMatch.exists)
+        capture("28-grouped-inbox-\(theme)", app: app)
     }
 
     private func captureOverview(_ app: XCUIApplication, theme: String) {

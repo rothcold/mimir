@@ -571,8 +571,8 @@ async function navigation(page, origin, hash, fixture) {
   for (const width of [1100,390]) {
     await assertLayout(page,width,800,'.inbox-pane, .pane-scroll');
     await page.mouse.move(0, 0);
-    await themeScreens(page,'orbital-inbox', [['.inbox-thread-title'], ['.inbox-preview'], ['.items small[data-unread=true]']], [
-      ['.inbox-pane .items a','background-color','ffffff','1c2228'],
+    await themeScreens(page,'orbital-inbox', [['.inbox-thread-title'], ['.inbox-preview'], ['.items [data-unread=true] .inbox-count']], [
+      ['.inbox-pane .items a[data-unread=true]','background-color','005497','82deff','::before'],
     ]);
   }
   assert.equal((await fixture.pages({type:'inbox'})).find(item => item.request === pushId).unread, true);

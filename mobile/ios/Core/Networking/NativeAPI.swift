@@ -267,8 +267,8 @@ actor NativeAPI {
     func directory() async throws -> WorkspaceDirectory {
         try await transaction { link in
             let categories: [DirectoryCategory] = try await link.pages(NativeRequest.categories, .categories)
-            let threads: [DirectoryThread] = try await link.pages(NativeRequest.threads, .threads)
-            return WorkspaceDirectory(categories: categories, threads: threads)
+            let rows: [DirectoryThreadRow] = try await link.pages(NativeRequest.threads, .threads)
+            return WorkspaceDirectory(categories: categories, rows: rows)
         }
     }
 
@@ -350,9 +350,10 @@ struct WorkspaceDirectory: Sendable {
     let threads: [DirectoryThread]
     let active: [ActiveCategory]
 
-    init(categories: [DirectoryCategory], threads: [DirectoryThread]) {
+    init(categories: [DirectoryCategory], rows: [DirectoryThreadRow]) {
         self.categories = categories
-        self.threads = threads
+        // Pages follow the immutable cursor, not activity. Stable sorting also preserves legacy server order.
+        threads = rows.sorted { $0.activitySeq > $1.activitySeq }.map(\.thread)
         active = activeDirectory(categories: categories, threads: threads)
     }
 

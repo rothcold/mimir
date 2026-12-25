@@ -717,6 +717,7 @@ impl Fixture {
                             title: history.title.clone(),
                             channel: history.channel.clone(),
                             archived: false,
+                            activity_seq: None,
                         })
                         .collect(),
                 ),

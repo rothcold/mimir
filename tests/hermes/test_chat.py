@@ -901,7 +901,7 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.pages('categories', include_archived=True),
                          [{'id':'general','name':'General','archived':False}])
         self.assertEqual(await self.pages('threads', include_archived=True),
-                         [{'id':'old','title':'Old title','channel':'general','archived':False}])
+                         [{'id':'old','title':'Old title','channel':'general','archived':False,'activity_seq':'4'}])
         rows = await self.history('old')
         self.assertEqual([(r['id'],r['state'],r['answer']) for r in rows],
                          [('one','answered','旧回复'),('two','unknown',None),('three','queued',None)])

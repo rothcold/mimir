@@ -8,7 +8,8 @@ fn empty() -> Result<Connection> {
 
 fn drop_message_times(db: &Connection) -> SqlResult<()> {
     db.execute_batch(
-        "ALTER TABLE turns DROP COLUMN sent_at;
+        "ALTER TABLE chats DROP COLUMN activity_seq;
+         ALTER TABLE turns DROP COLUMN sent_at;
          ALTER TABLE turns DROP COLUMN answered_at;
          ALTER TABLE turn_updates DROP COLUMN recorded_at;",
     )
@@ -356,7 +357,7 @@ fn version_three_adds_device_sessions_without_touching_workspace() -> Result<()>
          INSERT INTO notifications VALUES ('turn',0);",
     )?;
     init(&mut db)?;
-    assert_eq!(count(&db, "PRAGMA user_version", [])?, 8);
+    assert_eq!(count(&db, "PRAGMA user_version", [])?, 9);
     assert_eq!(count(&db, "SELECT count(*) FROM device_sessions", [])?, 0);
     assert_eq!(
         count(
@@ -399,7 +400,7 @@ fn version_four_migrates_move_and_preserves_original_enqueue_receipt_and_notific
     restore_v4_shape(&db)?;
     init(&mut db)?;
     init(&mut db)?;
-    assert_eq!(count(&db, "PRAGMA user_version", [])?, 8);
+    assert_eq!(count(&db, "PRAGMA user_version", [])?, 9);
     assert!(matches!(
         move_thread(&db, "missing", &to),
         Err(Error::Missing)
@@ -530,7 +531,7 @@ fn version_six_adds_independent_archive_flags_and_previews_without_creating_noti
     )?;
 
     init(&mut db)?;
-    assert_eq!(count(&db, "PRAGMA user_version", [])?, 8);
+    assert_eq!(count(&db, "PRAGMA user_version", [])?, 9);
     assert_eq!(history(&db, "chat")?, before);
     let directory = archive::directory(&db)?;
     assert_eq!(
@@ -555,6 +556,56 @@ fn version_six_adds_independent_archive_flags_and_previews_without_creating_noti
     init(&mut db)?;
     assert_eq!(archive::directory(&db)?, archived);
     assert_eq!(history(&db, "chat")?, before);
+    Ok(())
+}
+
+#[test]
+fn thread_activity_upgrades_v8_and_moves_only_on_new_messages() -> Result<()> {
+    let mut db = empty()?;
+    db.execute_batch(
+        "ALTER TABLE chats DROP COLUMN activity_seq;
+         PRAGMA user_version=8;
+         INSERT INTO chats(id,title) VALUES ('a','A'),('b','B'),('c','C'),('d','Empty'),('e','E');
+         INSERT INTO placement SELECT id,'general','general' FROM chats;
+         INSERT INTO turns(id,chat,text,state,answer) VALUES
+             ('a','a','First','released','Late'),('b','b','Second','answered','Early'),
+             ('c','c','Third','queued',NULL),('e','e','Fourth','queued',NULL),
+             ('more','c','Another','queued',NULL);
+         INSERT INTO notifications(request,unread) VALUES ('b',0),('a',1);",
+    )?;
+    let order = |db: &Connection| rows(db, "SELECT id FROM chats ORDER BY activity_seq DESC", []);
+    for _ in 0..2 {
+        init(&mut db)?;
+        assert_eq!(count(&db, "PRAGMA user_version", [])?, 9);
+        assert_eq!(
+            json!(order(&db)?),
+            json!([{"id":"c"},{"id":"e"},{"id":"d"},{"id":"a"},{"id":"b"}])
+        );
+    }
+    assert_eq!(count(&db, "SELECT sum(unread) FROM notifications", [])?, 1);
+    let empty = create_empty_thread(&mut db, "general", "Named")?;
+    assert_eq!(order(&db)?[0]["id"], empty);
+    enqueue(&mut db, "a", "next", "New", None, &[])?;
+    assert_eq!(order(&db)?[0]["id"], "a");
+    assert_eq!(claim(&mut db)?["id"], "c");
+    interrupt(&db)?;
+    stop_waiting(&db, "c", "c")?;
+    push(&mut db, "b", "push", "Delivery")?;
+    assert_eq!(order(&db)?[0]["id"], "b");
+    finish(&mut db, "c", "c", "Late final")?;
+    assert_eq!(order(&db)?[0]["id"], "c");
+    let before = rows(&db, "SELECT id,activity_seq FROM chats ORDER BY id", [])?;
+    finish(&mut db, "c", "c", "Late final")?;
+    push(&mut db, "b", "push", "Delivery")?;
+    enqueue(&mut db, "a", "next", "New", None, &[])?;
+    assert!(enqueue(&mut db, "a", "failed", "Bad attachment", None, &["missing"]).is_err());
+    rename(&mut db, "b", "Renamed")?;
+    mark_read(&db, "b")?;
+    init(&mut db)?;
+    assert_eq!(
+        rows(&db, "SELECT id,activity_seq FROM chats ORDER BY id", [])?,
+        before
+    );
     Ok(())
 }
 

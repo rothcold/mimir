@@ -83,11 +83,12 @@ impl Store {
         match versions.as_slice() {
             [7] => {
                 tx.batch_execute(include_str!("../migrations/008_device_activity.sql"))?;
-                migrate_knowledge(&mut tx, 8)?;
+                migrate_workspaces(&mut tx, 8)?;
             }
-            [7, 8] => migrate_knowledge(&mut tx, 8)?,
-            [7, 8, 9] => migrate_knowledge(&mut tx, 9)?,
-            [7, 8, 9, 10] => (),
+            [7, 8] => migrate_workspaces(&mut tx, 8)?,
+            [7, 8, 9] => migrate_workspaces(&mut tx, 9)?,
+            [7, 8, 9, 10] => migrate_workspaces(&mut tx, 10)?,
+            [7, 8, 9, 10, 11] => (),
             _ => return Err(Error::Conflict("Unsupported hosted database schema")),
         }
         install_legacy_guard(&mut tx)?;
@@ -136,9 +137,9 @@ impl Store {
 }
 
 const KNOWLEDGE_MIGRATION: &str = include_str!("../migrations/009_knowledge.sql");
+const THREAD_ACTIVITY_MIGRATION: &str = include_str!("../migrations/011_thread_activity.sql");
 
-/// Versions 9 and 10 add the knowledge tables and stable Git names to each workspace.
-fn migrate_knowledge(tx: &mut Transaction<'_>, from: i32) -> Result<()> {
+fn migrate_workspaces(tx: &mut Transaction<'_>, from: i32) -> Result<()> {
     let accounts = tx
         .query("SELECT id FROM rothcold_host.accounts ORDER BY id", &[])?
         .into_iter()
@@ -149,13 +150,18 @@ fn migrate_knowledge(tx: &mut Transaction<'_>, from: i32) -> Result<()> {
         if from < 9 {
             tx.batch_execute(KNOWLEDGE_MIGRATION)?;
         }
-        crate::knowledge::migrate_git_names(tx)?;
+        if from < 10 {
+            crate::knowledge::migrate_git_names(tx)?;
+        }
+        tx.batch_execute(THREAD_ACTIVITY_MIGRATION)?;
     }
     control_path(tx)?;
-    if from < 9 {
-        tx.execute("INSERT INTO rothcold_host.schema_version VALUES (9)", &[])?;
+    for version in (from + 1)..=11 {
+        tx.execute(
+            "INSERT INTO rothcold_host.schema_version VALUES ($1)",
+            &[&version],
+        )?;
     }
-    tx.execute("INSERT INTO rothcold_host.schema_version VALUES (10)", &[])?;
     Ok(())
 }
 
@@ -253,6 +259,7 @@ pub(crate) fn create_workspace(
     bind_workspace(tx, id)?;
     tx.batch_execute(KNOWLEDGE_MIGRATION)?;
     crate::knowledge::migrate_git_names(tx)?;
+    tx.batch_execute(THREAD_ACTIVITY_MIGRATION)?;
     let (salt, verifier) = password.map_or((None, None), |(salt, verifier)| {
         (Some(salt), Some(verifier))
     });

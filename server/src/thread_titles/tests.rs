@@ -12,6 +12,7 @@ fn version_five_keeps_existing_titles_without_backfill() -> store::Result<()> {
     store::enqueue(&mut db, "old", "old", "Keep me", Some("general"), &[])?;
     db.execute_batch(
         "DROP TABLE thread_title_jobs;
+        ALTER TABLE chats DROP COLUMN activity_seq;
         ALTER TABLE chats DROP COLUMN archived; ALTER TABLE channels DROP COLUMN archived;
         ALTER TABLE notifications DROP COLUMN preview;
         ALTER TABLE turns DROP COLUMN sent_at; ALTER TABLE turns DROP COLUMN answered_at;

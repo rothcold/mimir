@@ -1,16 +1,19 @@
+import { Bell, ChevronRight } from "lucide-react";
 import { Button } from "../components/ui/button.tsx";
 import type { BrowserAlerts, InboxState } from "../features/inbox/index.ts";
 import type { WorkspaceDirectory } from "../lib/workspace/models.ts";
+
 export function InboxPage({
 	directory,
-	events,
+	summary: { latest, unread, total },
 	alerts,
 }: {
 	directory: WorkspaceDirectory;
-	events: InboxState["events"];
+	summary: InboxState["summary"];
 	alerts: BrowserAlerts;
 }) {
-	const { channels, chats } = directory;
+	const channels = new Map(directory.channels.map((c) => [c.id, c.name]));
+	const chats = new Map(directory.chats.map((c) => [c.id, c]));
 	let alertLabel = alerts.enabled
 		? "Turn off browser alerts"
 		: "Enable browser alerts";
@@ -18,11 +21,10 @@ export function InboxPage({
 	return (
 		<section className="pane inbox-pane">
 			<div className="pane-head">
-				<p className="eyebrow">Workspace / Inbox</p>
-				<h1>Notifications</h1>
-			</div>
-			<div className="pane-scroll">
-				<p className="hint">Replies and deliveries, newest first.</p>
+				<div>
+					<p className="eyebrow">Workspace / Inbox</p>
+					<h1>Notifications</h1>
+				</div>
 				<Button
 					variant="outline"
 					type="button"
@@ -30,27 +32,47 @@ export function InboxPage({
 					aria-pressed={alerts.enabled}
 					onClick={() => void alerts.toggle()}
 				>
+					<Bell size={16} aria-hidden="true" />
 					{alertLabel}
 				</Button>
-				{events === null && <p role="status">Loading notifications…</p>}
-				{events?.length === 0 && <p className="empty">No replies yet.</p>}
+			</div>
+			<div className="pane-scroll">
+				<div className="inbox-summary">
+					<h2 className="eyebrow">Latest by thread</h2>
+					{latest && (
+						<span className="eyebrow">
+							{String(total).padStart(2, "0")} unread
+						</span>
+					)}
+				</div>
+				{latest === null && <p role="status">Loading notifications…</p>}
+				{latest?.length === 0 && <p className="empty">No replies yet.</p>}
 				<ul className="items">
-					{events?.map((e) => (
-						<li key={e.request}>
-							<a href={`#${e.chat}`}>
-								<small data-unread={Boolean(e.unread)}>
-									{channels.find((c) => c.id === e.channel)?.name} ·{" "}
-									{e.unread ? "Unread" : "Read"}
-								</small>
-								<span className="inbox-thread-title">
-									{chats.find((c) => c.id === e.chat)?.title ?? e.title}
-								</span>
-								{e.preview && (
-									<span className="inbox-preview">{e.preview}</span>
-								)}
-							</a>
-						</li>
-					))}
+					{latest?.map((event) => {
+						const chat = chats.get(event.chat);
+						const count = unread.get(event.chat) ?? 0;
+						return (
+							<li key={event.chat}>
+								<a href={`#${event.chat}`} data-unread={count > 0}>
+									<small className="eyebrow inbox-count">
+										{count ? `${count} unread` : "Read"}
+									</small>
+									<span className="eyebrow inbox-category">
+										{channels.get(chat?.channel ?? event.channel)}
+									</span>
+									<span className="inbox-copy">
+										<span className="inbox-thread-title">
+											{chat?.title ?? event.title}
+										</span>
+										{event.preview && (
+											<span className="inbox-preview">{event.preview}</span>
+										)}
+									</span>
+									<ChevronRight size={16} aria-hidden="true" />
+								</a>
+							</li>
+						);
+					})}
 				</ul>
 			</div>
 		</section>

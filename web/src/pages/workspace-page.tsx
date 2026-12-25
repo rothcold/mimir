@@ -7,7 +7,6 @@ import {
 import {
 	type BrowserAlerts,
 	type InboxState,
-	unreadCounts,
 	useBackgroundAlerts,
 	useBrowserAlerts,
 	useWorkspaceInbox,
@@ -82,7 +81,11 @@ function WorkspacePane({
 		);
 	if (route.inbox)
 		return (
-			<InboxPage directory={directory} events={inbox.events} alerts={alerts} />
+			<InboxPage
+				directory={directory}
+				summary={inbox.summary}
+				alerts={alerts}
+			/>
 		);
 	if (route.archive) return <ArchivePane {...directory} />;
 	if (route.knowledge && server.supportsKnowledge)
@@ -145,7 +148,7 @@ export function WorkspacePage(config: WorkspaceProps) {
 	else if (route.chat) profileView = "thread";
 	const profile = useWorkspaceProfile(server, report, profileView);
 	useBackgroundAlerts(inbox.events, history.selected, obscured, alerts.notify);
-	const { unread, total } = unreadCounts(inbox.events);
+	const { unread, total } = inbox.summary;
 	const submission = useSubmit(report);
 	const category = route.channel && (
 		<CategoryPage

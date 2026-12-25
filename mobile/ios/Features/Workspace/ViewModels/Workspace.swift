@@ -52,6 +52,33 @@ final class Workspace {
     var catalog: SlashCatalog?
     var inbox: [InboxEntry] = []
     var inboxGeneration = 0
+
+    struct InboxThread: Identifiable {
+        let latest: InboxEntry
+        let title: String
+        let category: String
+        let unreadCount: Int
+        var id: String { latest.chat }
+    }
+
+    var inboxThreads: [InboxThread] {
+        var categories: [String: String] = [:]
+        for category in directory?.categories ?? [] { categories[category.id] = category.name }
+        var threads: [String: DirectoryThread] = [:]
+        for thread in directory?.threads ?? [] { threads[thread.id] = thread }
+        var unread: [String: Int] = [:]
+        for entry in inbox where entry.unread { unread[entry.chat, default: 0] += 1 }
+        // Notifications arrive newest first, including late finals and archived threads.
+        var seen = Set<String>()
+        return inbox.compactMap { entry in
+            guard seen.insert(entry.chat).inserted else { return nil }
+            let thread = threads[entry.chat]
+            let channel = thread?.channel ?? entry.channel
+            return InboxThread(latest: entry, title: thread?.title ?? entry.title,
+                               category: categories[channel] ?? channel, unreadCount: unread[entry.chat, default: 0])
+        }
+    }
+
     var turns: [Turn] = []
     var threadHistoryLoaded = false
     var loadingEarlierHistory = false

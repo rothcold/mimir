@@ -101,8 +101,10 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   await page.goto(`${origin}/#inbox`);
   await inbox.getByText('Second archive reply', {exact:true}).waitFor();
   const sameThread = inbox.locator(`a[href="${parked}"]`);
-  assert.deepEqual(await sameThread.locator('.inbox-preview').allTextContents(), ['Second archive reply', 'First archive reply']);
-  assert.deepEqual(await sameThread.locator('.inbox-thread-title').allTextContents(), ['Park this thread', 'Park this thread']);
+  assert.equal(await sameThread.count(), 1);
+  assert.deepEqual(await sameThread.locator('.inbox-preview').allTextContents(), ['Second archive reply']);
+  assert.equal(await sameThread.locator('.inbox-thread-title').textContent(), 'Park this thread');
+  await sameThread.getByText('Renamed fixtures', {exact:true}).waitFor();
   await inbox.getByText('Fixture delivered', {exact:true}).waitFor();
   await inbox.getByRole('button', {name:'Enable browser alerts'}).click();
   await inbox.getByRole('button', {name:'Turn off browser alerts'}).waitFor();
@@ -112,6 +114,8 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
   await post('push', {id:pushId, chat:kept.slice(1), text:`**${longText}** [private](https://example.invalid/path)`});
   const pushPreview = inbox.getByText(longText + '…', {exact:true});
   await pushPreview.waitFor();
+  assert.equal(await inbox.locator('.items a').first().getAttribute('href'), kept);
+  assert.equal(await inbox.getByText('Fixture delivered', {exact:true}).count(), 0);
   assert.equal(await inbox.locator('.inbox-preview a').count(), 0);
   assert.equal((await pages({type:'inbox'})).find(row => row.request === pushId).unread, true, 'opening Inbox does not clear the receipt');
   const tag = `rothcold:${pushId}`;
@@ -125,7 +129,7 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
                    [['Mimir', 'You have a new message.']]);
   await shot('inbox-preview', 390, 844, '.inbox-pane, .pane-scroll');
   await shot('inbox-preview', 1100, 800, '.inbox-pane, .pane-scroll');
-  await sameThread.first().click();
+  await sameThread.click();
   await page.getByText('Restore the category and this thread to reply.', {exact:true}).waitFor();
   await page.getByRole('link', {name:'Back to Renamed fixtures'}).click();
   await assertLayout(page, 320, 420, '.category-pane, .pane-scroll', '.category-menu [aria-expanded]');

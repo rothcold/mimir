@@ -78,7 +78,15 @@ impl Store {
         amount: u16,
     ) -> Result<Vec<(i64, Thread)>> {
         self.with_device(scope, |tx| {
-            threads(tx, include_archived, after, limit(amount))
+            let rows = thread_rows(tx, include_archived, after, limit(amount))?;
+            Ok(rows
+                .iter()
+                .map(|row| {
+                    let mut item = thread(row);
+                    item.activity_seq = Some(row.get::<_, i64>("activity_seq").to_string());
+                    (row.get("seq"), item)
+                })
+                .collect())
         })
     }
     pub fn directory(
@@ -99,7 +107,7 @@ pub(crate) fn directory(
     Ok(match command {
         Cmd::List { include_archived, after, limit: amount } => Out::Listed {
             categories: categories(tx, include_archived, after, limit(amount))?,
-            threads: threads(tx, include_archived, after, limit(amount))?,
+            threads: thread_rows(tx, include_archived, after, limit(amount))?.iter().map(|r| (r.get("seq"), thread(r))).collect(),
         },
         Cmd::ListCategories { after } => Out::CategoryPage(categories(tx, false, after, (WORKSPACE_PAGE_SIZE + 1) as i64)?),
         Cmd::ListThreads { category_id, after } => {
@@ -141,9 +149,19 @@ pub(crate) fn create_thread(
     title: &str,
 ) -> Result<Thread> {
     active_category(tx, channel)?;
-    let row = tx.query_opt("INSERT INTO host_threads(id,channel,original_channel,title) VALUES($1,$2,$2,$3) ON CONFLICT DO NOTHING RETURNING id,title,channel,archived", &[&id,&channel,&title])?.ok_or(Error::Conflict("Thread already exists"))?;
+    let row = tx.query_opt("INSERT INTO host_threads(id,channel,original_channel,title,activity_seq) VALUES($1,$2,$2,$3,(SELECT COALESCE(MAX(activity_seq),0)+1 FROM host_threads)) ON CONFLICT (id) DO NOTHING RETURNING id,title,channel,archived", &[&id,&channel,&title])?.ok_or(Error::Conflict("Thread already exists"))?;
     Ok(thread(&row))
 }
+
+// The workspace row lock serializes this and the identical allocation at creation.
+pub(crate) fn record_activity(tx: &mut Transaction<'_>, chat: Uuid) -> Result<()> {
+    tx.execute(
+        "UPDATE host_threads SET activity_seq=(SELECT MAX(activity_seq)+1 FROM host_threads) WHERE id=$1",
+        &[&chat],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn check_thread(tx: &mut Transaction<'_>, id: Uuid, write: bool) -> Result<()> {
     let row = tx.query_opt("SELECT t.archived OR c.archived FROM host_threads t JOIN host_categories c ON c.id=t.channel WHERE t.id=$1", &[&id])?.ok_or(Error::Missing)?;
     if write && row.get::<_, bool>(0) {
@@ -180,6 +198,7 @@ fn thread(row: &Row) -> Thread {
         id: row.get::<_, Uuid>("id").to_string(),
         title: row.get("title"),
         channel: row.get("channel"),
+        activity_seq: None,
         archived: row.get("archived"),
     }
 }
@@ -191,11 +210,11 @@ fn categories(
 ) -> Result<Vec<(i64, Category)>> {
     Ok(tx.query("SELECT seq,id,name,archived FROM host_categories WHERE ($1 OR NOT archived) AND seq>$2 ORDER BY seq LIMIT $3", &[&archived,&after,&limit])?.into_iter().map(|r| (r.get("seq"),category(&r))).collect())
 }
-fn threads(
+fn thread_rows(
     tx: &mut Transaction<'_>,
     archived: bool,
     after: i64,
     limit: i64,
-) -> Result<Vec<(i64, Thread)>> {
-    Ok(tx.query("SELECT t.seq,t.id,t.title,t.channel,t.archived FROM host_threads t JOIN host_categories c ON c.id=t.channel WHERE ($1 OR NOT(t.archived OR c.archived)) AND t.seq>$2 ORDER BY t.seq LIMIT $3", &[&archived,&after,&limit])?.into_iter().map(|r| (r.get("seq"),thread(&r))).collect())
+) -> Result<Vec<Row>> {
+    Ok(tx.query("SELECT t.seq,t.id,t.title,t.channel,t.archived,t.activity_seq FROM host_threads t JOIN host_categories c ON c.id=t.channel WHERE ($1 OR NOT(t.archived OR c.archived)) AND t.seq>$2 ORDER BY t.seq LIMIT $3", &[&archived,&after,&limit])?)
 }

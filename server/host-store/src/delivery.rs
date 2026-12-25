@@ -2,7 +2,7 @@ use crate::integration::{grant, touch, verifier};
 use crate::{
     DeviceScope, DirectoryCommand, DirectoryResult, Error, Integration, Result, Store,
     auth::{constant_eq, now},
-    directory::{check_thread, create_thread, directory},
+    directory::{check_thread, create_thread, directory, record_activity},
     files::{attachments, link},
     inbox::notify,
     limit, new_id, random,
@@ -55,7 +55,7 @@ pub enum IntegrationPoll {
 
 fn reserve_turn(tx: &mut Transaction<'_>, i: &Integration) -> Result<Option<Claim>> {
     let Some(row) = tx.query_opt("SELECT t.id,t.chat,t.text,c.title FROM host_turns t JOIN host_threads c ON c.id=t.chat WHERE t.state='queued' AND NOT EXISTS(SELECT 1 FROM host_turns p WHERE p.chat=t.chat AND ((p.seq<t.seq AND p.state='queued') OR p.state IN ('reserved','accepted','unknown'))) ORDER BY t.seq LIMIT 1", &[])? else { return Ok(None); };
-    let id = row.get(0);
+    let id: Uuid = row.get(0);
     let chat = row.get(1);
     let claim_id = new_id()?;
     tx.execute("UPDATE host_turns SET state='reserved',claim_id=$1,claim_generation=$2,claim_epoch=$3,claim_handle=$4,revision=nextval('host_revision') WHERE id=$5", &[&claim_id,&i.generation,&i.epoch,&&i.connection[..],&id])?;
@@ -127,7 +127,11 @@ impl Store {
                     }
                     (chat, "start", Some(channel))
                 }
-                Enqueue::Send { chat } => { check_thread(tx, chat, true)?; (chat, "send", None) }
+                Enqueue::Send { chat } => {
+                    check_thread(tx, chat, true)?;
+                    record_activity(tx, chat)?;
+                    (chat, "send", None)
+                }
             };
             tx.execute("INSERT INTO host_turns(id,chat,text,state,origin,origin_channel) VALUES($1,$2,$3,'queued',$4,$5)", &[&id,&chat,&text,&origin,&channel])?;
             link(tx, scope.id, id, files)?;
@@ -321,7 +325,7 @@ impl Store {
             }
             check_thread(tx,chat,false)?;
             tx.execute("INSERT INTO host_turns(id,chat,text,state,answer,origin,sent_at,answered_at) VALUES($1,$2,'','answered',$3,'push',NULL,floor(extract(epoch FROM clock_timestamp()))::bigint)", &[&id,&chat,&text])?;
-            notify(tx,id,text)?;
+            notify(tx,chat,id,text)?;
             Ok(true)
         })
     }
@@ -446,7 +450,7 @@ impl Store {
             tx.execute("UPDATE host_title_jobs SET state='done' WHERE state='claimed' AND deadline<=$1", &[&time])?;
             if tx.query_opt("SELECT 1 FROM host_title_jobs WHERE state='claimed'", &[])?.is_some() { return Ok(None); }
             let Some(row) = tx.query_opt("SELECT j.chat,j.opener FROM host_title_jobs j JOIN host_threads t ON t.id=j.chat WHERE j.state='pending' ORDER BY t.seq LIMIT 1", &[])? else { return Ok(None); };
-            let chat = row.get(0);
+            let chat: Uuid = row.get(0);
             let id = new_id()?;
             tx.execute("UPDATE host_title_jobs SET state='claimed',job_id=$1,generation=$2,epoch=$3,deadline=$4 WHERE chat=$5", &[&id,&i.generation,&i.epoch,&(time+20),&chat])?;
             Ok(Some(TitleJob { id, chat, text: row.get(1) }))
@@ -610,7 +614,7 @@ fn commit_final(
         return Err(Error::Conflict("Claim cannot accept this final"));
     }
     tx.execute("UPDATE host_turns SET state=CASE WHEN state='released' THEN 'released' ELSE 'answered' END,answer=$1,answered_at=floor(extract(epoch FROM clock_timestamp()))::bigint,revision=nextval('host_revision') WHERE id=$2", &[&text,&turn])?;
-    notify(tx, turn, text)?;
+    notify(tx, chat, turn, text)?;
     Ok(true)
 }
 fn temporary_title(text: &str) -> String {

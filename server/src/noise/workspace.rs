@@ -60,7 +60,7 @@ fn threads(db: &Connection, all: bool, after: Option<v1::Cursor>) -> Result<Page
     page(
         db,
         &format!(
-            "SELECT chats.rowid,chats.id,title,channel,chats.archived {} WHERE (?1 IS NULL OR chats.rowid<?1) AND (?2 OR (chats.archived=0 AND channels.archived=0)) ORDER BY chats.rowid DESC LIMIT 17",
+            "SELECT chats.rowid,chats.id,title,channel,chats.archived,chats.activity_seq {} WHERE (?1 IS NULL OR chats.rowid<?1) AND (?2 OR (chats.archived=0 AND channels.archived=0)) ORDER BY chats.rowid DESC LIMIT 17",
             store::archive::CHAT_DIRECTORY
         ),
         params![after.map(v1::Cursor::rowid), all],
@@ -71,6 +71,7 @@ fn threads(db: &Connection, all: bool, after: Option<v1::Cursor>) -> Result<Page
                 title: r.get(2)?,
                 channel: r.get(3)?,
                 archived: r.get(4)?,
+                activity_seq: Some(r.get::<_, i64>(5)?.to_string()),
             })
         },
     )
@@ -403,4 +404,51 @@ pub async fn execute(app: &App, hash: &Authorization, request: Request) -> Resul
         }
         _ => return Err(BAD),
     })
+}
+
+#[test]
+fn activity_changes_do_not_move_directory_or_inbox_cursors() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    store::init(&mut db)?;
+    for i in 0..18 {
+        let id = format!("thread{i}");
+        store::enqueue(&mut db, &id, &id, "Start", Some("general"), &[])?;
+        store::push(&mut db, &id, &format!("notice{i}"), "Delivery")?;
+    }
+    let first = threads(&db, true, None)?;
+    let latest = inbox(&db, None)?;
+    assert_eq!(first.items.len(), 16);
+    assert_eq!(latest.items.len(), 16);
+    store::push(&mut db, "thread17", "seen", "Already on page one")?;
+    store::push(&mut db, "thread0", "unseen", "Still on page two")?;
+    let rest = threads(&db, true, first.next)?;
+    let older = inbox(&db, latest.next)?;
+    assert!(rest.next.is_none() && older.next.is_none());
+    assert!(
+        first
+            .items
+            .iter()
+            .chain(&rest.items)
+            .map(|t| t.id.as_str())
+            .eq((0..18).rev().map(|i| format!("thread{i}")))
+    );
+    let seq = |t: &v1::Thread| {
+        t.activity_seq
+            .as_deref()
+            .and_then(|s| s.parse::<i64>().ok())
+    };
+    assert!(seq(&rest.items[1]) > seq(&first.items[0]));
+    assert!(
+        latest
+            .items
+            .iter()
+            .chain(&older.items)
+            .map(|n| n.request.as_str())
+            .eq((0..18).rev().map(|i| format!("notice{i}")))
+    );
+    let refresh = inbox(&db, None)?;
+    assert_eq!(refresh.items[0].request, "unseen");
+    assert_eq!(refresh.items[1].request, "seen");
+    assert!(refresh.items.iter().all(|n| n.unread));
+    Ok(())
 }

@@ -37,6 +37,16 @@ Directory reads use `Categories` and `Threads`; request both with `include_archi
 - **Download:** `Download { id }` → `DownloadStart { attachment }`, then one `DownloadNext` per chunk, validating fixed size and sequence. At advertised size send one more `DownloadNext` and await `DownloadComplete`. `DownloadCancel` → `DownloadCancelled`. Read to private temporary storage and expose only after terminal success with exact advertised bytes; discard partial content on errors/closure. Do not render `kind=file`, HTML or SVG inline. Only use the MIME/kind provided by the server for recognized raster, audio and video; use private Blob/object URLs or native local copies with their lifetime tied to authorization. Never use an HTTP range or a direct file URL.
 - Two upload and eight download slots are shared with the loopback adapter; the server returns `busy` without queueing. Idle record timeout is 30 seconds, transfer deadline two minutes, absolute connection lifetime 20 minutes. On expiry/disconnect, reconnect intentionally with fresh transport and restore the same still-valid device; don't automatically replay in-flight mutations. Nonces are independent in each direction and not reset on the same connection. WebSocket, TCP or transfer framing errors must discard pending output.
 
+## Directory and Inbox order
+
+`Threads` pages use immutable creation positions. Collect all pages before sorting by `activity_seq` in descending numeric order. This optional decimal string encodes a positive 64-bit integer. Treat a missing value as zero and keep the page order for ties. A message between pages cannot move a thread across the cursor. Refresh from the first page to see changes to rows already read. This order does not apply to `mimir_workspace`.
+
+SQLite v9 and Hosted PG 011 assign the next workspace sequence in the transaction that creates a thread or commits an owner message, final or push. A retry, rename, move, read or progress update does not advance it. An empty thread keeps its creation position until its first message.
+
+The upgrade cannot recover the exact interleaving of three independent legacy sequences. Keep turn order. Place each notification after the latest turn referenced by that or any earlier notification, in notification order. Place an empty thread after the latest first turn of preceding threads and its associated notifications, or before all turns if none precede it. Use the last position for each thread. Do not create notifications or change read flags.
+
+`Inbox` pages return individual notifications in descending commit order. Group by thread ID after paging. The first notification sets the group order and preview. Count all unread notifications in each group, including older pages. Keep the individual IDs for alerts and read receipts. Opening a group does not mark the thread read. Web opens the thread at its usual position. iPhone retains its direct jump to the previewed reply, including a late final. First unread follows turn order, not delivery order.
+
 ### Message and activity times (additive v1 fields)
 
 | Response payload | Optional UTC Unix seconds (integer) |

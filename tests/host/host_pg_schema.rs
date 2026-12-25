@@ -56,6 +56,9 @@ pub fn seed_password_account(
         "../../server/host-store/migrations/010_knowledge_git_names.sql"
     ))?;
     tx.batch_execute("ALTER TABLE host_knowledge_libraries ALTER COLUMN git_name SET NOT NULL")?;
+    tx.batch_execute(include_str!(
+        "../../server/host-store/migrations/011_thread_activity.sql"
+    ))?;
     tx.execute(&format!("INSERT INTO host_account(singleton,username,salt,verifier) SELECT true,$1,salt,verifier FROM rothcold_ws_{source}.host_account"), &[&username])?;
     tx.commit()?;
     Ok(id)
