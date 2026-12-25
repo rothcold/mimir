@@ -1,5 +1,6 @@
 import type { Attachment } from "../noise/noise-link.ts";
-import type { Page } from "./client-commands.ts";
+import type { Archived, Page } from "./client-commands.ts";
+import type { Chat } from "./models.ts";
 
 export class LocalFileError extends Error {}
 export const lost = () =>
@@ -23,6 +24,18 @@ export async function pages<T>(
 		}
 	} while (after !== null);
 	return items;
+}
+
+export async function threadPages(
+	load: (after: string | null) => Promise<Page<Archived<Chat>>>,
+): Promise<Chat[]> {
+	// Cursors follow immutable creation order, not the mutable 64-bit activity sequence.
+	const chats = await pages(load);
+	return chats
+		.sort((a, b) =>
+			Number(BigInt(b.activity_seq ?? 0) - BigInt(a.activity_seq ?? 0)),
+		)
+		.map((chat) => ({ ...chat, archived: flag(chat.archived) }));
 }
 
 export const MiB = 1024 * 1024;

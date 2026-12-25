@@ -106,6 +106,7 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
         let device = try await fresh.restore(credential)
         try verify(device.name == "Native harness", "restore uses same device")
         await fresh.close()
+        try directoryActivityOrdering()
         let general = try await primary.directory()
         try verify(general.active.first?.id == "general", "Rust directory read")
         for index in 0..<18 {
@@ -121,11 +122,21 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
         let retry: CreatedThread = try await primary.call(.startThread(channel: category.id, message: opening), .threadStarted)
         try verify(thread.fresh && !retry.fresh && thread.id == retry.id, "stable start receipt retry")
         try verify(thread.sentAt != nil && thread.sentAt == retry.sentAt, "SQLite v8 start time survives retry")
+        // The original thread now falls outside the first creation-order page.
+        for index in 0..<16 {
+            let newer = WireMessage(id: uuid(), text: "Newer thread \(index)", attachments: [])
+            let _: CreatedThread = try await primary.call(.startThread(channel: category.id, message: newer), .threadStarted)
+        }
         let reply = WireMessage(id: uuid(), text: "queued after original", attachments: [])
         let result: QueuedTurn = try await primary.call(.sendTurn(chat: thread.id, message: reply), .turnSent)
         try verify(result.id == reply.id && result.fresh, "reply enqueued")
         let resultRetry: QueuedTurn = try await primary.call(.sendTurn(chat: thread.id, message: reply), .turnSent)
         try verify(!resultRetry.fresh && result.sentAt != nil && result.sentAt == resultRetry.sentAt, "SQLite v8 send time survives retry")
+        let reordered = try await primary.directory()
+        let active = reordered.active.first { $0.id == category.id }
+        try verify(reordered.threads.count == 17 && Set(reordered.threads.map(\.id)).count == 17 &&
+                   reordered.threads.first?.id == thread.id && active?.threads.first?.id == thread.id,
+                   "latest message promotes a later-page thread in both directory projections")
         try await primary.perform(.renameThread(id: thread.id, title: "Keep stable thread ID"), .threadRenamed)
         try await primary.perform(.archiveCategory(id: category.id, archived: true), .archived)
         let archived = try await primary.directory()
@@ -138,6 +149,23 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
         try await primary.perform(.moveThread(id: thread.id, channel: "general"), .threadMoved)
         let moved = try await primary.directory()
         try verify(moved.active.first?.threads.contains { $0.id == thread.id && $0.title == "Keep stable thread ID" } == true, "stable move and rename")
+    }
+
+    private static func directoryActivityOrdering() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let rows = try decoder.decode([DirectoryThreadRow].self, from: Data("""
+        [
+          {"id":"legacy-a","title":"A","channel":"general","archived":false},
+          {"id":"nine","title":"B","channel":"general","archived":false,"activity_seq":"9"},
+          {"id":"ten","title":"C","channel":"general","archived":false,"activity_seq":"10"},
+          {"id":"legacy-b","title":"D","channel":"general","archived":false},
+          {"id":"tie","title":"E","channel":"general","archived":false,"activity_seq":"10"}
+        ]
+        """.utf8))
+        let directory = WorkspaceDirectory(categories: [], rows: rows)
+        try verify(directory.threads.map(\.id) == ["ten", "tie", "nine", "legacy-a", "legacy-b"],
+                   "numeric ordering is stable for ties and absent activity sequences")
     }
 
     private struct CrossClientFile: Encodable {
@@ -241,6 +269,16 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
         try verify(workspace.entryUnread == [turn, delivery.id], "unread snapshot includes a late reply and a proactive delivery")
         await workspace.jumpToFirstUnread()
         try verify(workspace.replyTarget == .firstUnread(turn), "a newer notification does not outrank the earlier timeline reply")
+        await workspace.navigate(.inbox)
+        try verify(workspace.inboxThreads.count == 1 && workspace.inboxThreads.first?.unreadCount == 2 &&
+                   workspace.inboxThreads.first?.latest.request == delivery.id, "one group uses the newest notification and counts both unread")
+        try await api.perform(.readReply(chat: chat, id: delivery.id))
+        try await api.perform(.archiveThread(id: chat, archived: true), .archived)
+        await workspace.refresh()
+        let archived = workspace.inboxThreads.first
+        try verify(archived?.id == chat && archived?.category == "General" && archived?.unreadCount == 1 &&
+                   archived?.latest.preview == "Proactive delivery" && archived?.latest.unread == false,
+                   "archived groups keep the latest preview when only an older reply is unread")
     }
 
     private static func conflict(_ run: () async throws -> Void) async throws {

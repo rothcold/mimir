@@ -199,12 +199,43 @@ async function unreadVisit(page, origin, fixture) {
 		await fixture.post("push", { chat, id, text: `Checklist item ${i} approved.` });
 		await fixture.nativeCall({ type: "read_reply", chat, id });
 	}
+	const other = randomUUID();
+	await fixture.nativeCall({ type: "start_thread", channel: "general", message: { id: other, text: "Design review" } });
+	await fixture.complete(other, "Updated the narrow-screen layout.");
+	await fixture.nativeCall({ type: "read_reply", chat: other, id: other });
+	await page.setViewportSize({width:1240, height:840});
+	await page.goto(`${origin}/#channel/general`);
+	const directory = page.locator(".category-threads a");
+	const sidebar = page.locator('.sidebar .nav-group').filter({ has: page.locator('.category-row a[href="#channel/general"]') }).locator('.thread-links a:not(.start-thread)');
+	for (const list of [directory, sidebar]) {
+		await fixture.eventually(async () => await list.first().getAttribute("href") === `#${other}`, 10000);
+	}
 	const latest = randomUUID();
 	const preview = "The launch checklist is complete.";
 	await fixture.post("push", { id: latest, chat, text: preview });
+	for (const list of [directory, sidebar]) {
+		await fixture.eventually(async () => await list.first().getAttribute("href") === `#${chat}`, 10000);
+		assert.equal(await list.nth(1).getAttribute("href"), `#${other}`);
+	}
+	await page.goto(`${origin}/#inbox`);
 	await page.reload();
-	const notice = page.locator(`.inbox-pane a[href="#${chat}"]`).filter({ hasText: preview });
-	await notice.waitFor();
+	const inbox = page.locator(".inbox-pane");
+	const notice = inbox.locator(`a[href="#${chat}"]`);
+	await notice.getByText(preview, { exact: true }).waitFor();
+	await notice.locator(".inbox-category").filter({hasText: /.+/}).waitFor();
+	assert.equal(await notice.count(), 1, "a paged thread has only one Inbox row");
+	assert.equal(await notice.locator(".inbox-count").textContent(), "2 unread");
+	assert.deepEqual(await inbox.locator(".items a").evaluateAll(links => links.slice(0, 2).map(a => a.hash)), [`#${chat}`, `#${other}`]);
+	await inbox.getByRole("heading", { name: "Latest by thread" }).waitFor();
+	const total = (await fixture.pages({ type: "inbox" })).filter(e => e.unread).length;
+	assert.equal(await inbox.locator(".inbox-summary span").textContent(), `${String(total).padStart(2, "0")} unread`);
+	for (const [width, height] of [[1240, 840], [390, 844]]) {
+		await page.setViewportSize({width, height});
+		await page.mouse.move(0, 0);
+		assert(await inbox.locator(".pane-scroll").evaluate(el => el.scrollWidth <= el.clientWidth));
+		await themeScreens(page, "inbox-by-thread", [[".inbox-summary h2"], [".inbox-summary span"], [".inbox-category"], [".inbox-thread-title"], [".inbox-preview"], ['[data-unread="true"] .inbox-count'], ['[data-unread="false"] .inbox-count']]);
+	}
+	await page.setViewportSize({width:1240, height:840});
 	const unread = async () => (await fixture.pages({ type: "inbox" })).filter(e => e.chat === chat && e.unread).map(e => e.request);
 	assert.equal((await unread()).length, 2, "opening Inbox is not a read");
 	await notice.click();
@@ -229,7 +260,7 @@ async function unreadVisit(page, origin, fixture) {
 		await themeScreens(page, "thread-unread", [[".reply-unread"], [".first-unread"]]);
 	}
 	await page.goto(`${origin}/#inbox`);
-	await notice.getByText(/ · Read$/).waitFor();
+	await notice.getByText("Read", { exact: true }).waitFor();
 	// Open by hash between Inbox polls. The previous visit's markers must not leak.
 	const between = randomUUID();
 	await fixture.post("push", { id: between, chat, text: "One more review before launch." });
@@ -244,6 +275,7 @@ async function unreadVisit(page, origin, fixture) {
 	assert.equal(await marker(during).count(), 0, "later delivery is not an entry marker");
 	assert(await marker(between).isVisible());
 	await page.goto(`${origin}/#inbox`);
+	await notice.getByText("Review complete.", { exact: true }).waitFor();
 	await notice.click();
 	await page.locator("#turns").getByText(preview, { exact: true }).waitFor();
 	assert.equal(await jump.count(), 0, "a read thread has no jump control");

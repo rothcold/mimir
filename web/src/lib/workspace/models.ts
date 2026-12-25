@@ -2,6 +2,7 @@ import type { Attachment } from "../noise/noise-link.ts";
 
 export type Archived = 0 | 1;
 export type Chat = {
+	activity_seq?: string;
 	id: string;
 	title: string;
 	channel: string;

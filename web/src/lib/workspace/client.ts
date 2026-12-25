@@ -46,6 +46,7 @@ import {
 	MiB,
 	mimeByKind,
 	pages,
+	threadPages,
 } from "./client-support.ts";
 import {
 	HistoryCache,
@@ -671,7 +672,7 @@ export class WorkspaceClient {
 					)
 				).page,
 		);
-		const chats = await pages(
+		const chats = await threadPages(
 			async (after) =>
 				(await this.call("threads", { include_archived: true, after }, signal))
 					.page,
@@ -681,7 +682,7 @@ export class WorkspaceClient {
 				...item,
 				archived: flag(item.archived),
 			})),
-			chats: chats.map((item) => ({ ...item, archived: flag(item.archived) })),
+			chats,
 		};
 	}
 	async latestHistory(chat: string, signal: AbortSignal, older?: string) {

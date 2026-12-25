@@ -1432,6 +1432,9 @@ pub struct Thread {
     pub title: String,
     pub channel: String,
     pub archived: bool,
+    /// Decimal workspace sequence for display after paging, never a cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_seq: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

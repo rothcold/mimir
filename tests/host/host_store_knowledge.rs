@@ -115,7 +115,7 @@ fn migration_009_adds_knowledge_tables_to_every_workspace_once() -> TestResult {
         .into_iter()
         .map(|r| r.get(0))
         .collect();
-    assert_eq!(versions, [7, 8, 9, 10]);
+    assert_eq!(versions, [7, 8, 9, 10, 11]);
     let schemas: i64 = db
         .query_one(
             "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relname='host_knowledge_libraries' AND n.nspname LIKE 'rothcold_ws_%'",
@@ -124,7 +124,7 @@ fn migration_009_adds_knowledge_tables_to_every_workspace_once() -> TestResult {
         .get(0);
     assert_eq!(schemas, 2);
     // An unknown later version is refused instead of guessed at.
-    db.execute("INSERT INTO rothcold_host.schema_version VALUES (11)", &[])?;
+    db.execute("INSERT INTO rothcold_host.schema_version VALUES (12)", &[])?;
     assert!(matches!(
         Store::new(config.connect(NoTls)?).migrate(),
         Err(Error::Conflict(_))
@@ -132,8 +132,9 @@ fn migration_009_adds_knowledge_tables_to_every_workspace_once() -> TestResult {
     Ok(())
 }
 
-/// Migration 009 taken out of one workspace schema again: its layout under version 8.
-const UNDO_009: &str = "
+/// Restore a workspace to its layout under version 8.
+const REVERT_TO_008: &str = "
+    ALTER TABLE host_threads DROP COLUMN activity_seq;
     DROP TABLE host_knowledge_link_state, host_knowledge_links, host_knowledge_pending,
         host_knowledge_pushes, host_knowledge_requests, host_knowledge_pair_choices,
         host_knowledge_agent;
@@ -160,7 +161,7 @@ const LAYOUT_DIFFERENCES: &str = "
 
 #[test]
 fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> TestResult {
-    // Data written by the current code, then version 9 taken out again (as the M2 isolation
+    // Data written by the current code, then later migrations taken out again (as the M2 isolation
     // test does for 006): a v8 database whose two workspaces already hold devices, chats, a
     // chat file and a grant.
     let (config, mut store) = database()?;
@@ -198,11 +199,11 @@ fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> Test
     let mut tx = db.transaction()?;
     for account in accounts {
         tx.batch_execute(&format!(
-            "SET LOCAL search_path TO {}, pg_temp; {UNDO_009}",
+            "SET LOCAL search_path TO {}, pg_temp; {REVERT_TO_008}",
             workspace(account)
         ))?;
     }
-    tx.batch_execute("DELETE FROM rothcold_host.schema_version WHERE version IN (9,10)")?;
+    tx.batch_execute("DELETE FROM rothcold_host.schema_version WHERE version IN (9,10,11)")?;
     // The fixture has the layout that migrations 001 to 006 and the account column give.
     tx.batch_execute("CREATE SCHEMA v8_reference; SET LOCAL search_path TO v8_reference, pg_temp")?;
     install_legacy(&mut tx, 6)?;
@@ -222,7 +223,7 @@ fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> Test
     // The new binary starts: version 9 reaches both populated workspaces.
     let mut store = Store::new(config.connect(NoTls)?);
     store.migrate()?;
-    assert_eq!(versions(&mut db)?, [7, 8, 9, 10]);
+    assert_eq!(versions(&mut db)?, [7, 8, 9, 10, 11]);
     let schemas: i64 = db
         .query_one(
             "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relname='host_knowledge_libraries' AND n.nspname LIKE 'rothcold_ws_%'",
@@ -275,8 +276,8 @@ fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> Test
             "INSERT INTO rothcold_host.schema_version VALUES (8)",
         ),
         (
-            "INSERT INTO rothcold_host.schema_version VALUES (11)",
-            "DELETE FROM rothcold_host.schema_version WHERE version=11",
+            "INSERT INTO rothcold_host.schema_version VALUES (12)",
+            "DELETE FROM rothcold_host.schema_version WHERE version=12",
         ),
     ] {
         config.connect(NoTls)?.batch_execute(change)?;
@@ -287,7 +288,7 @@ fn migration_009_upgrades_a_v8_database_with_populated_workspaces_once() -> Test
         config.connect(NoTls)?.batch_execute(undo)?;
         assert_eq!(snapshot()?, rows);
     }
-    assert_eq!(versions(&mut config.connect(NoTls)?)?, [7, 8, 9, 10]);
+    assert_eq!(versions(&mut config.connect(NoTls)?)?, [7, 8, 9, 10, 11]);
     assert_eq!(store.history(&a, chat, 0)?.len(), 1);
     Ok(())
 }
@@ -624,7 +625,8 @@ fn migration_010_and_new_pairings_keep_clone_names_stable() -> TestResult {
     let global = store.knowledge_libraries(&scope)?[0].id;
     db.batch_execute(&format!(
         "ALTER TABLE {schema}.host_knowledge_libraries DROP COLUMN git_name;
-        DELETE FROM rothcold_host.schema_version WHERE version=10"
+        ALTER TABLE {schema}.host_threads DROP COLUMN activity_seq;
+        DELETE FROM rothcold_host.schema_version WHERE version IN (10,11)"
     ))?;
     for (n, name) in [(3, "Hermes"), (2, "Hermes"), (1, "Knowledge Base")] {
         db.execute(&format!("INSERT INTO {schema}.host_knowledge_libraries (id,kind,name,created_at) VALUES ($1,'agent',$2,1)"), &[&Uuid::from_u128(n), &name])?;

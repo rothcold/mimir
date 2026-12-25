@@ -355,7 +355,7 @@ async function checkLateFinal(primary, reader, fixture, cert, observer) {
 
 	await reader.getByRole("link", { name: /Notifications [0-9]+ unread/ }).click();
 	const event = reader.locator(".inbox-pane li").filter({ hasText: marker });
-	await event.getByText(/Unread/).waitFor();
+	await event.getByText("1 unread", { exact: true }).waitFor();
 	await openHash(reader, fixture.chat);
 	await latest.waitFor();
 	const older = reader.getByRole("button", { name: "Load earlier messages", exact: true });
@@ -372,7 +372,7 @@ async function checkLateFinal(primary, reader, fixture, cert, observer) {
 	assert.equal(await reader.getByRole("link", { name: "Notifications 1 unread" }).count(), 1, "fetching earlier pages is not a receipt");
 	await reader.bringToFront();
 	await reader.getByRole("link", { name: "Notifications 1 unread" }).click();
-	await event.getByText(/Unread/).waitFor();
+	await event.getByText("1 unread", { exact: true }).waitFor();
 	await openHash(reader, fixture.chat);
 	await latest.waitFor();
 	assert.equal(await finalRow.count(), 0, "earliest unread is outside the reopened window");
@@ -386,7 +386,7 @@ async function checkLateFinal(primary, reader, fixture, cert, observer) {
 	await checkTimeLayout(reader, finalRow);
 	await screenshots(reader, "official-history-late-final", ".assistant-turn .speaker time.message-time");
 	await reader.getByRole("link", { name: /Notifications [0-9]+ unread/ }).click();
-	await event.getByText(/ · Read$/).waitFor();
+	await event.getByText("Read", { exact: true }).waitFor();
 
 	const deliveryId = randomUUID();
 	const delivery = `Hosted ${nonce} unsolicited delivery`;

@@ -923,7 +923,7 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
     let mut client = Client::connect(addr, legacy_pin).unwrap();
     login(&mut client, OWNER);
     assert!(
-        matches!(result(&mut client, Request::Threads { include_archived: true, after: None }), Outcome::Threads { page } if page.items[0].id == "old")
+        matches!(result(&mut client, Request::Threads { include_archived: true, after: None }), Outcome::Threads { page } if page.items[0].id == "old" && page.items[0].activity_seq.is_some())
     );
     assert!(
         matches!(result(&mut client, Request::History { chat: "old".into(), after: None }), Outcome::History { page } if !page.items.is_empty() && page.items.iter().all(|row| row.sent_at.is_none() && row.answered_at.is_none()))
@@ -932,5 +932,5 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
     let version: u32 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
 }

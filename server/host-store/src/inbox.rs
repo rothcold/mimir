@@ -1,4 +1,8 @@
-use crate::{DeviceScope, Result, Store, directory::check_thread, limit};
+use crate::{
+    DeviceScope, Result, Store,
+    directory::{check_thread, record_activity},
+    limit,
+};
 use postgres::Transaction;
 use pulldown_cmark::{Event, Options, Parser, TagEnd};
 use rothcold_noise_protocol::v1::Notification;
@@ -13,7 +17,7 @@ impl Store {
         amount: u16,
     ) -> Result<Vec<(i64, Notification)>> {
         self.with_device(scope, |tx| {
-            Ok(tx.query("SELECT n.seq,n.request,n.unread,n.preview,t.chat,c.channel,c.title FROM host_inbox n JOIN host_turns t ON t.id=n.request JOIN host_threads c ON c.id=t.chat WHERE n.seq>$1 ORDER BY n.seq LIMIT $2", &[&after,&limit(amount)])?.into_iter().map(|r| (r.get("seq"), Notification { request: r.get::<_, Uuid>("request").to_string(), chat: r.get::<_, Uuid>("chat").to_string(), channel: r.get("channel"), unread: r.get("unread"), title: r.get("title"), preview: r.get("preview") })).collect())
+            Ok(tx.query("SELECT n.seq,n.request,n.unread,n.preview,t.chat,c.channel,c.title FROM host_inbox n JOIN host_turns t ON t.id=n.request JOIN host_threads c ON c.id=t.chat WHERE ($1::bigint=0 OR n.seq<$1) ORDER BY n.seq DESC LIMIT $2", &[&after,&limit(amount)])?.into_iter().map(|r| (r.get("seq"), Notification { request: r.get::<_, Uuid>("request").to_string(), chat: r.get::<_, Uuid>("chat").to_string(), channel: r.get("channel"), unread: r.get("unread"), title: r.get("title"), preview: r.get("preview") })).collect())
         })
     }
     pub fn read_reply(&mut self, scope: &DeviceScope, chat: Uuid, turn: Uuid) -> Result<()> {
@@ -31,12 +35,12 @@ impl Store {
     }
 }
 
-pub(crate) fn notify(tx: &mut Transaction<'_>, id: Uuid, markdown: &str) -> Result<()> {
+pub(crate) fn notify(tx: &mut Transaction<'_>, chat: Uuid, id: Uuid, markdown: &str) -> Result<()> {
     tx.execute(
         "INSERT INTO host_inbox(request,preview) VALUES($1,$2)",
         &[&id, &preview(markdown)],
     )?;
-    Ok(())
+    record_activity(tx, chat)
 }
 
 fn preview(markdown: &str) -> String {

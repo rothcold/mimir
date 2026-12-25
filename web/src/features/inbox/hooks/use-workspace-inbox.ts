@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type { InboxEvent } from "../../../lib/workspace/models.ts";
 import { failure, type Report } from "../../../utils/report.ts";
+import { inboxSummary } from "../model/inbox-summary.ts";
 import type { BrowserAlerts } from "./use-browser-alerts.ts";
 export function useWorkspaceInbox(
 	server: WorkspaceClient,
@@ -95,6 +96,14 @@ export function useWorkspaceInbox(
 		);
 		refresh((n) => n + 1);
 	}
-	return { events, unreadAtOpen: visit.unread, onRead, markRead, moveEvents };
+	const summary = useMemo(() => inboxSummary(events), [events]);
+	return {
+		events,
+		summary,
+		unreadAtOpen: visit.unread,
+		onRead,
+		markRead,
+		moveEvents,
+	};
 }
 export type InboxState = ReturnType<typeof useWorkspaceInbox>;

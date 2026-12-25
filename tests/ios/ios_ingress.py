@@ -171,6 +171,9 @@ class ThreadTimelineFixture:
     def __init__(self, authorize, adapter):
         self.authorize, self.adapter = authorize, adapter
         with self.peer() as client:
+            notes = self.start(client, "Release notes", "Is the preview ready?")
+            self.finish(notes, notes, "The preview is ready for review.")
+            client.call("read_reply", chat=notes, id=notes)
             overview = self.start(client, "Timeline overview", "Noise browser fixture message")
             adapter_call(adapter, "update", chat=overview, turn=overview,
                          id="timeline-activity", kind="progress", text="Fixture progress")
@@ -179,11 +182,14 @@ class ThreadTimelineFixture:
             self.finish(self.chat, self.chat, "Earliest final stays unread off-screen.")
             for number in range(1, 9):
                 turn = self.queue(client, self.chat, f"Timeline message {number:02}")
-                answer = "Specific Inbox destination" if number == 2 else f"Earlier final {number:02}"
-                self.finish(self.chat, turn, f"{answer}\n\nA synthetic reply with enough content to separate the turns. "
-                                            "This conversation has several screens of history.")
                 if number == 2:
+                    # Its late final will make an older turn the newest notification in this group.
                     self.inbox_target = turn
+                    adapter_call(adapter, "connect")
+                    client.call("release_turn", chat=self.chat, id=turn)
+                    continue
+                self.finish(self.chat, turn, f"Earlier final {number:02}\n\nA synthetic reply with enough content to separate the turns. "
+                                            "This conversation has several screens of history.")
             self.initial = self.queue(client, self.chat, "Latest timeline question")
             self.finish(self.chat, self.initial, self.long_final("Initial long final"))
 
@@ -233,7 +239,10 @@ class ThreadTimelineFixture:
         if action == "read-state":
             with self.peer() as client:
                 unread = {entry["request"]: entry["unread"] for entry in client.pages("inbox")}
-            return {"earliest": unread[self.chat], "specific": unread[self.inbox_target], "initial": unread[self.initial]}
+            state = {"earliest": unread[self.chat], "initial": unread[self.initial]}
+            if self.inbox_target in unread:
+                state["specific"] = unread[self.inbox_target]
+            return state
         if action == "append-while-away":
             with self.peer() as client:
                 new_turn = self.queue(client, self.chat, "New turn while reading earlier")
@@ -243,6 +252,8 @@ class ThreadTimelineFixture:
                 self.growing = self.queue(client, self.chat, "New turn for a following reader")
         elif action == "finish-while-following":
             self.finish(self.chat, self.growing, self.long_final("Growing final"))
+        elif action == "late-inbox-final":
+            self.finish(self.chat, self.inbox_target, "Specific Inbox destination\n\nThis late final belongs to an earlier turn.")
         elif action == "append-after-inbox-jump":
             with self.peer() as client:
                 new_turn = self.queue(client, self.chat, "New turn after an Inbox jump")

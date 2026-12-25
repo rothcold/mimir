@@ -9,25 +9,32 @@ struct InboxView: View {
         Button("Refresh inbox", systemImage: "arrow.clockwise") { Task { await workspace.refresh() } }
             .buttonStyle(ActionStyle(palette: palette)).disabled(workspace.busy)
         if workspace.inbox.isEmpty { Text("No replies yet.").foregroundStyle(palette.mutedForeground) }
-        InstrumentLabel(text: "Recent deliveries", palette: palette).accessibilityAddTraits(.isHeader)
-        ForEach(workspace.inbox) { entry in
+        InstrumentLabel(text: "Latest by thread", palette: palette).accessibilityAddTraits(.isHeader)
+        ForEach(workspace.inboxThreads) { thread in
+            let entry = thread.latest
+            let unread = thread.unreadCount > 0
             Button {
                 Task { await workspace.navigate(.thread(entry.chat), reply: entry.request) }
             } label: {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        MeridianBadge(text: entry.unread ? "Unread" : "Read", emphasized: entry.unread, palette: palette)
-                        Text(entry.title).font(.headline).foregroundStyle(palette.foreground)
-                        if !entry.preview.isEmpty { Text(entry.preview).font(.callout).foregroundStyle(palette.mutedForeground) }
+                        HStack(spacing: 10) {
+                            MeridianBadge(text: unread ? "\(thread.unreadCount) unread" : "Read", emphasized: unread, palette: palette)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text(thread.category).font(.caption.monospaced().weight(.medium))
+                                .foregroundStyle(palette.mutedForeground).lineLimit(1)
+                        }
+                        Text(thread.title).font(.headline).foregroundStyle(palette.foreground)
+                        if !entry.preview.isEmpty { Text(entry.preview).font(.subheadline).foregroundStyle(palette.mutedForeground).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").foregroundStyle(palette.mutedForeground).accessibilityHidden(true)
                 }
                 .padding(12)
                 .frame(minHeight: 44)
-                .background(entry.unread ? palette.card : palette.background, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
+                .background(unread ? palette.card : palette.background, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
                 .multilineTextAlignment(.leading)
-                .overlay(alignment: .leading) { if entry.unread { palette.accentForeground.frame(width: 3).padding(.vertical, 8) } }
+                .overlay(alignment: .leading) { if unread { palette.accentForeground.frame(width: 3).padding(.vertical, 8) } }
                 .contentShape(Rectangle())
             }
             .disabled(workspace.busy)
