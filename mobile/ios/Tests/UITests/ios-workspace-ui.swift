@@ -159,6 +159,17 @@ final class IOSWorkspaceUITests: XCTestCase {
         try await Task.sleep(for: .seconds(5.8))
         XCTAssertEqual(afterInbox.frame.minY, afterInboxY, accuracy: 3, "Poll must not reapply the Inbox jump")
 
+        tap(app.buttons["First unread"], in: app)
+        let first = final("Earliest final stays unread", in: app)
+        XCTAssertTrue(first.isHittable, "First unread jumps to the earliest reply, not the most recent notification")
+        let firstMarker = app.staticTexts.matching(identifier: "unreadReply").firstMatch
+        XCTAssertTrue(firstMarker.isHittable)
+        XCTAssertGreaterThanOrEqual(firstMarker.frame.minY, timeline.frame.minY)
+        XCTAssertLessThan(firstMarker.frame.midY, first.frame.midY, "The first reply's badge is visible above its body")
+        try await expectReadState(control, earliest: false, specific: false)
+        XCTAssertTrue(app.buttons["First unread"].isHittable)
+        capture("27-first-unread-after-receipt", app: app)
+
         swipeBackFromLeftEdge(in: app)
         XCTAssertTrue(app.staticTexts["Inbox"].waitForExistence(timeout: 10), "Back returns to the opening Inbox")
         XCTAssertFalse(app.staticTexts["threadHeading"].exists)
@@ -564,12 +575,17 @@ final class IOSWorkspaceUITests: XCTestCase {
         XCTAssertTrue(reply.waitForExistence(timeout: 10))
         let timeline = app.scrollViews["threadTimeline"]
         XCTAssertLessThan(reply.frame.minY, timeline.frame.midY, "Short history starts below the header, not at the bottom")
+        let unread = theme == "light" // the visible reply was read before the second visit
+        XCTAssertEqual(app.staticTexts["unreadReply"].exists, unread)
+        XCTAssertEqual(app.buttons["First unread"].exists, unread)
         capture(theme == "light" ? "21-thread-light" : "23-thread-dark", app: app)
         XCTAssertTrue(app.staticTexts["ownerMessageTime"].exists)
         XCTAssertTrue(app.staticTexts["agentMessageTime"].exists)
         tap(app.buttons["Activity (1)"], in: app)
         XCTAssertTrue(app.staticTexts["activityTime"].waitForExistence(timeout: 5))
-        tap(app.buttons["Activity (1)"], in: app)
+        tap(app.buttons[unread ? "First unread" : "Activity (1)"], in: app)
+        XCTAssertTrue(app.staticTexts["activityTime"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(reply.isHittable)
         let editor = app.textViews["messageEditor"]
         tap(editor, in: app)
         editor.typeText("Thanks for the update.\nI will review the next step.")

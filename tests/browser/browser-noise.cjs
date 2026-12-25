@@ -188,6 +188,68 @@ async function browserFixtures(dir, nativeCall, post, adapterToken) {
 	return { image, wave, nativeCall, post, pages, complete, avatar, eventually };
 }
 
+async function unreadVisit(page, origin, fixture) {
+	const chat = randomUUID();
+	await page.goto(`${origin}/#inbox`);
+	await fixture.nativeCall({ type: "start_thread", channel: "general", message: { id: chat, text: "Launch checklist" } });
+	await fixture.complete(chat, "The release notes are ready for review.");
+	// Leave a read gap longer than one history page between the two unread replies.
+	for (let i = 1; i <= 21; i++) {
+		const id = randomUUID();
+		await fixture.post("push", { chat, id, text: `Checklist item ${i} approved.` });
+		await fixture.nativeCall({ type: "read_reply", chat, id });
+	}
+	const latest = randomUUID();
+	const preview = "The launch checklist is complete.";
+	await fixture.post("push", { id: latest, chat, text: preview });
+	await page.reload();
+	const notice = page.locator(`.inbox-pane a[href="#${chat}"]`).filter({ hasText: preview });
+	await notice.waitFor();
+	const unread = async () => (await fixture.pages({ type: "inbox" })).filter(e => e.chat === chat && e.unread).map(e => e.request);
+	assert.equal((await unread()).length, 2, "opening Inbox is not a read");
+	await notice.click();
+	const jump = page.getByRole("button", { name: "First unread", exact: true });
+	const marker = id => page.locator(`[data-turn="${id}"] .assistant-turn`).getByText("Unread", { exact: true });
+	await marker(latest).waitFor();
+	await fixture.eventually(async () => (await unread()).length === 1);
+	assert.deepEqual(await unread(), [chat]);
+	assert(await marker(latest).isVisible(), "automatic receipt keeps the marker");
+	await jump.click();
+	await marker(chat).waitFor();
+	await fixture.eventually(async () => (await unread()).length === 0);
+	assert.equal(await page.locator("#turns").getByText("Unread", { exact: true }).count(), 2);
+	for (const [width, height] of [[1240, 840], [390, 844]]) {
+		await page.setViewportSize({width, height});
+		await jump.click();
+		await page.mouse.move(0, 0);
+		assert(await marker(chat).evaluate(el => {
+			const rect = el.getBoundingClientRect(), box = el.closest("#turns").getBoundingClientRect();
+			return rect.top >= box.top && rect.bottom <= box.bottom && rect.right <= box.right;
+		}));
+		await themeScreens(page, "thread-unread", [[".reply-unread"], [".first-unread"]]);
+	}
+	await page.goto(`${origin}/#inbox`);
+	await notice.getByText(/ · Read$/).waitFor();
+	// Open by hash between Inbox polls. The previous visit's markers must not leak.
+	const between = randomUUID();
+	await fixture.post("push", { id: between, chat, text: "One more review before launch." });
+	await page.goto(`${origin}/#${chat}`);
+	await marker(between).waitFor();
+	assert.equal(await marker(latest).count(), 0);
+	await fixture.eventually(async () => (await unread()).length === 0);
+	const during = randomUUID();
+	await fixture.post("push", { id: during, chat, text: "Review complete." });
+	await page.locator("#turns").getByText("Review complete.", { exact: true }).waitFor();
+	await fixture.eventually(async () => (await unread()).length === 0);
+	assert.equal(await marker(during).count(), 0, "later delivery is not an entry marker");
+	assert(await marker(between).isVisible());
+	await page.goto(`${origin}/#inbox`);
+	await notice.click();
+	await page.locator("#turns").getByText(preview, { exact: true }).waitFor();
+	assert.equal(await jump.count(), 0, "a read thread has no jump control");
+	await page.setViewportSize({width:1100, height:820});
+}
+
 async function checkOfficialBootstrapDenials(context, origin, pin) {
 	for (const [configuredPin, reason, packetCount] of [
 		[token(), /Noise pin|secure connection closed/i, 1],
@@ -529,6 +591,7 @@ async function main() {
 		await reply.waitFor();
 		assert.equal((await nativeCall({ type: "threads", include_archived: false })).page.items.some((item) => item.id === thread), true);
 
+		await unreadVisit(page, origin, await browserFixtures(dir, nativeCall, post, adapterToken));
 		const other = await browser.newContext();
 		const lost = await other.newPage();
 		await lost.goto(origin);

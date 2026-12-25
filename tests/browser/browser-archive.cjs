@@ -156,7 +156,7 @@ module.exports = async function workspaceArchive(page, origin, assertLayout, { c
     await page.keyboard.press('Enter');
     await page.getByText('Restore this thread to reply.', {exact:true}).waitFor();
     assert.equal(await reply.count(), 0);
-    assert(await controls.evaluate(el => document.activeElement === el));
+    await page.waitForFunction(el => document.activeElement === el, await controls.elementHandle());
     await controls.press('Enter');
     await archiveControl.focus();
     await page.keyboard.press('Enter');

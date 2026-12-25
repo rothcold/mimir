@@ -36,7 +36,7 @@ struct ConversationView<Feedback: View>: View {
         let firstID: String?
     }
 
-    private enum TimelineAnchor: Hashable { case turn(String), reply(String), latest }
+    private enum TimelineAnchor: Hashable { case turn(String), agent(String), reply(String), latest }
 
     private struct TimelineGeometry: Equatable {
         let content: CGFloat
@@ -58,10 +58,10 @@ struct ConversationView<Feedback: View>: View {
     private var presentsModal: Bool { rename != nil || release != nil || composerModal || managesThread }
     private var allowsRead: Bool { foreground && positioned && !presentsModal }
     private var archived: Bool { thread.map { workspace.directory?.isArchived($0) == true } ?? false }
-    private var readyReplyTarget: String? {
+    private var readyReplyTarget: Workspace.ReplyTarget? {
         guard workspace.threadHistoryLoaded, !workspace.usesHistoryWindow || workspace.historyVerified,
               let target = workspace.replyTarget,
-              workspace.turns.contains(where: { $0.id == target && $0.answer != nil }) || !workspace.hasEarlierHistory else { return nil }
+              workspace.turns.contains(where: { $0.id == target.id && $0.answer != nil }) || !workspace.hasEarlierHistory else { return nil }
         return target
     }
 
@@ -121,6 +121,14 @@ struct ConversationView<Feedback: View>: View {
                     .accessibilityIdentifier("threadHeading")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if workspace.entryUnread?.isEmpty == false {
+                Button("First unread") { Task { await workspace.jumpToFirstUnread() } }
+                    .buttonStyle(ActionStyle(palette: palette, variant: .ghost, compact: true, fillsWidth: false))
+                    .lineLimit(2)
+                    .layoutPriority(1)
+                    .accessibilityHint("Jumps to the first reply that was unread when you opened this thread")
+                    .disabled(workspace.busy || !workspace.threadHistoryLoaded || (workspace.usesHistoryWindow && !workspace.historyVerified))
+            }
             Button { managesThread = true } label: { MeridianIcon(systemName: "ellipsis") }
             .accessibilityLabel("Manage thread")
             .disabled(workspace.busy)
@@ -269,8 +277,11 @@ struct ConversationView<Feedback: View>: View {
 
     private func positionReplyTarget(_ proxy: ScrollViewProxy) -> Bool {
         guard let target = readyReplyTarget else { return false }
-        if workspace.turns.contains(where: { $0.id == target && $0.answer != nil }) {
-            proxy.scrollTo(TimelineAnchor.reply(target), anchor: .top)
+        if workspace.turns.contains(where: { $0.id == target.id && $0.answer != nil }) {
+            switch target {
+            case .inbox(let id): proxy.scrollTo(TimelineAnchor.reply(id), anchor: .top)
+            case .firstUnread(let id): proxy.scrollTo(TimelineAnchor.agent(id), anchor: .top)
+            }
             followsLatest = false
             workspace.consumeReplyTarget()
             return true
@@ -352,7 +363,8 @@ private extension ConversationView {
             if turn.state != .answered || !updates.isEmpty || turn.answer != nil || lazyActivity {
                 MessageRow(workspace: workspace, role: .agent,
                            kind: turn.answer != nil ? "Reply" : updates.isEmpty ? "Turn state" : "Activity", palette: palette,
-                           timestamp: turn.answer != nil ? turn.answeredAt : nil, timestampID: "agentMessageTime") {
+                           timestamp: turn.answer != nil ? turn.answeredAt : nil, timestampID: "agentMessageTime",
+                           unread: turn.answer != nil && workspace.entryUnread?.contains(turn.id) == true) {
                     if turn.state != .answered {
                         Text(stateLabel(turn.state))
                             .font(.caption).foregroundStyle(palette.mutedForeground)
@@ -368,7 +380,13 @@ private extension ConversationView {
                         .disabled(workspace.busy || !workspace.historyVerified)
                         if opened { ForEach(updates) { update in updateCard(update) } }
                     } else if turn.answer != nil && !activity.isEmpty {
-                        DisclosureGroup {
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { workspace.openedActivityTurns.contains(turn.id) },
+                            set: { expanded in
+                                if expanded { workspace.openedActivityTurns.insert(turn.id) }
+                                else { workspace.openedActivityTurns.remove(turn.id) }
+                            }
+                        )) {
                             ForEach(activity) { update in updateCard(update) }
                         } label: {
                             MeridianDisclosureLabel(title: "Activity (\(activity.count))", palette: palette)
@@ -397,6 +415,7 @@ private extension ConversationView {
                             .id(TimelineAnchor.reply(turn.id))
                     }
                 }
+                .id(TimelineAnchor.agent(turn.id))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -461,6 +480,7 @@ private struct MessageRow<Content: View>: View {
     let palette: Palette
     let timestamp: Int64?
     let timestampID: String
+    var unread = false
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -485,6 +505,10 @@ private struct MessageRow<Content: View>: View {
     @ViewBuilder private var nameAndKind: some View {
         Text(workspace.identityName(role)).font(.subheadline.bold()).foregroundStyle(palette.foreground)
         InstrumentLabel(text: kind, palette: palette)
+        if unread {
+            MeridianBadge(text: "Unread", emphasized: true, palette: palette)
+                .accessibilityIdentifier("unreadReply")
+        }
     }
 
     private var time: some View { WorkspaceTimestamp(seconds: timestamp, palette: palette, id: timestampID) }

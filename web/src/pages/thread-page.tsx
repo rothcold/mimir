@@ -60,6 +60,7 @@ export function ThreadPage({
 	return (
 		<Conversation
 			events={events}
+			unreadAtOpen={inbox.unreadAtOpen}
 			alerts={alerts}
 			obscured={obscured}
 			onRead={inbox.onRead}

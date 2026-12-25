@@ -2222,8 +2222,15 @@ header {
 	margin: 4px 0 0;
 	min-height: 36px;
 }
+.thread-bar .first-unread {
+	flex: none;
+	min-height: var(--touch);
+	color: var(--accent-foreground);
+}
 .thread-back {
 	width: auto;
+	flex-shrink: 1;
+	min-width: 0;
 	color: light-dark(var(--accent-foreground), var(--muted-foreground));
 	font-size: 0.8rem;
 	font-weight: 500;
@@ -2319,6 +2326,11 @@ header {
 }
 .turn-index {
 	margin-inline-start: 8px;
+}
+.reply-unread {
+	color: var(--accent-foreground);
+	padding-inline-start: 6px;
+	border-inline-start: 3px solid;
 }
 .speaker {
 	margin-bottom: 6px;

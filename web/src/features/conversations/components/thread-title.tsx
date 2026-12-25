@@ -121,6 +121,8 @@ export function ThreadTitle({
 	channel,
 	channels,
 	markRead,
+	firstUnread,
+	findingUnread,
 	setControlsOpen,
 	rename,
 	move,
@@ -138,6 +140,8 @@ export function ThreadTitle({
 	archived: Archived;
 	archiveReason: string;
 	markRead?: () => void;
+	firstUnread?: () => void;
+	findingUnread: boolean;
 	setControlsOpen: (open: boolean) => void;
 	rename: (title: string) => Promise<void>;
 	report: Report;
@@ -200,7 +204,19 @@ export function ThreadTitle({
 				>
 					<WorkspaceIcon name="back" /> Back to {channel.name}
 				</a>
-				<span className="log-label">Conversation log</span>
+				{firstUnread ? (
+					<Button
+						type="button"
+						variant="ghost"
+						className="first-unread"
+						onClick={firstUnread}
+						disabled={findingUnread}
+					>
+						{findingUnread ? "Finding unread…" : "First unread"}
+					</Button>
+				) : (
+					<span className="log-label">Conversation log</span>
+				)}
 			</div>
 			<Dialog
 				open={open}

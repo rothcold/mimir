@@ -2957,19 +2957,20 @@
               "fontWeight": "normal"
             },
             {
-              "type": "text",
-              "id": "xoAn8",
-              "x": 1045,
-              "y": 167,
-              "name": "CONVERSATION LOG",
-              "fill": "$muted-foreground",
-              "textGrowth": "fixed-width",
-              "width": 167,
-              "content": "CONVERSATION LOG",
-              "fontFamily": "IBM Plex Mono",
-              "fontSize": 11,
-              "fontWeight": "500",
-              "letterSpacing": 0.7
+              "id": "FirstUnreadDD",
+              "type": "ref",
+              "ref": "WebState8",
+              "name": "First unread · jump to earliest marked reply",
+              "x": 1092,
+              "y": 153,
+              "width": 120,
+              "height": 40,
+              "descendants": {
+                "WebState7": {
+                  "content": "First unread",
+                  "fill": "$accent-foreground"
+                }
+              }
             },
             {
               "type": "rectangle",
@@ -3326,8 +3327,31 @@
               "name": "REPLY  /  02",
               "fill": "$muted-foreground",
               "textGrowth": "fixed-width",
-              "width": 230,
+              "width": 92,
               "content": "REPLY  /  02",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "rectangle",
+              "id": "UnreadRailDD",
+              "x": 523,
+              "y": 572,
+              "name": "Unread rail",
+              "fill": "$accent-foreground",
+              "width": 3,
+              "height": 12
+            },
+            {
+              "type": "text",
+              "id": "UnreadReplyDD",
+              "name": "Unread at entry · keep until leaving thread",
+              "x": 532,
+              "y": 572,
+              "fill": "$accent-foreground",
+              "content": "UNREAD",
               "fontFamily": "IBM Plex Mono",
               "fontSize": 10,
               "fontWeight": "500",
@@ -5308,19 +5332,20 @@
               "fontWeight": "normal"
             },
             {
-              "type": "text",
-              "id": "Mc4SY",
-              "x": 1045,
-              "y": 167,
-              "name": "CONVERSATION LOG",
-              "fill": "$muted-foreground",
-              "textGrowth": "fixed-width",
-              "width": 167,
-              "content": "CONVERSATION LOG",
-              "fontFamily": "IBM Plex Mono",
-              "fontSize": 11,
-              "fontWeight": "500",
-              "letterSpacing": 0.7
+              "id": "FirstUnreadDL",
+              "type": "ref",
+              "ref": "WebState8",
+              "name": "First unread · jump to earliest marked reply",
+              "x": 1092,
+              "y": 153,
+              "width": 120,
+              "height": 40,
+              "descendants": {
+                "WebState7": {
+                  "content": "First unread",
+                  "fill": "$accent-foreground"
+                }
+              }
             },
             {
               "type": "rectangle",
@@ -5648,8 +5673,31 @@
               "name": "REPLY  /  02",
               "fill": "$muted-foreground",
               "textGrowth": "fixed-width",
-              "width": 230,
+              "width": 92,
               "content": "REPLY  /  02",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "rectangle",
+              "id": "UnreadRailDL",
+              "x": 523,
+              "y": 572,
+              "name": "Unread rail",
+              "fill": "$accent-foreground",
+              "width": 3,
+              "height": 12
+            },
+            {
+              "type": "text",
+              "id": "UnreadReplyDL",
+              "name": "Unread at entry · keep until leaving thread",
+              "x": 532,
+              "y": 572,
+              "fill": "$accent-foreground",
+              "content": "UNREAD",
               "fontFamily": "IBM Plex Mono",
               "fontSize": 10,
               "fontWeight": "500",
@@ -6770,6 +6818,22 @@
               "fill": "$accent-foreground"
             },
             {
+              "id": "FirstUnreadMD",
+              "type": "ref",
+              "ref": "WebState8",
+              "name": "First unread · jump to earliest marked reply",
+              "x": 254,
+              "y": 129,
+              "width": 120,
+              "height": 40,
+              "descendants": {
+                "WebState7": {
+                  "content": "First unread",
+                  "fill": "$accent-foreground"
+                }
+              }
+            },
+            {
               "type": "text",
               "id": "ghciv",
               "x": 39,
@@ -7073,8 +7137,31 @@
               "name": "REPLY  /  02",
               "fill": "$muted-foreground",
               "textGrowth": "fixed-width",
-              "width": 139,
+              "width": 92,
               "content": "REPLY  /  02",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "rectangle",
+              "id": "UnreadRailMD",
+              "x": 251,
+              "y": 561,
+              "name": "Unread rail",
+              "fill": "$accent-foreground",
+              "width": 3,
+              "height": 12
+            },
+            {
+              "type": "text",
+              "id": "UnreadReplyMD",
+              "name": "Unread at entry · keep until leaving thread",
+              "x": 260,
+              "y": 561,
+              "fill": "$accent-foreground",
+              "content": "UNREAD",
               "fontFamily": "IBM Plex Mono",
               "fontSize": 10,
               "fontWeight": "500",
@@ -8141,6 +8228,22 @@
               "fill": "$accent-foreground"
             },
             {
+              "id": "FirstUnreadML",
+              "type": "ref",
+              "ref": "WebState8",
+              "name": "First unread · jump to earliest marked reply",
+              "x": 254,
+              "y": 129,
+              "width": 120,
+              "height": 40,
+              "descendants": {
+                "WebState7": {
+                  "content": "First unread",
+                  "fill": "$accent-foreground"
+                }
+              }
+            },
+            {
               "type": "text",
               "id": "A5XUY3",
               "x": 39,
@@ -8444,8 +8547,31 @@
               "name": "REPLY  /  02",
               "fill": "$muted-foreground",
               "textGrowth": "fixed-width",
-              "width": 139,
+              "width": 92,
               "content": "REPLY  /  02",
+              "fontFamily": "IBM Plex Mono",
+              "fontSize": 10,
+              "fontWeight": "500",
+              "letterSpacing": 0.7
+            },
+            {
+              "type": "rectangle",
+              "id": "UnreadRailML",
+              "x": 251,
+              "y": 561,
+              "name": "Unread rail",
+              "fill": "$accent-foreground",
+              "width": 3,
+              "height": 12
+            },
+            {
+              "type": "text",
+              "id": "UnreadReplyML",
+              "name": "Unread at entry · keep until leaving thread",
+              "x": 260,
+              "y": 561,
+              "fill": "$accent-foreground",
+              "content": "UNREAD",
               "fontFamily": "IBM Plex Mono",
               "fontSize": 10,
               "fontWeight": "500",

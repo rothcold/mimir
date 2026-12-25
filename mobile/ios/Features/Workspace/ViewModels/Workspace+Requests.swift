@@ -123,6 +123,7 @@ extension Workspace {
         device = nil
         directory = nil
         historyCache.clear()
+        entryUnread = nil
         clearThreadHistory()
         resetAgentConnection()
         passwordChangeError = nil

@@ -3760,11 +3760,35 @@
             },
             {
               "id": "Nui391",
+              "descendants": {
+                "LA0Hb": {
+                  "width": 166
+                },
+                "WjZ67": {
+                  "width": 166
+                }
+              },
               "type": "ref",
               "ref": "BeiVl",
               "name": "Thread navigation",
               "x": 0,
               "y": 103
+            },
+            {
+              "id": "FirstUnreadDark",
+              "type": "ref",
+              "ref": "Nui18",
+              "name": "First unread · jump to earliest marked reply",
+              "x": 222,
+              "y": 113,
+              "width": 114,
+              "height": 44,
+              "descendants": {
+                "Nui17": {
+                  "content": "First unread",
+                  "width": 94
+                }
+              }
             },
             {
               "type": "rectangle",
@@ -3986,12 +4010,29 @@
               "name": "REPLY   /   02",
               "fill": "$muted-foreground",
               "textGrowth": "fixed-width",
-              "width": 190,
+              "width": 105,
               "content": "REPLY   /   02",
               "fontFamily": "IBM Plex Mono",
               "fontSize": 10,
               "fontWeight": "500",
               "letterSpacing": 0.6
+            },
+            {
+              "id": "UnreadReplyDark",
+              "type": "ref",
+              "ref": "Nui44",
+              "name": "Unread at entry · keep until leaving thread",
+              "x": 283,
+              "y": 564,
+              "width": 62,
+              "height": 24,
+              "descendants": {
+                "Nui43": {
+                  "content": "Unread",
+                  "width": 54,
+                  "x": 4
+                }
+              }
             },
             {
               "type": "text",
@@ -7125,11 +7166,35 @@
             },
             {
               "id": "XBQXq",
+              "descendants": {
+                "LA0Hb": {
+                  "width": 166
+                },
+                "WjZ67": {
+                  "width": 166
+                }
+              },
               "type": "ref",
               "ref": "BeiVl",
               "name": "Thread navigation",
               "x": 0,
               "y": 103
+            },
+            {
+              "id": "FirstUnreadLight",
+              "type": "ref",
+              "ref": "Nui18",
+              "name": "First unread · jump to earliest marked reply",
+              "x": 222,
+              "y": 113,
+              "width": 114,
+              "height": 44,
+              "descendants": {
+                "Nui17": {
+                  "content": "First unread",
+                  "width": 94
+                }
+              }
             },
             {
               "type": "rectangle",
@@ -7351,12 +7416,29 @@
               "name": "REPLY   /   02",
               "fill": "$muted-foreground",
               "textGrowth": "fixed-width",
-              "width": 190,
+              "width": 105,
               "content": "REPLY   /   02",
               "fontFamily": "IBM Plex Mono",
               "fontSize": 10,
               "fontWeight": "500",
               "letterSpacing": 0.6
+            },
+            {
+              "id": "UnreadReplyLight",
+              "type": "ref",
+              "ref": "Nui44",
+              "name": "Unread at entry · keep until leaving thread",
+              "x": 283,
+              "y": 564,
+              "width": 62,
+              "height": 24,
+              "descendants": {
+                "Nui43": {
+                  "content": "Unread",
+                  "width": 54,
+                  "x": 4
+                }
+              }
             },
             {
               "type": "text",

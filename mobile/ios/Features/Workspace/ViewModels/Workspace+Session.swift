@@ -96,7 +96,7 @@ extension Workspace {
         seen.removeAll()
         clearThreadHistory()
         catalog = nil
-        replyTarget = reply
+        replyTarget = reply.map(ReplyTarget.inbox)
         if usesHistoryWindow, !historySuspended, case .thread(let chat) = next {
             historyWindow = historyCache.get(chat: chat)
             projectHistory(chat)
@@ -191,6 +191,13 @@ extension Workspace {
         defer { lastRefresh = .now }
         switch panel {
         case .thread(let chat):
+            let generation = historyGeneration
+            guard currentHistory(chat, generation) else { return }
+            if entryUnread == nil {
+                let entries = try await api.inbox()
+                guard currentHistory(chat, generation) else { return }
+                entryUnread = Set(entries.lazy.filter { $0.chat == chat && $0.unread }.map(\.request))
+            }
             if usesHistoryWindow { try await loadThread(chat, api: api) }
             try await refreshProfile(api)
             if !usesHistoryWindow { try await loadThread(chat, api: api) }

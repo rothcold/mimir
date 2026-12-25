@@ -62,7 +62,7 @@ extension Workspace {
         guard currentHistory(chat, generation) else { return }
         if let replyTarget {
             var cursors = Set<String>()
-            while !turns.contains(where: { $0.id == replyTarget }), let older = historyWindow?.older {
+            while !turns.contains(where: { $0.id == replyTarget.id }), let older = historyWindow?.older {
                 guard cursors.insert(older).inserted else { throw APIError.incompatible }
                 try await fetchEarlierHistory(chat, api: api, generation: generation)
                 guard currentHistory(chat, generation) else { return }
@@ -108,6 +108,47 @@ extension Workspace {
             try await fetchEarlierHistory(chat, api: api, generation: generation)
             try await loadWindowActivity(chat, api: api, generation: generation)
         }
+    }
+
+    func jumpToFirstUnread() async {
+        guard case .thread(let chat) = panel, let unread = entryUnread, !unread.isEmpty else { return }
+        let generation = historyGeneration
+        guard currentHistory(chat, generation), !usesHistoryWindow || historyVerified else { return }
+        let answers = turns.lazy.filter { $0.answer != nil }
+        if unread.isSubset(of: answers.map(\.id)), let first = answers.first(where: { unread.contains($0.id) }) {
+            targetFirstUnread(first.id)
+            return
+        }
+        await use { api in
+            guard currentHistory(chat, generation), var window = historyWindow else { return }
+            // Search off-screen: only the destination should become visible for read receipts.
+            if !window.includesLatest {
+                let latest = try await api.latestHistory(chat: chat)
+                guard currentHistory(chat, generation) else { return }
+                window = try historyCache.put(chat: chat, page: latest)
+            }
+            var remaining = unread
+            var cursors = Set<String>()
+            while true {
+                remaining.subtract(window.rows.lazy.filter { $0.turn.answer != nil }.map(\.id))
+                guard !remaining.isEmpty, let older = window.older else { break }
+                guard cursors.insert(older).inserted else { throw APIError.incompatible }
+                let page = try await api.latestHistory(chat: chat, older: older)
+                guard currentHistory(chat, generation) else { return }
+                window = try prependHistory(window: window, page: page)
+            }
+            guard let first = window.rows.first(where: { $0.turn.answer != nil && unread.contains($0.id) }) else { return }
+            historyWindow = window
+            reconcileHistory(chat, items: window.rows)
+            projectHistory(chat)
+            targetFirstUnread(first.id)
+            try await loadWindowActivity(chat, api: api, generation: generation)
+        }
+    }
+
+    private func targetFirstUnread(_ id: String) {
+        openedActivityTurns.remove(id)
+        replyTarget = .firstUnread(id)
     }
 
     func jumpToLatestHistory() async {

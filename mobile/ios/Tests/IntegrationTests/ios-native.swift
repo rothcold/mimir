@@ -39,6 +39,7 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
             switch CommandLine.arguments[1] {
             case "approve": try await approve(api, chat: chat, turn: turn)
             case "recover": try await recover(api, chat: chat, turn: turn)
+            case "unread": try await unreadDeliveries(api, chat: chat, turn: turn)
             default: throw CheckFailed(description: "Unknown harness mode")
             }
             try await api.perform(.logout)
@@ -223,6 +224,23 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
         try await api.perform(.releaseTurn(chat: chat, id: turn))
         let released = try await api.history(chat: chat)
         try verify(released.map(\.state) == [.released, .queued], "explicit original-ID release")
+    }
+
+    @MainActor private static func unreadDeliveries(_ api: NativeAPI, chat: String, turn: String) async throws {
+        let suite = "org.rothcold.agent.ios-fixture-\(uuid())"
+        guard let preferences = UserDefaults(suiteName: suite) else { throw CheckFailed(description: "Disposable preferences") }
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(store: FixtureCredentialStore(), preferences: preferences,
+                                  officialConfig: OfficialServerConfig(info: [:], environment: [:]))
+        workspace.api = api
+        workspace.screen = .workspace
+        await workspace.navigate(.thread(chat))
+        guard let delivery = workspace.turns.last, delivery.text.isEmpty, delivery.answer == "Proactive delivery" else {
+            throw CheckFailed(description: "Expected a delivery without an owner message")
+        }
+        try verify(workspace.entryUnread == [turn, delivery.id], "unread snapshot includes a late reply and a proactive delivery")
+        await workspace.jumpToFirstUnread()
+        try verify(workspace.replyTarget == .firstUnread(turn), "a newer notification does not outrank the earlier timeline reply")
     }
 
     private static func conflict(_ run: () async throws -> Void) async throws {
@@ -493,7 +511,7 @@ extension IOSNoiseHarness {
         await workspace.navigate(.inbox)
         let target = hostedRowID(128_001)
         await workspace.navigate(.thread(long), reply: target)
-        try verify(workspace.turns.count == 128 && workspace.turns.first?.id == target && workspace.replyTarget == target && !workspace.hasEarlierHistory,
+        try verify(workspace.turns.count == 128 && workspace.turns.first?.id == target && workspace.replyTarget == .inbox(target) && !workspace.hasEarlierHistory,
                    "bounded automatic paging locates an older Inbox reply")
         try verify(try await peer.stats()["reads"] == 0, "paging never sends read receipts by itself")
         let beforeCache = try await peer.stats()
@@ -620,6 +638,44 @@ extension IOSNoiseHarness {
         try await peer.command("final/\(chat)/\(hostedRowID(128_001))")
         await workspace.refresh()
         try verify(workspace.turns.map(\.id) == expected, "a late final on a still-unloaded older turn is not appended")
+        try verify(workspace.entryUnread == [], "later finals are not entry unread, even after a refresh")
+
+        let first = hostedRowID(128_001), newest = later[19]
+        await workspace.navigate(.thread(hostedRowID(48_000)))
+        try verify(workspace.entryUnread?.contains(hostedRowID(48_001)) == true, "another thread has its own snapshot")
+        try await peer.command("unknown/\(chat)/\(newest)")
+        try await peer.command("final/\(chat)/\(newest)")
+        _ = try await sendHostedTurns(20, api: api, chat: chat) // Force the 160-turn window to trim its tail on the jump.
+        await workspace.navigate(.thread(chat), reply: early)
+        let unread: Set<String> = [first, early, newest]
+        try verify(workspace.entryUnread == unread && workspace.replyTarget == .inbox(early) && workspace.hasEarlierHistory,
+                   "cached A/B/A visit captures fresh unread without overriding the explicit Inbox target")
+        workspace.consumeReplyTarget()
+        let reads = try await peer.stats()["reads"]
+        workspace.historyCache.recordReceipt(chat: chat, receipt: ReceiptedTurn(id: first, text: "Turn 1", attachments: [], sentAt: nil))
+        workspace.projectHistory(chat)
+        try verify(workspace.turns.last?.id == first && workspace.turns.last?.answer == nil,
+                   "a queued receipt alone cannot locate the final on an unloaded older row")
+        await workspace.jumpToFirstUnread()
+        try verify(workspace.replyTarget == .firstUnread(first) && workspace.turns.first?.id == first && !workspace.historyIncludesLatest,
+                   "First unread pages to the earliest timeline reply, not either end of Inbox order")
+        try verify(try await peer.stats()["reads"] == reads, "searching older pages never marks them read")
+        workspace.consumeReplyTarget()
+        workspace.markVisible(chat: chat, turn: first, visible: true)
+        await workspace.tick()
+        try verify(workspace.entryUnread == unread && workspace.marked.contains(first), "per-reply receipt preserves markers")
+        await workspace.jumpToLatestHistory()
+        try verify(workspace.entryUnread == unread && workspace.historyIncludesLatest && workspace.replyTarget == nil,
+                   "Jump to latest keeps markers without reapplying a jump")
+        await workspace.mutate(.readThread(chat: chat), .ok)
+        try verify(workspace.entryUnread == unread, "explicit whole-thread receipt preserves markers during this visit")
+        workspace.suspendForBackground()
+        await workspace.refreshForeground()
+        try verify(workspace.entryUnread == unread, "reloading history in the same visit preserves a completed snapshot")
+        await workspace.navigate(.directory)
+        try verify(workspace.entryUnread == nil, "leaving clears entry unread")
+        await workspace.navigate(.thread(chat))
+        try verify(workspace.entryUnread == [], "previous markers do not leak into a cached revisit")
     }
 
     private static func sendHostedTurns(_ count: Int, api: NativeAPI, chat: String) async throws -> [String] {
