@@ -40,4 +40,5 @@
 - In disposable PostgreSQL 17 tests, mount the socket directory at `/pg` under a private host scratch directory. The image changes ownership and sets the sticky bit on `/var/run/postgresql`, which prevents host cleanup after an interrupted shutdown.
 - `script/test-hermes-connect` and `script/test-host-e2e` mount a fresh `/tmp` inside bwrap; run them from a checkout outside `/tmp`.
 - On Hermes upgrades, recheck the [Mimir turn log filter](docs/host-hermes-integration.md#turn-diagnostics) against `agent/turn_context.py`. Require zero current adapter previews and exactly one synthetic old-wheel control in `script/test-host-e2e --knowledge`. Use the new adapter for handtest.
+- For v0.6.0 planning, use the [Multi-Agent PRD](docs/multi-agent-prd.md), [technical design](docs/multi-agent-design.md), [checklist](docs/multi-agent-checklist.md) and visible `S.MA` / `I.MA` frames. These are proposals, not the current wire contract. Agents are peers. The default only preselects a participant for new threads. Keep Desktop out of this milestone.
 - Update this file and the runbook when meaningful changes affect the project, its tests, or the installed Hermes contract.
