@@ -15,6 +15,16 @@
 
 仍待核验：双物理主机、真实 ACP 工具审批和拒绝、模型可选协作能力、多人完整离线恢复与逐屏验收。原生 iOS 研发和真机验证移交 Mac。保持默认关闭，不发布或迁移生产数据。
 
+## Mac / iOS 验证记录，2026-12-26
+
+代码：[1a3ee0b](https://github.com/rothcold/mimir/commit/1a3ee0b5ea9b39283a315bf9948ded10cbc1dbd6)，接手自 `66434d2`。Apple silicon macOS，Xcode 27.2（`27B52`），iOS 27.2 模拟器（`iPhone-17e`），Rust 1.100.1，Python 3.15.3。仅合成数据，未使用个人配置、本地 `Local.xcconfig` 或生产账号。下面的勾选只表示列出的验证通过，不代替后面的整项签收。
+
+- [x] 设计与核心协议：`script/ui-theme --check`、`python3 -B tests/ios/ios_design.py`、`cargo test --locked --manifest-path mobile/core/Cargo.toml`（15 项通过，覆盖全部 42 项请求向量、22 项响应向量、21 项非法请求向量与 8 项错误码向量）。`ios-native-tests` 以 Swift 6 `-warnings-as-errors` 编译通过，单测覆盖协议解码校验、原轮迟到回复插回、路由与附件能力检查、配对码规范化及 Inbox 分组标题。
+- [x] iOS 多 Agent 联调与明暗模拟器：`script/test-ios-multi` 在新建的专用 `iPhone-17e`（`iOS-27-2`）模拟器上通过。`ios-native-tests --multi-agent-live` 对接真实 `ROTHCOLD_MULTI_AGENT=1` 服务与两个合成运行器，验证名单、默认成员、DM 幂等与置顶、多人群聊、取消排队投递、移除至零成员只读拦截、编辑资料与归档恢复。Light 流程验证 DM 手动交接、内联新建分类、自动进入新 Thread、私聊原文不外泄与 Inbox 分组（8 张截图）；Dark 流程验证 Agents 目录与详情、能力与刷新简介、Settings 默认成员说明、分类建群、全员仅点名拦截与草稿保留、工作栏实时审批、分组 `/` 命令补全不发送与移除最后一人后的零成员只读状态（9 张截图）。17 张明暗截图均已核查边距、溢出、裁剪与对比度。
+- [x] iOS 既有回归与 Release 构包：`SCREENSHOTS=1 script/test-ios "$simulator_id"` 在专用 `Rothcold Noise Disposable 27.2` 模拟器全量通过（单人 Noise、文件传输、撤销重连、时间线、分类输入框、Hosted 账号与改密、Knowledge 明暗 60 张截图与 OCR 隐私检查）。`script/ios-build --self-hosted` 通过，生成无签名 arm64 真机 Release 包与本地模拟器 Release 包并校验 `Info.plist`。
+
+仍待核验：真机蜂窝/锁屏/通知回跳、手工 Dynamic Type 与 VoiceOver、双物理主机、真实 ACP 工具审批、模型可选协作能力与完整多人停写回滚演练。保持默认关闭，不发布或迁移生产数据。
+
 ## 0. 先冻结契约
 
 - [x] 0.1 本次 [Linux 接入矩阵](multi-agent-runbook.md#接入矩阵)与上方验证记录。按 PRD MA-6 的四条接入路径冻结目标部署、支持矩阵、协作上限和超时阈值。每个 Backend 记录版本、认证、普通对话、会话恢复、显式沉默、点名、主动邀请、DM 交接提案、审批、附件、推送、历史来源、Knowledge 与命令能力。不能用一个实现的结果代表同协议的其他产品。
@@ -96,5 +106,5 @@
 
 - [ ] 6.1 合入顺序：协议向量与开关 → 数据迁移与单人成员等价性 → 多投递及 Adapter → DM 交接与知识绑定 → CLI 双路径 → Web/iPhone → 联合回归。每步保持关闭新能力时的旧流程，跨端兼容完成前不开放多人写入。
 - [ ] 6.2 将以上用例接入现有入口或新增项目脚本。存储和协议：`script/test-noise`、`script/test-host-store`、`script/test-host-bridge`、`script/test-host-runtime`。Hermes：`script/test-gateway`、`script/test-hermes-connect --native-package`、`script/test-host-e2e`。知识：`script/test-host-knowledge`、`script/test-host-e2e --knowledge`。按各脚本平台要求执行。
-- [ ] 6.3 `script/ui-theme --check`、`python3 -B tests/ios/ios_design.py`、`SCREENSHOTS=1 script/test`、`SCREENSHOTS=1 script/test-web-host`、`SCREENSHOTS=1 script/test-ios "$simulator_id"` 与 `script/ios-build`。使用新建的专用模拟器；实际支持矩阵另附真实 Backend 与真机记录。Linux 结果见上方记录，iOS 单独验收。
+- [ ] 6.3 `script/ui-theme --check`、`python3 -B tests/ios/ios_design.py`、`SCREENSHOTS=1 script/test`、`SCREENSHOTS=1 script/test-web-host`、`SCREENSHOTS=1 script/test-ios "$simulator_id"` 与 `script/ios-build`。使用新建的专用模拟器；实际支持矩阵另附真实 Backend 与真机记录。Linux 与 Mac iOS 模拟器/构包结果见上方记录，真机与双主机仍待签收。
 - [ ] 6.4 在合成数据上完成停写备份、失败升级、离线还原、删除账本、密钥失效与回滚演练。记录恢复后每个身份和会话是否一致。跨账号错发、重复执行、越权、丢历史、误审批或 DM 原文外泄任一发生均阻止发布。版本标签、部署和 Desktop 不属于本次设计交付。
