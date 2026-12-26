@@ -7,7 +7,9 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from collections import deque
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -205,6 +207,34 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(calls.count("connect"), 2)
         self.assertEqual(calls.count("admit"), 1)
         self.assertNotIn("finish", calls)
+
+    def test_uncertain_claim_poll_still_finishes_accepted_work(self):
+        calls = []
+
+        def service(_url, body, **kwargs):
+            op = body["op"]
+            calls.append(op)
+            if op == "claim":
+                if calls.count("claim") == 1:
+                    return TASK
+                raise Uncertain()
+            if op == "admit":
+                return {"op": "ok"}
+            if op == "history":
+                return self.history
+            if op == "finish":
+                return {"op": "finished"}
+            self.fail(op)
+
+        def model(*_args, **_kwargs):
+            time.sleep(0.3)
+            return answer("Done")
+
+        with (patch.object(runtime, "post", side_effect=service),
+              patch.object(models, "post", side_effect=model), self.assertRaises(Uncertain)):
+            self.session.poll(threading.Event(), deque())
+        self.assertEqual(calls.count("finish"), 1)
+        self.assertEqual(calls.count("claim"), 2)
 
     def test_unsupported_task_failed_without_calling_provider(self):
         for change in ({"mode": "decide"}, {"mode": "handoff"}, {"attachments": [{}]}):

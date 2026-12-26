@@ -246,7 +246,12 @@ class Session:
                     if reconnect or len(pending) >= 8:
                         stop.wait(0.2)
                         continue
-                    reply = self.call("claim", ("idle", "task", "bio"))
+                    try:
+                        reply = self.call("claim", ("idle", "task", "bio"))
+                    except Uncertain:
+                        # Drain accepted work on this connection before reconnecting.
+                        reconnect = True
+                        continue
                     if reply["op"] == "idle":
                         stop.wait(1)
                     elif reply["op"] == "bio":
