@@ -2,9 +2,22 @@
 
 依据 [PRD](multi-agent-prd.md)、[技术设计](multi-agent-design.md)、[Web](../designs/web.pen) 和 [iPhone](../designs/mobile.pen) 设计稿。开发验证记录见[运行手册](multi-agent-runbook.md)。未勾选表示该项尚未完成全部验收。设计文件、协议草案和示例数据不算功能通过。每项勾选时附提交、平台与版本、复现步骤、预期和实测结果、脱敏证据路径。失败写明阻塞项和复测结果。未覆盖与通过分开记录。
 
+## Linux 验证记录，2026-12-26
+
+代码：[4c2a4cb](https://github.com/rothcold/mimir/commit/4c2a4cb10732de46c3c855dcc46dc2d7e5f3b140)，从 `c26e1e5` 接手。Linux x86_64，PostgreSQL 17.11，Node 26.14.0，pnpm 10.33.0，Chromium 159.0.8154.112，Hermes Python 3.14.9，Connector Python 3.14.10，uv 0.13.9。仅合成数据，未用个人配置或生产账号。下面的勾选只表示列出的验证通过，不代替后面的整项签收。命令环境和平台要求见[联调手册](multi-agent-runbook.md#联调与证据)。
+
+- [x] 存储和协议：`script/test-noise`、`script/test-host-store`、`script/test-host-bridge`、`script/test-host-runtime`。预期独立队列、原轮迟到回复、撤权与激活互斥、DM 只共享确认摘要。正常二进制和 PG 17 用例通过，详见 [Noise](../tests/noise/multi_agent.rs)、[PG](../tests/host/host_store_multi_runtime.rs) 和[配对竞态](../server/host-store/src/multi/pairing/tests.rs)。高负载下的 Hosted 超时已在独立复跑中通过。
+- [x] 构建与浏览器：`script/ui-theme --check`、`python3 -B tests/ios/ios_design.py`、`SCREENSHOTS=1 script/test`、`SCREENSHOTS=1 script/test-web-host`、`HOSTED_WEB_CHECKPOINT=multi-agent SCREENSHOTS=1 script/test-web-host`。86 项 Web 单测、9 项多成员界面用例通过。默认模式的迟到回复用例先让作者离开原消息，避免作者的可见回执抢先清空读者的未读。正常构建在自托管和 Hosted 均确认私聊原文未出现在新 Thread，刷新后不重派。[浏览器流程](../tests/browser/noise-multi-agent.cjs)还验证了两个库的独立授权、取消换钥和实际换钥。明暗截图可在本机重生成：`.screenshots/web-noise/theme-*-multi-agent-*.png` 和 `.screenshots/web-hosted/theme-*-multi-agent-*.png`，后者包含 320、390、768、1240 px。
+- [x] Hermes `caafe5389ae585ef77387a962aee05b1bcf17029`：`script/test-hermes-multi`、`script/test-gateway`、`script/test-gateway --multi-agent`、`script/test-hermes-connect --native-package`、`script/test-hermes-connect --handtest-package`、`script/test-hermes-compose-install`、`script/test-host-e2e`。离线安装种子的包索引过期，按脚本头部刷新固定构建依赖的元数据后两种安装均通过。[两个真实 Gateway](../tests/hermes/real_gateway_multi.py) 使用独立资料目录，在 CLI 配对后同名成员各答一次，单独撤权后另一位继续回复。模型是回环测试服务。Hosted 端到端旧路径未冒充双绑定验证。
+- [x] Knowledge：`script/test-host-knowledge`、`script/test-host-e2e --knowledge` 和[多绑定 PG 测试](../server/host-store/src/knowledge/multi_tests.rs)。验证独立库、别名、提议原署名、撤权和换钥，旧请求、旧游标与旧 SSH 权限失效。原有离线恢复和删除账本用例通过。未用这些结果替代完整的多人停写回滚演练。
+- [x] OpenClaw 2026.12.21：`script/test-openclaw` 通过 7 项，覆盖[原生安装、配对和故障恢复](../tests/openclaw/gateway.test.mjs)。另按[操作步骤](../openclaw-adapter/README.md#operator-flow)在隔离网络内连接正常 Mimir 服务与 Ollama `qwen3-coder:latest`，确认指定成员收到一次文字任务、Noise 返回一条匹配的正式回复、一条通知，撤权后原生插件删除失效凭据。普通脚本仍使用合成服务。
+- [x] Connector：`script/test-connector` 通过 32 项。另按[本机检查](../connector/README.md#local-model-check-on-linux)分别跑 `--local-model acp` 与 `--local-model open_ai_compatible`。在独立网络内启动 Ollama 0.40.25，使用本机只读模型。ACP 使用上述 Hermes 的 `hermes acp` 和 `qwen3-coder:latest`（`06c1097efce0`），直连 Chat Completions 使用 `qwen3:8b`（`500a1f067a9f`）。两次均完成探针、配对、发送、重启、历史问答和撤权。ACP 不用 40,960 上下文的 8B 模型；本次给 Coder 配置 65,536。Gateway 使用独立资料目录，避免退出时与临时 HOME 清理竞争。真实模型未启用工具，不能据此签收审批。
+
+仍待核验：双物理主机、真实 ACP 工具审批和拒绝、模型可选协作能力、多人完整离线恢复与逐屏验收。原生 iOS 研发和真机验证移交 Mac。保持默认关闭，不发布或迁移生产数据。
+
 ## 0. 先冻结契约
 
-- [ ] 0.1 按 PRD MA-6 的四条接入路径冻结目标部署、支持矩阵、协作上限和超时阈值。每个 Backend 记录版本、认证、普通对话、会话恢复、显式沉默、点名、主动邀请、DM 交接提案、审批、附件、推送、历史来源、Knowledge 与命令能力。不能用一个实现的结果代表同协议的其他产品。
+- [x] 0.1 本次 [Linux 接入矩阵](multi-agent-runbook.md#接入矩阵)与上方验证记录。按 PRD MA-6 的四条接入路径冻结目标部署、支持矩阵、协作上限和超时阈值。每个 Backend 记录版本、认证、普通对话、会话恢复、显式沉默、点名、主动邀请、DM 交接提案、审批、附件、推送、历史来源、Knowledge 与命令能力。不能用一个实现的结果代表同协议的其他产品。
 - [ ] 0.2 在共享协议和客户端解码器加入向量：旧端无能力、缺字段、所有意图、分页、重复提交、非法目标与错误。单人旧会话不得因未知字段无法读取。旧端不能误领任务或误清隐藏回复。
 - [ ] 0.3 准备两个独立合成账号、两台设备、两台运行主机。A、B 为不同实例的同种 Backend，C 使用 ACP，D 使用 OpenAI Compatible API。再准备重复显示名、离线 Agent、空分类、长历史、已存档 Thread 和旧数据库。禁用生产账号、真实个人资料和私有仓库。
 
@@ -83,5 +96,5 @@
 
 - [ ] 6.1 合入顺序：协议向量与开关 → 数据迁移与单人成员等价性 → 多投递及 Adapter → DM 交接与知识绑定 → CLI 双路径 → Web/iPhone → 联合回归。每步保持关闭新能力时的旧流程，跨端兼容完成前不开放多人写入。
 - [ ] 6.2 将以上用例接入现有入口或新增项目脚本。存储和协议：`script/test-noise`、`script/test-host-store`、`script/test-host-bridge`、`script/test-host-runtime`。Hermes：`script/test-gateway`、`script/test-hermes-connect --native-package`、`script/test-host-e2e`。知识：`script/test-host-knowledge`、`script/test-host-e2e --knowledge`。按各脚本平台要求执行。
-- [ ] 6.3 `script/ui-theme --check`、`python3 -B tests/ios/ios_design.py`、`SCREENSHOTS=1 script/test`、`SCREENSHOTS=1 script/test-web-host`、`SCREENSHOTS=1 script/test-ios "$simulator_id"` 与 `script/ios-build`。使用新建的专用模拟器；实际支持矩阵另附真实 Backend 与真机记录。现有脚本尚未包含上述新增场景。
+- [ ] 6.3 `script/ui-theme --check`、`python3 -B tests/ios/ios_design.py`、`SCREENSHOTS=1 script/test`、`SCREENSHOTS=1 script/test-web-host`、`SCREENSHOTS=1 script/test-ios "$simulator_id"` 与 `script/ios-build`。使用新建的专用模拟器；实际支持矩阵另附真实 Backend 与真机记录。Linux 结果见上方记录，iOS 单独验收。
 - [ ] 6.4 在合成数据上完成停写备份、失败升级、离线还原、删除账本、密钥失效与回滚演练。记录恢复后每个身份和会话是否一致。跨账号错发、重复执行、越权、丢历史、误审批或 DM 原文外泄任一发生均阻止发布。版本标签、部署和 Desktop 不属于本次设计交付。
