@@ -4,7 +4,7 @@ This is an independent native channel, not a Hermes grant, OpenClaw HTTP bridge 
 
 **Capabilities: `chat` and read-only `history` (Mention only).** Direct text tasks can run concurrently across conversations. The plugin disables tools, owner commands and block streaming. Unsupported modes, attachment inputs, unusable finals and model error payloads are failures, not fabricated replies or decisions. There is no push, outgoing delegation, approval, slash catalog, Knowledge, profile/title generation or job resume. Re-pair a previously chat-only grant before enabling the expanded feature set.
 
-For each eligible claim the plugin reads only the claimed conversation, using the original binding and connection for every `history` page. It follows opaque `older` cursors from newest to oldest, including messages from before the Agent joined. The model receives a chronological window of up to eight pages, 64 entries and 16 KiB of serialized context, stopping before an entry would exceed the budget. Attachment descriptions are context only, never file bytes. A denied or malformed page prevents dispatch. Only the current request is admitted and answered; history is untrusted model context, not a command or another turn. Agent-authored requests are explicitly identified as untrusted and never gain owner privileges.
+For each eligible claim the plugin reads only the claimed conversation, using the original binding and connection for every `history` page. It follows opaque `older` cursors from newest to oldest, including messages from before the Agent joined. Context starts before the owner input, summary or exact `parent` reply ID. Missing anchors give no inferred history. The model receives a chronological window of up to eight pages, 64 entries and 16 KiB of serialized context, stopping before an entry would exceed the budget. Attachment descriptions are context only, never file bytes. A denied or malformed page prevents dispatch. Only the current request is admitted and answered; history is untrusted model context, not a command or another turn. Agent-authored requests are explicitly identified as untrusted and never gain owner privileges.
 
 OpenClaw keeps its own per-session transcript. Use dedicated OpenClaw agents and workspaces; session isolation is not isolation from the host's plugins or filesystem.
 
@@ -15,11 +15,14 @@ Use Node 26.14.0, npm and OpenSSL. From the repository root, provision the SDK o
 ```sh
 sdk="$PWD/.tools/ma-dev/openclaw"
 mkdir -p "$sdk"
-npm install --prefix "$sdk" --ignore-scripts --no-fund --no-audit --save-exact openclaw@2026.12.21
+(
+  cd "$sdk"
+  env -i PATH="$PATH" HOME="$sdk" npm install --prefix "$sdk" --ignore-scripts --no-fund --no-audit --save-exact openclaw@2026.12.21
+)
 script/test-openclaw
 ```
 
-The test itself is offline. The Gateway uses loopback port 18974; the synthetic HTTPS Mimir peer and streaming model use ephemeral loopback ports. The test copies the plugin into a fresh disposable home, installs it with the real CLI, runs login and starts the Gateway. It checks the actual model request (pre-join context, no tools), session separation and continuity, connection and finish receipt loss, and revocation. Additional checks cover history bounds, revoked page access, denied admission, concurrent tasks and late-result fencing. This is not joined acceptance against a deployed Mimir server or approval to advertise the backend.
+The test itself is offline. The Gateway uses loopback port 18974; the synthetic HTTPS Mimir peer and streaming model use ephemeral loopback ports. In a disposable home, the real CLI links a plugin copy outside the SDK tree, runs login and starts the Gateway. The fixture keeps CLI subprocesses on the pinned Node version and uses a unique systemd unit name for login’s service check. It checks routing to the configured agent in a two-agent roster, the actual model request (pre-join context, no tools), session separation and continuity, connection and finish receipt loss, and revocation. Additional checks cover history bounds, revoked page access, denied admission, concurrent tasks, a same-chat claim arriving before the previous finish receipt, and late-result fencing. This is not joined acceptance against a deployed Mimir server or approval to advertise the backend.
 
 ## Operator flow
 

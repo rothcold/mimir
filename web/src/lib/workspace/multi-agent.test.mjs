@@ -66,3 +66,42 @@ test("multi-agent-v1 exhausts variable pages and rejects repeated opaque cursors
 	assert.deepEqual(page.items, [1, 2, 3]);
 	await assert.rejects(collectPages(async () => ({ items: [], next: cursor })));
 });
+
+test("decoded roster keeps the latest default and revision together across pages", async () => {
+	const first = vectors.outcomes.find(
+		({ result }) => result.op === "roster" && result.next,
+	).result;
+	const last = {
+		...first,
+		items: first.items.slice(1),
+		next: null,
+		default_agent: "a2",
+		revision: "8",
+	};
+	const roster = await collectPages(async (after) => {
+		if (after === null)
+			return decodeMultiAgent("roster", {
+				...first,
+				items: first.items.slice(0, 1),
+			});
+		assert.equal(after, first.next);
+		return decodeMultiAgent("roster", last);
+	});
+	assert.deepEqual(roster.items, first.items);
+	assert.equal(roster.default_agent, "a2");
+	assert.equal(roster.revision, "8");
+	assert.equal(roster.next, null);
+});
+
+test("decoded results reject non-string backends and negative attachment sizes", () => {
+	const roster = vectors.outcomes.find(
+		({ result }) => result.op === "roster",
+	).result;
+	for (const supported of [false, null, [["hermes"]]])
+		assert.throws(() => decodeMultiAgent("roster", { ...roster, supported }));
+	const history = structuredClone(
+		vectors.outcomes.find(({ result }) => result.op === "history").result,
+	);
+	history.items[0].attachments[0].size = -1;
+	assert.throws(() => decodeMultiAgent("history", history));
+});

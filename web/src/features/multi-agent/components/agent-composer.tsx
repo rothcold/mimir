@@ -14,6 +14,7 @@ import {
 import {
 	ComposerEditor,
 	ComposerActions,
+	composerLimit,
 	sendableDraft,
 	literalDraft,
 	saveComposerDraft,
@@ -38,7 +39,12 @@ type Selection = Routing & { submission?: Command<"send" | "start"> };
 // The session replaces this map on sign-out or a workspace/device change, not reconnect.
 const selections = new WeakMap<Map<string, Draft>, Map<string, Selection>>();
 type Menu = { kind: "@" | "/"; query: string; from?: number; to?: number };
-type Option = { label: string; group?: string; intent: Intent };
+type Option = {
+	label: string;
+	group?: string;
+	intent: Intent;
+	invite?: string;
+};
 function menuAt(editor: Editor): Menu | undefined {
 	const { selection } = editor.state;
 	const { $from } = selection;
@@ -49,7 +55,7 @@ function menuAt(editor: Editor): Menu | undefined {
 		editor.isActive("code")
 	)
 		return;
-	const prefix = $from.parent.textBetween(0, $from.parentOffset, "\n");
+	const prefix = $from.parent.textBetween(0, $from.parentOffset, "\n", "\n");
 	const mention = prefix.match(/(?:^|\s)@([^\s@]*)$/u);
 	if (mention)
 		return {
@@ -97,7 +103,7 @@ export function AgentComposer({
 				intent: { kind: "auto" },
 			},
 	);
-	const { intent } = selection;
+	const { intent, invites } = selection;
 	const members = chat
 		? chat.dm
 			? [chat.dm]
@@ -123,8 +129,15 @@ export function AgentComposer({
 		setSelection(next);
 		setHint("");
 	}
-	function target(intent: Intent) {
-		update({ members, intent });
+	function target(intent: Intent, invite?: string) {
+		const joining =
+			intent.kind === "mention"
+				? intent.agents.filter(
+						(id) =>
+							!members.includes(id) && (id === invite || invites?.includes(id)),
+					)
+				: undefined;
+		update({ members, intent, invites: joining });
 	}
 	function open(next?: Menu) {
 		show(next);
@@ -159,6 +172,7 @@ export function AgentComposer({
 						: " · Join on send";
 				options.push({
 					label: `${a.display_name} @${a.username}${a.online ? "" : " · Offline"}${a.features.includes("decide") ? "" : " · Mention only"}${action}`,
+					invite: member || chat?.dm ? undefined : a.id,
 					intent: {
 						kind: "mention",
 						agents: [
@@ -192,17 +206,33 @@ export function AgentComposer({
 		}
 	}
 	function choose(editor: Editor, item: Option) {
+		if (blocked || !editor.isEditable || editor.view.composing) return;
 		if (item.intent.kind === "command") {
 			const first = editor.state.doc.firstChild;
-			const token = first?.textContent.match(/^\s*\/[^\s]*/)?.[0] ?? "";
-			editor
-				.chain()
-				.focus()
-				.insertContentAt(
-					{ from: 1, to: 1 + token.length },
-					`/${item.intent.name}${!token || first?.textContent.length === token.length ? " " : ""}`,
-				)
-				.run();
+			const command = `/${item.intent.name}`;
+			if (first?.type.name === "paragraph") {
+				// Each hard break occupies one document position. textContent would
+				// fold the next line into the token, deleting arguments on reselect.
+				const line = first.textBetween(0, first.content.size, "\n", "\n");
+				const token = line.match(/^[ \t]*\/\S*/)?.[0] ?? "";
+				editor
+					.chain()
+					.focus()
+					.insertContentAt(
+						{ from: 1, to: 1 + token.length },
+						command + (!token || line.length === token.length ? " " : ""),
+					)
+					.run();
+			} else {
+				editor
+					.chain()
+					.focus()
+					.insertContentAt(0, {
+						type: "paragraph",
+						content: [{ type: "text", text: command }],
+					})
+					.run();
+			}
 		} else if (menu?.from !== undefined && menu.to !== undefined)
 			editor
 				.chain()
@@ -210,7 +240,7 @@ export function AgentComposer({
 				.deleteRange({ from: menu.from, to: menu.to })
 				.run();
 		else editor.commands.focus();
-		target(item.intent);
+		target(item.intent, item.invite);
 		open();
 	}
 	const menuProps: TargetMenu = {
@@ -259,6 +289,9 @@ export function AgentComposer({
 							aria-label={menu.kind === "/" ? "Commands" : "Mentions"}
 						>
 							{!options.length && <p>No matching agents or commands.</p>}
+							{menu.kind === "/" && !!options.length && (
+								<p>Selecting a command only fills your draft.</p>
+							)}
 							{options.map((item, i) => (
 								<div key={`${item.group ?? ""}:${item.label}`}>
 									{item.group && item.group !== options[i - 1]?.group && (
@@ -338,13 +371,22 @@ export function AgentComposer({
 								@{name(id)} ×
 							</Button>
 						))}
-						{selected.some((id) => !members.includes(id)) && (
-							<small>
-								{chat?.dm
-									? "Review a summary before sharing."
-									: "New participants join on send and can read full history."}
-							</small>
+						{intent.kind === "command" && members.includes(intent.agent) && (
+							<small>Only @{name(intent.agent)} will run this command.</small>
 						)}
+						{intent.kind === "mention" &&
+							selected.some((id) => !members.includes(id)) && (
+								<small>
+									{chat?.dm
+										? "Review a summary before sharing."
+										: selected.some(
+													(id) =>
+														!members.includes(id) && !invites?.includes(id),
+												)
+											? "Participant removed. Review your mentions."
+											: "New participants join on send and can read full history."}
+								</small>
+							)}
 					</div>
 				</>
 			);
@@ -361,8 +403,21 @@ export function AgentComposer({
 					if (blocked) return;
 					const raw = drafts.get(key)?.text ?? "";
 					const text = mentionText(intent, agents, raw);
+					if (text.length > composerLimit) {
+						setHint("Keep the message and mentions within 8,000 characters.");
+						return;
+					}
 					if (!sendableDraft(text, files)) return;
-					const issue = validateRoute({ members, intent }, agents, raw, !chat);
+					const issue = validateRoute(
+						{ members, intent, invites },
+						agents,
+						raw,
+						!chat,
+						{
+							dm: !!chat?.dm,
+							files: !!files.ids.length,
+						},
+					);
 					if (issue) {
 						setHint(issue);
 						if (issue === needsCommand || issue === needsMention) {
@@ -389,7 +444,7 @@ export function AgentComposer({
 						throw new Error(
 							"The previous send was not confirmed. Review your conversation and edit the draft before sending.",
 						);
-					const pending = { members, intent, submission: request };
+					const pending = { members, intent, invites, submission: request };
 					update(pending);
 					const route = location.hash;
 					try {
@@ -410,7 +465,7 @@ export function AgentComposer({
 						else location.hash = result.chat;
 					} catch (error) {
 						if (!server.signal.aborted && routes.get(key) === pending) {
-							update({ members, intent });
+							update({ members, intent, invites });
 							refresh();
 							if (
 								error instanceof Error &&
@@ -449,7 +504,7 @@ export function AgentComposer({
 							{ id: crypto.randomUUID(), text: value },
 							literal,
 						);
-						update({ members, intent });
+						update({ members, intent, invites });
 					}}
 					blocked={blocked}
 					hasAttachments={
@@ -478,7 +533,13 @@ export function AgentComposer({
 				<h2>Participants</h2>
 				<PickMembers
 					ids={members}
-					change={(members) => update({ members, intent })}
+					change={(members) =>
+						update({
+							members,
+							intent,
+							invites: invites?.filter((id) => !members.includes(id)),
+						})
+					}
 				/>
 				<Button type="button" onClick={() => pick(false)}>
 					Done

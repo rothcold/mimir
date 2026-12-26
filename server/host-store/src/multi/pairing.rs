@@ -506,6 +506,18 @@ pub fn authenticate(
     Ok(a)
 }
 
+pub(super) fn cancel_replacements(db: &mut impl Db, account: &str, agent: &str) -> Result<()> {
+    db.execute(
+        &sql(
+            account != "local",
+            "UPDATE {pairs} SET state='superseded',candidate=NULL,payload=''
+             WHERE account={account} AND target=? AND state IN ('approved','claimed')",
+        ),
+        &[account, agent],
+    )?;
+    Ok(())
+}
+
 fn retire(db: &mut impl Db, account: &str, agent: &str, winner: &str) -> Result<()> {
     let hosted = account != "local";
     db.execute(&sql(hosted, "UPDATE {pairs} SET state='superseded',candidate=NULL,payload='' WHERE account={account} AND target=?
@@ -546,20 +558,22 @@ fn activate(
         .ok_or(Error::Unauthorized)?,
     )?;
     let approval = pair.approval.ok_or(Error::Unauthorized)?;
-    let devices = if hosted {
-        "host_devices"
-    } else {
-        "device_sessions"
-    };
-    if !supported().contains(&pair.backend)
-        || !exists(
+    let live_device = if hosted {
+        exists(
             db,
-            &format!(
-                "SELECT 'live' FROM {devices} WHERE CAST(id AS TEXT)=? AND expires_at>CAST(? AS BIGINT)"
-            ),
+            "SELECT 'live' FROM host_devices d JOIN rothcold_host.device_routes r ON r.id=d.id AND r.pin=d.pin
+             WHERE r.account=CAST(? AS UUID) AND d.id=CAST(? AS UUID) AND d.expires_at>CAST(? AS BIGINT)
+             AND ((d.connector='native' AND r.native_verifier=d.verifier) OR (d.connector='browser' AND r.native_verifier IS NULL))",
+            &[account, &approval.device, &now.to_string()],
+        )?
+    } else {
+        exists(
+            db,
+            "SELECT 'live' FROM device_sessions WHERE id=? AND expires_at>CAST(? AS BIGINT)",
             &[&approval.device, &now.to_string()],
         )?
-    {
+    };
+    if !supported().contains(&pair.backend) || !live_device {
         return Err(Error::Unauthorized);
     }
     check_features(&features, &pair.features)?;

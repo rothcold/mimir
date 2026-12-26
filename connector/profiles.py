@@ -9,7 +9,16 @@ import tempfile
 from pathlib import Path
 
 import models
-from transport import Invalid, decode, encode, endpoint, require, text, token
+from transport import (
+    Invalid,
+    decode,
+    encode,
+    endpoint,
+    require,
+    runtime_secret,
+    text,
+    token,
+)
 
 
 def private(path: Path):
@@ -123,5 +132,5 @@ class Profile:
         binding = self.optional("binding")
         if not binding or binding.get("server") != self.read("profile")["server"]:
             raise Invalid()
-        token(binding["token"])
+        runtime_secret(binding["token"])
         return binding

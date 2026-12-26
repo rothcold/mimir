@@ -267,7 +267,15 @@ async fn exercise(dsn: String) -> TestResult {
         Code::UNAUTHORIZED,
     )
     .await?;
-    let info = post(&app, PATH, &a.token, Some(&a.connection), hello, Code::OK).await?;
+    let info = post(
+        &app,
+        PATH,
+        &a.token,
+        Some(&a.connection),
+        hello.clone(),
+        Code::OK,
+    )
+    .await?;
     assert!(info["request_id"].is_string());
     let registration =
         json!({"op":"register_key","request_id":info["request_id"],"public_key":PUBLIC_KEY});
@@ -288,7 +296,7 @@ async fn exercise(dsn: String) -> TestResult {
             PATH,
             &a.token,
             Some(&a.connection),
-            registration,
+            registration.clone(),
             Code::OK
         )
         .await?["status"],
@@ -373,7 +381,7 @@ async fn exercise(dsn: String) -> TestResult {
             .map(Vec::len),
         Some(1)
     );
-    assert_eq!(call(&b, search).await?["results"], json!([]));
+    assert_eq!(call(&b, search.clone()).await?["results"], json!([]));
     assert_eq!(call(&b, next.clone()).await?["status"], "cursor_expired");
     let download = json!({"library":library,"id":id,"path":"note.md"});
     post(
@@ -402,10 +410,69 @@ async fn exercise(dsn: String) -> TestResult {
     assert_eq!(call(&b, stage.clone()).await?["status"], "forbidden");
     stage["ref"] = json!(format!("{reference}^{{commit}}"));
     assert_eq!(call(&a, stage).await?["status"], "forbidden");
+    let device = owner.clone();
+    let generation = a.generation.clone();
+    state
+        .run(move |host| host.store().regenerate_agent_key(&device, &generation))
+        .await?;
+    let rotated = post(&app, PATH, &a.token, Some(&a.connection), hello, Code::OK).await?;
+    assert!(rotated["request_id"].is_string());
+    assert_ne!(rotated["request_id"], info["request_id"]);
+    assert_eq!(rotated["git"], info["git"]);
+    assert_eq!(
+        post(
+            &app,
+            PATH,
+            &a.token,
+            Some(&a.connection),
+            registration,
+            Code::OK
+        )
+        .await?["status"],
+        "stale"
+    );
+    assert_eq!(call(&a, next).await?["status"], "cursor_expired");
+    let page = call(&a, search).await?;
+    assert!(page["next_cursor"].is_string());
+    let next = json!({"op":"search","query":"testphrase","cursor":page["next_cursor"]});
     grant(&state, owner.clone(), &a, false).await?;
     assert_eq!(call(&a, read).await?["status"], "disabled");
     assert_eq!(call(&b, json!({"op":"libraries"})).await?, theirs);
     grant(&state, owner, &a, true).await?;
     assert_eq!(call(&a, next).await?["status"], "cursor_expired");
+
+    // A known proposal OID isn't a read capability. Only publishing it to
+    // formal main makes the global page readable to B's background worker.
+    let global_id = Uuid::parse_str(global.as_str().ok_or("global ID")?)?;
+    let shared = knowledge.repo(account.as_uuid(), global_id);
+    let proposal = shared
+        .commit(
+            None,
+            &[Edit::Write {
+                path: "shared.md",
+                text: b"proposed",
+            }],
+            &identity,
+            "proposal",
+            1715000001,
+        )
+        .await
+        .map_err(|error| format!("proposal commit: {error:?}"))?
+        .ok_or("empty proposal")?;
+    let prefix = info["git"]["proposal_prefix"]
+        .as_str()
+        .ok_or("proposal prefix")?;
+    shared
+        .update(&format!("{prefix}draft"), &proposal, None)
+        .await
+        .map_err(|error| format!("create proposal: {error:?}"))?;
+    let proposed =
+        json!({"op":"read","library":global,"path":"shared.md","commit":proposal.as_str()});
+    assert_eq!(call(&b, proposed.clone()).await?["status"], "forbidden");
+    shared
+        .update(MAIN, &proposal, None)
+        .await
+        .map_err(|error| format!("publish proposal: {error:?}"))?;
+    assert_eq!(call(&b, proposed).await?["text"], "proposed");
     Ok(())
 }

@@ -356,6 +356,7 @@ function useComposerDocument({
 				transaction.getMeta("composition") === undefined
 			)
 				targetMenu.changed(editor, !!transaction.getMeta("paste"));
+			else if (transaction.selectionSet) targetMenu.close();
 			setToolbarRevision((n) => n + 1);
 		},
 		onBlur: targetMenu?.close ?? slash.onBlur,
@@ -379,6 +380,7 @@ function useComposerDocument({
 				},
 				compositionend: slash.composition.end,
 				keydown: (view, event) =>
+					(!!targetMenu && event.key === "Enter" && event.keyCode === 229) ||
 					slash.composition.guardEnter(view.composing, event),
 				keyup: slash.composition.clearPendingEnd,
 				pointerdown: slash.composition.clearPendingEnd,

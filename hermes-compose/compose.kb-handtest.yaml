@@ -30,7 +30,7 @@ services:
           echo 'Expected a fresh configuration.' >&2
           exit 1
         }
-        rev=828e6505350fdd07b3ac47bd3246bd931dac677a
+        rev=c7c10bb93088ca8fb9b6250122c9ecf072283ed0
         bundle=/opt/rothcold/plugin.bundle
         test "$$(git bundle list-heads "$$bundle" HEAD)" = "$$rev HEAD"
         git clone --bare "$$bundle" mimir-handtest.git
@@ -52,7 +52,7 @@ services:
       - |
         test "$$(id -u)" != 0
         test "$$HERMES_HOME" = /opt/data
-        rev=828e6505350fdd07b3ac47bd3246bd931dac677a
+        rev=c7c10bb93088ca8fb9b6250122c9ecf072283ed0
         test "$$(git -C /opt/data/plugins/mimir rev-parse HEAD)" = "$$rev"
         git -C /opt/data/plugins/mimir diff --quiet HEAD --
         exec hermes gateway run --no-supervise

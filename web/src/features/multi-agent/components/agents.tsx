@@ -235,6 +235,90 @@ function EditAgent({ agent: a, close }: { agent: Agent; close: () => void }) {
 		</Dialog>
 	);
 }
+function LibraryAccess({ agent }: { agent: Agent }) {
+	const { server, report, refresh } = useAgents();
+	const { busy, submit } = useSubmit(report);
+	const [rotate, confirm] = useState(false);
+	const [requested, setRequested] = useState(false);
+	if (
+		!agent.features.includes("knowledge") ||
+		typeof agent.knowledge_access !== "boolean"
+	)
+		return <p>This backend has no knowledge access.</p>;
+	return (
+		<>
+			<p>
+				{agent.knowledge_access
+					? "This agent can use its library, read Global and propose changes to Global."
+					: "Grant access to this library and let the agent read Global and propose changes."}
+			</p>
+			<div className="ma-row">
+				<form
+					onSubmit={submit(async () => {
+						await server.multi({
+							op: "knowledge_access",
+							agent: agent.id,
+							generation: agent.generation,
+							enabled: !agent.knowledge_access,
+						});
+						refresh();
+					})}
+				>
+					<Button type="submit" variant="outline" disabled={busy}>
+						{agent.knowledge_access
+							? "Revoke knowledge access"
+							: "Allow knowledge access"}
+					</Button>
+				</form>
+				{agent.knowledge_access && (
+					<Button
+						type="button"
+						variant="outline"
+						disabled={busy}
+						onClick={() => confirm(true)}
+					>
+						Regenerate keypair
+					</Button>
+				)}
+			</div>
+			{requested && <p role="status">New Git key requested.</p>}
+			<Dialog
+				open={rotate}
+				onOpenChange={confirm}
+				aria-label="Regenerate keypair"
+				className="ma-dialog"
+			>
+				<h2>Regenerate the Git keypair for @{agent.username}?</h2>
+				<p>
+					The current key stops working immediately. This agent cannot fetch or
+					push until its host registers a new key. Other agents keep their keys.
+				</p>
+				<form
+					className="ma-row"
+					onSubmit={submit(async () => {
+						setRequested(false);
+						await server.knowledge("knowledge_regenerate_agent_key", {
+							generation: agent.generation,
+						});
+						setRequested(true);
+						confirm(false);
+					})}
+				>
+					<Button
+						type="button"
+						variant="outline"
+						onClick={() => confirm(false)}
+					>
+						Cancel
+					</Button>
+					<Button type="submit" variant="destructive" disabled={busy}>
+						Revoke and regenerate
+					</Button>
+				</form>
+			</Dialog>
+		</>
+	);
+}
 function AgentDetail({ agent: a }: { agent: Agent }) {
 	const { server, report, conversations, refresh } = useAgents();
 	const { busy, submit } = useSubmit(report);
@@ -256,13 +340,6 @@ function AgentDetail({ agent: a }: { agent: Agent }) {
 	const close = () => show(undefined);
 	async function message(form: HTMLFormElement) {
 		const { chat } = await server.multi({ op: "dm", agent: a.id });
-		if (dm?.hidden)
-			await server.multi({
-				op: "dm_preferences",
-				chat,
-				pinned: dm.pinned,
-				hidden: false,
-			});
 		refresh();
 		if (form.isConnected) location.hash = chat;
 	}
@@ -333,28 +410,10 @@ function AgentDetail({ agent: a }: { agent: Agent }) {
 					<a href={`#${knowledgeHash({ name: "browse", library: a.library })}`}>
 						Open library
 					</a>
-					{a.features.includes("knowledge") &&
-					typeof a.knowledge_access === "boolean" ? (
-						<form
-							onSubmit={submit(async () => {
-								await server.multi({
-									op: "knowledge_access",
-									agent: a.id,
-									generation: a.generation,
-									enabled: !a.knowledge_access,
-								});
-								refresh();
-							})}
-						>
-							<Button type="submit" variant="outline" disabled={busy}>
-								{a.knowledge_access
-									? "Revoke knowledge access"
-									: "Allow knowledge access"}
-							</Button>
-						</form>
-					) : (
-						<p>This backend has no knowledge access.</p>
-					)}
+					<LibraryAccess
+						key={`${a.generation}:${a.knowledge_access}`}
+						agent={a}
+					/>
 				</section>
 			)}
 			<section className="ma-card ma-stack">
@@ -445,6 +504,15 @@ export function Agents({ id }: { id?: string }) {
 								{archived ? "Active agents" : "Archived agents"}
 							</Button>
 						</div>
+						<p className="ma-row eyebrow">
+							<span>
+								{archived ? "Archived agents" : "Workspace members"} /{" "}
+								{filtered.length}
+							</span>
+							{!archived && (
+								<span>{filtered.filter((a) => a.online).length} online</span>
+							)}
+						</p>
 						{!filtered.length && (
 							<p>No {archived ? "archived " : ""}agents found.</p>
 						)}
@@ -455,7 +523,7 @@ export function Agents({ id }: { id?: string }) {
 								href={`#agents/${a.id}`}
 							>
 								<Identity agent={a} />
-								<span>{a.about}</span>
+								<span>{a.about || "No bio yet."}</span>
 								<small>{a.host ?? "No host"}</small>
 							</a>
 						))}

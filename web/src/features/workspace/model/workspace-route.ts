@@ -4,14 +4,17 @@ export function workspaceRoute(
 	selected: string,
 ) {
 	const conversation = directory.conversations?.find((c) => c.id === selected);
-	const agents =
-		!!directory.roster &&
-		(selected === "agents" || selected.startsWith("agents/"));
+	const agentRoute =
+		directory.roster && /^agents(?:\/([^/]+))?$/.exec(selected);
+	const agents = !!agentRoute;
+	const agentId = agentRoute?.[1];
 	const chat = directory.chats.find((item) => item.id === selected);
 	const channelId =
 		chat?.channel ??
 		(selected ? selected.replace(/^channel\//, "") : "general");
-	const channel = directory.channels.find((item) => item.id === channelId);
+	const channel = conversation?.dm
+		? undefined
+		: directory.channels.find((item) => item.id === channelId);
 	const inbox = selected === "inbox";
 	const settings = selected === "settings";
 	const archive = selected === "archive";
@@ -23,6 +26,7 @@ export function workspaceRoute(
 			: undefined;
 	return {
 		agents,
+		agentId,
 		conversation,
 		chat,
 		channel,

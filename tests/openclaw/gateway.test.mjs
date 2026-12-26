@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import test from 'node:test';
@@ -89,6 +89,7 @@ test('pinned OpenClaw installation, login, real text turn, reconnect and revocat
       claimed++;
       return { op: 'task', task: { chat: claimed === 2 ? 'c2' : 'c1', round: `r${claimed}`,
         delivery: `d${claimed}`, claim: `${claim}-${claimed}`, text: `fixture-question-${claimed}`,
+        ...(claimed === 2 && { parent: 'input' }),
         author: claimed === 2 ? 'other-agent' : null, mode: 'direct', attachments: [] } };
     }
     if (body.op === 'history') {
@@ -101,6 +102,8 @@ test('pinned OpenClaw installation, login, real text turn, reconnect and revocat
         { ...entry, id: 'input', text: `fixture-question-${claimed}`, ...(claimed === 2 && {
           round: 'parent', origin: 'reply', author: 'other-agent',
         }) },
+        { ...entry, round: 'future', id: 'future', text: 'future-question' },
+        { ...entry, round: 'later', id: 'later', origin: 'reply', author: 'other-agent', text: `fixture-question-${claimed}` },
       ] };
       assert.equal(body.older, '91:12');
       return { op: 'history', older: null, items: [
@@ -126,6 +129,7 @@ test('pinned OpenClaw installation, login, real text turn, reconnect and revocat
     assert.ok(!body.tools?.length);
     const context = JSON.stringify(body.messages);
     assert.equal(context.split(`fixture-question-${claimed}`).length, 2);
+    assert.ok(!context.includes('future-question'));
     const chat = claimed === 2 ? 'c2' : 'c1';
     assert.ok(context.includes(`before-joining-${chat}`));
     assert.ok(context.indexOf(`before-joining-${chat}`) < context.indexOf(`joined-${chat}`));
@@ -145,16 +149,24 @@ test('pinned OpenClaw installation, login, real text turn, reconnect and revocat
     }
     res.end('data: [DONE]\n\n');
   });
-  await run('plugins', 'install', '--link', './plugin', '--force', '--accept-capabilities');
+  // The operator's linked checkout has no node_modules/openclaw ancestor.
+  const linked = `${process.env.TMPDIR}/openclaw-adapter`;
+  cpSync('./plugin', linked, { recursive: true });
+  await run('plugins', 'install', '--link', linked, '--force', '--accept-capabilities');
   const config = JSON.parse(readFileSync('config.json'));
   Object.assign(config, {
     update: { checkOnStart: false }, discovery: { mdns: { mode: 'off' } }, browser: { enabled: false },
     gateway: { mode: 'local', bind: 'loopback', auth: { mode: 'token', token: 'synthetic-local-gateway-key' } },
-    agents: { defaults: { skipBootstrap: true },
-      entries: { sable: { model: { primary: 'fixture/fixture-model' } } } },
+    agents: { ownership: 'explicit', defaults: { skipBootstrap: true, systemAgent: { agentId: 'decoy' } },
+      entries: {
+        decoy: { model: { primary: 'fixture/wrong-agent' } },
+        sable: { model: { primary: 'fixture/fixture-model' } },
+      } },
     models: { mode: 'replace', providers: { fixture: {
       baseUrl: `http://127.0.0.1:${model}/v1`, api: 'openai-completions', apiKey: 'synthetic-model-key',
-      models: [{ id: 'fixture-model', name: 'Fixture', input: ['text'], contextWindow: 64000, maxTokens: 2048 }],
+      models: ['fixture-model', 'wrong-agent'].map(id => ({
+        id, name: id, input: ['text'], contextWindow: 64000, maxTokens: 2048,
+      })),
     } } },
     channels: { mimir: { enabled: true, accounts: { fixture: { origin, host: 'test-host', agentId: 'sable' } } } },
   });

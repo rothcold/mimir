@@ -582,6 +582,25 @@ fn dm_handoff_delivers_only_the_confirmed_summary_once() -> TestResult {
     let task = a.claim(&mut store, &dm, Mode::Handoff)?;
     assert_eq!(task.round, round);
     assert!(!task.handoff_summary);
+    // The runtime can summarize for the chosen invitees, but has no invitation authority.
+    let third = pair(&mut store, &owner, "charlie", Backend::Hermes)?;
+    assert!(matches!(
+        a.call(
+            &mut store,
+            Call::Finish {
+                delivery: task.delivery.clone(),
+                claim: task.claim.clone(),
+                result: Completion::Handoff {
+                    title: "Unexpected participant".into(),
+                    summary: "Do not publish".into(),
+                    category: None,
+                    members: vec![third.agent.clone()],
+                },
+            },
+        ),
+        Err(Error::Invalid(_))
+    ));
+    third.idle(&mut store)?;
     a.finish(
         &mut store,
         &task,

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import runtime
 from profiles import Profile, name, private
-from transport import Invalid, Uncertain, decode, endpoint, require
+from transport import Invalid, Unauthorized, Uncertain, decode, endpoint, require
 
 
 class Parser(argparse.ArgumentParser):
@@ -155,6 +155,8 @@ if __name__ == "__main__":
         sys.exit(130)
     except BlockingIOError:
         sys.exit("Profile busy. Stop the poller before changing settings.")
+    except Unauthorized:
+        sys.exit("Mimir denied access. Check the binding and connection in Mimir before restarting.")
     except Uncertain:
         sys.exit("Receipt unconfirmed. No request replayed. Check Mimir before continuing.")
     except Exception:

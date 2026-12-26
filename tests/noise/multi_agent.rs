@@ -318,6 +318,25 @@ fn two_agents_share_only_the_confirmed_conversation() -> std::io::Result<()> {
         true
     );
     assert_eq!(a.call(notification)["fresh"], false);
+    let rev = revision(&mut client, &empty);
+    device(
+        &mut client,
+        json!({"op":"send","chat":empty,"revision":rev,"message":message("Ask a colleague"),"intent":{"kind":"auto"}}),
+    );
+    let parent = a.claim();
+    assert!(parent.get("parent").is_none());
+    let forward = json!({"kind":"reply","text":"Please review","delegation":{"id":"review","agents":[b.agent]}});
+    assert_eq!(a.finish(&parent, forward.clone())["delegated"], true);
+    assert_eq!(a.finish(&parent, forward)["fresh"], false);
+    let child = b.claim();
+    assert_eq!(child["parent"], parent["delivery"]);
+    assert_eq!(child["author"], a.agent);
+    assert_eq!(child["chat"], empty);
+    assert!(child.get("workspace").is_none());
+    b.finish(&child, json!({"kind":"reply","text":"Reviewed"}));
+    let past = b.call(json!({"op":"history","chat":empty}));
+    assert_eq!(past["items"][0]["text"], "Reminder");
+    assert_eq!(b.call(json!({"op":"claim"}))["op"], "idle");
     let dm = device(&mut client, json!({"op":"dm","agent":a.agent}))["chat"].clone();
     let rev = revision(&mut client, &dm);
     device(

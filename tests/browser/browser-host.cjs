@@ -23,8 +23,12 @@ const nonce = randomUUID().slice(0, 8);
 
 async function screenshots(page, name, timeSelector) {
 	if (!process.env.SHOTS) return;
-	for (const width of [1100, 375]) {
+	const widths = name.startsWith("multi-agent-") ? [1240, 768, 390, 320] : [1100, 375];
+	for (const width of widths) {
 		await page.setViewportSize({ width, height: 820 });
+		if (name === "multi-agent-knowledge") {
+			await page.getByRole("heading", { name: "Agent library" }).evaluate(el => el.parentElement.scrollIntoView({ block: "center" }));
+		}
 		await themeScreens(page, `${name}-${width}`, [["h1"], ...(timeSelector ? [[timeSelector]] : [])]);
 	}
 	await page.setViewportSize({ width: 1100, height: 820 });
@@ -273,12 +277,13 @@ function connectorPost(cert, token, route, body = {}, connection, expected = 200
 	return new Promise((resolve, reject) => {
 		const payload = JSON.stringify(body);
 		const headers = {
-			Authorization: `Bearer ${token}`,
+			...(token && { Authorization: `Bearer ${token}` }),
 			"Content-Type": "application/json",
 			"Content-Length": Buffer.byteLength(payload),
 			...(connection && { "X-Rothcold-Connection": connection }),
 		};
-		const req = request(`${connectorOrigin}/integration/v1/${route}`, { method: "POST", ca: cert, headers }, (res) => {
+		const endpoint = checkpoint === "multi-agent" ? route : `/integration/v1/${route}`;
+		const req = request(connectorOrigin + endpoint, { method: "POST", ca: cert, headers }, (res) => {
 			res.setEncoding("utf8");
 			let text = "";
 			res.on("data", (chunk) => {
@@ -341,6 +346,10 @@ async function checkLateFinal(primary, reader, fixture, cert, observer) {
 	await primaryRow.getByRole("button", { name: "Confirm and continue" }).click();
 	await primaryRow.getByText(/^Stopped waiting/).waitFor();
 	assert.equal(await answerTime(primaryRow).count(), 0, "released turn has no final yet");
+	// The writer was scrolled to the released turn. Leave it before the final
+	// arrives, or its foreground receipt can race the reader's first-unread jump.
+	await settingsLink(primary).click();
+	await primaryRow.waitFor({ state: "detached" });
 
 	drop();
 	await reader.getByText(/Reconnecting automatically/).waitFor();
@@ -617,9 +626,9 @@ async function checkKnowledge(page) {
 }
 
 async function main() {
-	assert.ok(["full", "account-history", "knowledge"].includes(checkpoint), "unknown hosted browser checkpoint");
+	assert.ok(["full", "account-history", "knowledge", "multi-agent"].includes(checkpoint), "unknown hosted browser checkpoint");
 	assert.match(origin || "", /^https:\/\/127\.0\.0\.1:[0-9]+$/, "requires a disposable official loopback HTTPS fixture");
-	if (checkpoint === "full") assert.match(connectorOrigin || "", /^https:\/\/127\.0\.0\.1:[0-9]+$/, "requires a separate disposable HTTPS connector ingress");
+	if (checkpoint === "full" || checkpoint === "multi-agent") assert.match(connectorOrigin || "", /^https:\/\/127\.0\.0\.1:[0-9]+$/, "requires a separate disposable HTTPS connector ingress");
 	assert.ok(certificate && username && password, "set HOSTED_WEB_CERT, HOSTED_WEB_USERNAME and HOSTED_WEB_PASSWORD for the disposable fixture");
 	const cert = await readFile(certificate);
 	const spki = createHash("sha256").update(createPublicKey(cert).export({ type: "spki", format: "der" })).digest("base64");
@@ -645,6 +654,11 @@ async function main() {
 		await screenshots(primary, "official-account-sign-in");
 		await checkDeniedPassword(primary);
 		await signIn(primary, `Hosted writer ${nonce}`);
+		if (checkpoint === "multi-agent") {
+			const post = (route, body, token, session) => connectorPost(cert, token, route, body, session);
+			await require("./noise-multi-agent.cjs")(primary, connectorOrigin, screenshots, post);
+			return;
+		}
 		if (checkpoint === "full") {
 			native = await nativeObserver();
 			await checkLegacyIntegration(primary, cert, native);

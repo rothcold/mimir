@@ -1,16 +1,69 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
+import { MessageTime } from "../../../components/message-time.tsx";
 import { Button } from "../../../components/ui/button.tsx";
 import { Dialog } from "../../../components/ui/dialog.tsx";
 import { useSubmit } from "../../../hooks/use-submit.ts";
-import type {
-	Work,
-	Entry,
-	Result,
+import {
+	type Activity,
+	collectPages,
+	type Entry,
+	type Result,
+	type Work,
 } from "../../../lib/workspace/multi-agent.ts";
 import { failure } from "../../../utils/report.ts";
 import { useAgents } from "../hooks/context.ts";
 import { Identity } from "./identity.tsx";
 
+export function ActivityLog({
+	delivery,
+	progress,
+}: {
+	delivery: string;
+	progress?: string;
+}) {
+	const { server, report } = useAgents();
+	const [open, toggle] = useState(false);
+	const [steps, setSteps] = useState<Activity[]>();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new progress update invalidates the open activity list.
+	useEffect(() => {
+		if (!open) return;
+		const controller = new AbortController();
+		const { signal } = controller;
+		void collectPages((after) =>
+			server.multi({ op: "activity", delivery, after }, signal),
+		).then(
+			(page) => {
+				if (!signal.aborted) setSteps(page.items);
+			},
+			(e) => {
+				if (!signal.aborted) report(failure(e));
+			},
+		);
+		return () => controller.abort();
+	}, [delivery, open, server, report, progress]);
+	return (
+		<div className="ma-activity">
+			<Button
+				type="button"
+				variant="ghost"
+				aria-expanded={open}
+				onClick={() => toggle(!open)}
+			>
+				Activity {open ? "−" : "+"}
+			</Button>
+			{open &&
+				(steps ? (
+					steps.map((step) => (
+						<p key={step.id}>
+							<MessageTime seconds={step.at ?? undefined} /> {step.text}
+						</p>
+					))
+				) : (
+					<p>Loading activity…</p>
+				))}
+		</div>
+	);
+}
 function Source({ work: w, entries }: { work: Work; entries: Entry[] }) {
 	const { server, report, conversations } = useAgents();
 	const [source, setSource] = useState<string>();
@@ -101,6 +154,9 @@ function Task({
 		<div className="ma-task" data-delivery={w.delivery}>
 			<strong>{state}</strong> {w.progress}
 			<Source work={w} entries={entries} />
+			{live && w.progress && (
+				<ActivityLog delivery={w.delivery} progress={w.progress} />
+			)}
 			{live && approval && (
 				<div className="ma-stack">
 					<p>{approval.text}</p>

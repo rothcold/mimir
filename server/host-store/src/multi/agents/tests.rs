@@ -97,6 +97,29 @@ fn bio_refresh_coalesces_and_protects_manual_edits()
         )
         .is_err()
     );
+    // Simulate an imported bio whose provenance is unknown. Both the first
+    // scheduled refresh and an explicit refresh must remain suggestions.
+    db.execute(
+        "UPDATE ma_agents SET payload=(payload::jsonb - 'manual')::text, bio_due=0",
+        &[],
+    )?;
+    crate::multi::import::recover_bios(db)?;
+    crate::multi::import::recover_bios(db)?;
+    for (time, text) in [
+        (11 * BIO_INTERVAL, "Periodic"),
+        (11 * BIO_INTERVAL + 5, "Requested"),
+    ] {
+        let current = agent(db, &who)?;
+        if text == "Requested" {
+            bio::refresh(db, &current, time)?;
+        }
+        let job = claim(db, &current, time)?;
+        bio::complete(db, &current, &job, text.into(), time + 1)?;
+        let after = agent(db, &who)?;
+        assert!(after.manual);
+        assert_eq!(after.about, adopted.about);
+        assert_eq!(after.suggestion.ok_or(Error::Missing)?.about, text);
+    }
     tx.rollback()?;
     Ok(())
 }

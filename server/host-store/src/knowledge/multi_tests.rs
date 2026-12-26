@@ -123,6 +123,10 @@ fn exercise(mut store: Store) -> TestResult {
     let ca = store.multi_knowledge_context(&ta)?;
     let cb = store.multi_knowledge_context(&tb)?;
     let (other, _) = cb.library.ok_or("B library")?;
+    let (_, binding) = ca.library.ok_or("A library")?;
+    let alias = store.knowledge_library(&device, library)?.git_target;
+    assert!(matches!(alias, crate::knowledge::GitTarget::Named { .. }));
+    assert_eq!(store.knowledge_libraries(&device)?.len(), 3);
     assert_eq!(ca.library.map(|x| x.0), Some(library));
     assert_ne!(library, other);
     assert_eq!(ca.global, cb.global);
@@ -170,6 +174,45 @@ fn exercise(mut store: Store) -> TestResult {
     assert!(store.git_access(ida, library)?.is_some());
     assert!(store.git_access(ida, ca.global)?.is_some());
     assert!(store.git_access(ida, other)?.is_none());
+    store.record_agent_proposals(
+        account,
+        ca.global,
+        binding,
+        None,
+        &[crate::knowledge::RefUpdate {
+            reference: format!("refs/heads/proposals/{binding}/draft"),
+            old: None,
+            new: Some("a".repeat(40)),
+        }],
+    )?;
+    let proposal = store.knowledge_pending(&device, Some(ca.global), None, 1)?[0].id;
+
+    // Rotation fences reused SSH sessions and late key responses without
+    // changing A's library or B's authority.
+    store.regenerate_agent_key(&device, &a.generation)?;
+    let rotated = store.multi_knowledge_context(&ta)?;
+    assert_eq!(rotated.library, ca.library);
+    assert_ne!(rotated.access_epoch, ca.access_epoch);
+    assert_eq!(store.git_key(&ka)?, None);
+    assert!(store.git_access(ida, library)?.is_none());
+    assert!(store.git_access(ida, ca.global)?.is_none());
+    assert_eq!(
+        store.multi_knowledge_context(&tb)?.access_epoch,
+        cb.access_epoch
+    );
+    assert!(store.git_access(idb, other)?.is_some());
+    let fresh = store
+        .multi_knowledge_key_request(&ta, &connection(&ta))?
+        .ok_or("new key request")?;
+    assert_ne!(ra, fresh);
+    let replacement = key(4)?;
+    assert_eq!(
+        store.multi_register_agent_key(&ta, &connection(&ta), ra, &replacement)?,
+        Registered::Stale
+    );
+    store.multi_register_agent_key(&ta, &connection(&ta), fresh, &replacement)?;
+    let ida = store.git_key(&replacement)?.ok_or("rotated key")?;
+    assert!(store.git_access(ida, alias.clone())?.is_some());
     store.transaction(account, |tx| {
         tx.execute(
             "UPDATE ma_bindings SET features='[]' WHERE agent=$1",
@@ -182,22 +225,32 @@ fn exercise(mut store: Store) -> TestResult {
         Ok(())
     })?;
     assert!(store.multi_knowledge_context(&ta).is_err());
+    assert_eq!(
+        store.regenerate_agent_key(&device, &a.generation),
+        Err(Error::Unauthorized)
+    );
     assert!(store.git_access(ida, library)?.is_none());
     store.transaction(account, |tx| {
         tx.execute(
             "UPDATE ma_bindings SET features='[\"knowledge\"]' WHERE agent=$1",
             &[&a.id],
         )?;
-        set_access(tx, &a.id, &a.generation, false, true)?;
+        set_access(tx, &a.id, &a.generation, false, true)
+    })?;
+    assert_eq!(
+        store.regenerate_agent_key(&device, &a.generation),
+        Err(Error::Unauthorized)
+    );
+    store.transaction(account, |tx| {
         set_access(tx, &a.id, &a.generation, true, true)
     })?;
     assert!(store.git_access(ida, library)?.is_none());
     assert_ne!(
         store.multi_knowledge_context(&ta)?.access_epoch,
-        ca.access_epoch
+        rotated.access_epoch
     );
     assert_eq!(
-        store.multi_register_agent_key(&ta, &connection(&ta), ra, &ka)?,
+        store.multi_register_agent_key(&ta, &connection(&ta), fresh, &replacement)?,
         Registered::Stale
     );
     let pending = store
@@ -209,14 +262,34 @@ fn exercise(mut store: Store) -> TestResult {
             .is_err()
     );
     let next = "c".repeat(43);
+    let old = a.generation.clone();
     store.transaction(account, |tx| {
-        let old = a.generation.clone();
         bind(tx, &mut a, &next)?;
         assert!(set_access(tx, &a.id, &old, true, true).is_err());
         assert_eq!(agent(tx, &a.id)?.knowledge_access, Some(false));
         set_access(tx, &a.id, &a.generation, true, true)
     })?;
     assert!(store.multi_knowledge_context(&ta).is_err());
+    let current = store.multi_knowledge_key_request(&next, &connection(&next))?;
+    assert!(current.is_some());
+    assert_eq!(store.regenerate_agent_key(&device, &old), Err(CHANGED));
+    assert_eq!(
+        store.multi_knowledge_key_request(&next, &connection(&next))?,
+        current
+    );
+    let retained = store.knowledge_library(&device, library)?;
+    assert_eq!(retained.git_target, alias);
+    assert_ne!(retained.binding, Some(binding));
+    store.transaction(account, |tx| {
+        let author: Uuid = tx
+            .query_one(
+                "SELECT binding FROM host_knowledge_pending WHERE id=$1 AND state='open'",
+                &[&proposal],
+            )?
+            .get(0);
+        assert_eq!(author, binding);
+        Ok(())
+    })?;
     assert_eq!(
         store.multi_register_agent_key(&next, &connection(&next), pending, &ka)?,
         Registered::Stale

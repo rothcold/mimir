@@ -17,6 +17,7 @@ Profile = importlib.import_module("profiles").Profile
 Invalid = importlib.import_module("transport").Invalid
 
 API = {"backend": "open_ai_compatible", "url": "https://model.invalid/v1/chat/completions", "model": "demo"}
+GRANT, HANDLE = (c * 42 + "A" for c in "GH")
 ALL = {**API, "delegate": True, "invite": True, "handoff": True, "decide": True}
 PEER = {"id": "a-2", "username": "iris", "display_name": "Reader", "about": "Reviews drafts",
         "features": ["chat"], "private": "excluded-secret"}
@@ -42,7 +43,7 @@ class CollaborationTest(unittest.TestCase):
 
     def deliver(self, mode, result, config=ALL, author=None):
         self.profile.save("model", {"config": config, "verified": True})
-        self.profile.save("binding", {"server": "https://mimir.invalid", "token": "integration-secret"})
+        self.profile.save("binding", {"server": "https://mimir.invalid", "token": GRANT})
         session = runtime.Session(self.profile)
         task = {"delivery": "d1", "claim": "claim-secret", "chat": "private-chat-id", "round": "r1",
                 "author": author, "text": "Current input", "mode": mode, "attachments": []}
@@ -52,11 +53,11 @@ class CollaborationTest(unittest.TestCase):
 
         def server(_url, body, **kwargs):
             self.calls.append(body)
-            self.assertEqual(kwargs["bearer"], "integration-secret")
+            self.assertEqual(kwargs["bearer"], GRANT)
             if body["op"] == "connect":
                 self.assertEqual(body["features"], models.features(config))
-                return {"op": "connected", "agent": "a-1", "generation": "5", "connection": "conn-secret"}
-            self.assertEqual(kwargs["connection"], "conn-secret")
+                return {"op": "connected", "agent": "a-1", "generation": "5", "connection": HANDLE}
+            self.assertEqual(kwargs["connection"], HANDLE)
             match body["op"]:
                 case "admit":
                     return {"op": "ok"}
@@ -64,7 +65,7 @@ class CollaborationTest(unittest.TestCase):
                     self.assertEqual(body["chat"], "private-chat-id")
                     return {"op": "history", "older": None, "items": [
                         {"round": "r0", "origin": "owner", "author": None, "text": "Past discussion"},
-                        {"round": "r1"}, {"round": "r2", "text": "future input"}]}
+                        {"round": "r1", "origin": "owner"}, {"round": "r2", "text": "future input"}]}
                 case "members":
                     page, cursor = self.pages[self.pages_read]
                     self.pages_read += 1
@@ -86,7 +87,7 @@ class CollaborationTest(unittest.TestCase):
         self.request = provider.call_args.args[1] if provider.called else None
         if self.request:
             encoded = json.dumps(self.request)
-            for value in ("provider-secret", "integration-secret", "claim-secret", "conn-secret",
+            for value in ("provider-secret", GRANT, "claim-secret", HANDLE,
                           "excluded-secret", "private-chat-id", "future input"):
                 self.assertNotIn(value, encoded)
             self.assertIn("Past discussion", encoded)

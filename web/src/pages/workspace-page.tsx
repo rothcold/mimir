@@ -118,9 +118,7 @@ function WorkspacePane({
 			/>
 		);
 	if (server.multiAgent && route.agents)
-		return (
-			<Agents key={location.hash} id={location.hash.slice(1).split("/")[1]} />
-		);
+		return <Agents key={route.agentId} id={route.agentId} />;
 	if (server.multiAgent && route.conversation)
 		return (
 			<AgentConversation

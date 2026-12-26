@@ -57,7 +57,7 @@ class RPC:
         permit = self.turn.permit
         self.permissions += 1
         if (not permit or self.permissions > 4 or not isinstance(tool, dict)
-                or not isinstance(options, list) or "rawInput" not in tool):
+                or not isinstance(options, list) or tool.get("rawInput") is None):
             return cancelled
         once = {}
         seen = set()
@@ -67,6 +67,8 @@ class RPC:
             require(identifier not in seen)
             seen.add(identifier)
             if option.get("kind") in ("allow_once", "reject_once"):
+                if option["kind"] in once:
+                    return cancelled
                 once[option["kind"]] = identifier
         if "allow_once" not in once:
             return cancelled
@@ -114,16 +116,18 @@ class RPC:
             require(type(message.get("id")) is int and message["id"] == self.sequence)
             if "error" in message:
                 raise Invalid()
-            result = message.get("result", {})
+            result = message.get("result")
             require(isinstance(result, dict))
             return result
 
     def chat(self, cwd, auth):
         hello = self.call("initialize", protocolVersion=1, clientCapabilities={},
                           clientInfo={"name": "mimir-connector", "version": "0.6"})
-        require(hello.get("protocolVersion") == 1)
+        require(type(hello.get("protocolVersion")) is int and hello["protocolVersion"] == 1)
         if auth:
-            require(any(method.get("id") == auth for method in hello.get("authMethods", [])))
+            methods = hello.get("authMethods")
+            require(isinstance(methods, list) and all(isinstance(method, dict) for method in methods))
+            require(sum(method.get("id") == auth for method in methods) == 1)
             self.call("authenticate", methodId=auth)
         session = self.call("session/new", cwd=cwd, mcpServers=[])
         self.session = text(session.get("sessionId"), 512)

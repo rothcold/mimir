@@ -6,6 +6,10 @@ import type {
 	WorkspaceDirectory,
 } from "../../../lib/workspace/models.ts";
 import { failure, type Report } from "../../../utils/report.ts";
+import {
+	patchDirectoryThread,
+	type ThreadPatch,
+} from "../model/directory-threads.ts";
 export function useWorkspaceDirectory(server: WorkspaceClient, report: Report) {
 	const [directory, setDirectory] = useState<WorkspaceDirectory>({
 		channels: [],
@@ -58,14 +62,9 @@ export function useWorkspaceDirectory(server: WorkspaceClient, report: Report) {
 			channels: [...old.channels, { ...channel, archived: 0 }],
 		}));
 	}
-	function updateThread(id: string, patch: Partial<Chat>) {
+	function updateThread(id: string, patch: ThreadPatch) {
 		revision.current += 1;
-		setDirectory((old) => ({
-			...old,
-			chats: old.chats.map((chat) =>
-				chat.id === id ? { ...chat, ...patch } : chat,
-			),
-		}));
+		setDirectory((old) => patchDirectoryThread(old, id, patch));
 	}
 	function updateCategory(id: string, patch: Partial<Channel>) {
 		revision.current += 1;

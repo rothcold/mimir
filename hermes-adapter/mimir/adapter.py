@@ -567,9 +567,11 @@ class RothcoldAgent(BasePlatformAdapter):
         if rid in self._hosted_claims:
             return
         event = self.claim_event(chat, rid, text, 'Mimir')
+        # Hermes uses channel_prompt as system instructions. Participant history
+        # belongs in its untrusted backfill lane, separate from the command text.
+        event.channel_context = context
         if binding.config.origin.scheme == 'https' and knowledge.key_store(binding.config).is_enabled():
-            context = _KNOWLEDGE_HINT + ('\n' + context if context else '')
-        event.channel_prompt = context
+            event.channel_prompt = _KNOWLEDGE_HINT
         event.allow_gateway_control = not summary and text.lstrip().startswith('/')
         key = self._event_session_key(event)
         claim = self._hosted_claims[rid] = HostedClaim(chat, rid, binding.connection,
@@ -726,10 +728,10 @@ class RothcoldAgent(BasePlatformAdapter):
         return getattr(event, '_gateway_accepted', False)
 
     async def _send_exec_approval_prompt(self, prompt):
-        if not prompt.request_id or not prompt.session_key or (prompt.metadata or {}).get('thread_id'):
-            return SendResult(success=False, error='Missing scoped approval request')
         if self._multi is not None:
             return self._multi.prompt(prompt, self._live_hosted_claim(prompt.chat_id))
+        if not prompt.request_id or not prompt.session_key or (prompt.metadata or {}).get('thread_id'):
+            return SendResult(success=False, error='Missing scoped approval request')
         key = str(uuid4())
         commands = {'once': '/approve', 'session': '/approve session', 'deny': '/deny'}
         offered = [commands[c] for c in prompt.choices if c in commands]

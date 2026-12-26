@@ -32,6 +32,41 @@ pub struct LegacyTurn {
     pub attachments: Vec<Attachment>,
 }
 
+// Older profile payloads may lack the protection flag. Only an explicit
+// `manual: false` authorizes overwriting a nonempty bio during a refresh.
+fn upgrade_bio(payload: &str) -> Result<Option<String>> {
+    let mut profile: serde_json::Map<String, serde_json::Value> = decode(payload)?;
+    if profile.get("manual").is_some_and(|v| v.is_boolean())
+        && profile.get("about").is_some_and(|v| v.is_string())
+    {
+        return Ok(None);
+    }
+    if profile.get("about").is_none_or(|v| v.is_null()) {
+        profile.insert("about".into(), "".into());
+    }
+    if profile.get("manual").is_none_or(|v| v.is_null()) {
+        let about = profile["about"].as_str().ok_or(Error::Storage)?;
+        profile.insert("manual".into(), (!about.is_empty()).into());
+    }
+    let updated = encode(&profile)?;
+    decode::<Agent>(&updated)?;
+    Ok(Some(updated))
+}
+
+pub(super) fn recover_bios(db: &mut impl Db) -> Result<()> {
+    // Only non-deleted agents can refresh, and their count is capped at MAX_AGENTS.
+    for row in db.query(
+        "SELECT id || ':' || payload FROM ma_agents WHERE username_key IS NOT NULL",
+        &[],
+    )? {
+        let (id, payload) = row.split_once(':').ok_or(Error::Storage)?;
+        if let Some(updated) = upgrade_bio(payload)? {
+            db.execute("UPDATE ma_agents SET payload=? WHERE id=?", &[&updated, id])?;
+        }
+    }
+    Ok(())
+}
+
 pub fn import_agent(db: &mut impl Db, legacy: LegacyAgent) -> Result<String> {
     let a = Agent {
         id: id()?,
@@ -212,4 +247,32 @@ pub fn import_inbox(
 pub fn enable(db: &mut impl Db) -> Result<()> {
     db.execute("UPDATE ma_state SET enabled=1 WHERE singleton=1", &[])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn recover_bio_protects_unknown_text_without_changing_known_provenance() -> Result<()> {
+        let mut profile = json!({"id":"a", "username":"atlas", "display_name":"Atlas",
+            "status":"active", "revision":"7", "generation":"1", "online":false,
+            "features":["chat"], "commands":[]});
+        for about in [None, Some(""), Some("From an older profile")] {
+            if let Some(about) = about {
+                profile["about"] = json!(about);
+            }
+            let upgraded = upgrade_bio(&encode(&profile)?)?.ok_or(Error::Storage)?;
+            let a: Agent = decode(&upgraded)?;
+            assert_eq!(a.about, about.unwrap_or_default());
+            assert_eq!(a.manual, !a.about.is_empty());
+            assert!(upgrade_bio(&upgraded)?.is_none());
+        }
+        for manual in [false, true] {
+            profile["manual"] = json!(manual);
+            assert!(upgrade_bio(&encode(&profile)?)?.is_none());
+        }
+        Ok(())
+    }
 }

@@ -1,18 +1,15 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Button } from "../../../components/ui/button.tsx";
 import { Input } from "../../../components/ui/input.tsx";
 import { Dialog } from "../../../components/ui/dialog.tsx";
 import { MessageTime } from "../../../components/message-time.tsx";
 import { useSubmit } from "../../../hooks/use-submit.ts";
 import type { Profile } from "../../../lib/workspace/models.ts";
-import {
-	collectPages,
-	type Activity,
-	type Agent,
-	type Conversation,
-	type Entry,
+import type {
+	Agent,
+	Conversation,
+	Entry,
 } from "../../../lib/workspace/multi-agent.ts";
-import { failure } from "../../../utils/report.ts";
 import { ReplyBody, ThreadTitle } from "../../conversations/index.ts";
 import type { BrowserAlerts, InboxState } from "../../inbox/index.ts";
 import { IdentityAvatar } from "../../profile/index.ts";
@@ -24,7 +21,7 @@ import { useAgentHistory } from "../hooks/use-agent-history.ts";
 import { available, entryKey, isReply, matches } from "../model/routing.ts";
 import { AvatarMark, Identity } from "./identity.tsx";
 import { AgentComposer } from "./agent-composer.tsx";
-import { WorkList, WorkBar } from "./work.tsx";
+import { ActivityLog, WorkList, WorkBar } from "./work.tsx";
 import { HandoffCard } from "./handoff.tsx";
 
 function Participants({
@@ -150,49 +147,6 @@ function Participants({
 				</>
 			)}
 		</Dialog>
-	);
-}
-function ActivityLog({ delivery }: { delivery: string }) {
-	const { server, report } = useAgents();
-	const [open, toggle] = useState(false);
-	const [steps, setSteps] = useState<Activity[]>();
-	useEffect(() => {
-		if (!open) return;
-		const controller = new AbortController();
-		const { signal } = controller;
-		void collectPages((after) =>
-			server.multi({ op: "activity", delivery, after }, signal),
-		).then(
-			(page) => {
-				if (!signal.aborted) setSteps(page.items);
-			},
-			(e) => {
-				if (!signal.aborted) report(failure(e));
-			},
-		);
-		return () => controller.abort();
-	}, [delivery, open, server, report]);
-	return (
-		<div className="ma-activity">
-			<Button
-				type="button"
-				variant="ghost"
-				aria-expanded={open}
-				onClick={() => toggle(!open)}
-			>
-				Activity {open ? "−" : "+"}
-			</Button>
-			{open &&
-				(steps ? (
-					steps.map((step) => (
-						<p key={step.id}>
-							<MessageTime seconds={step.at ?? undefined} /> {step.text}
-						</p>
-					))
-				) : (
-					<p>Loading activity…</p>
-				))}
-		</div>
 	);
 }
 type ThreadProps = {

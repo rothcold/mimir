@@ -31,6 +31,9 @@ fn save(db: &mut impl Db, d: &Delivery) -> Result<()> {
     {
         return Err(Error::Missing);
     }
+    // Work-only transitions need a new refresh cursor, not a new queue position
+    // or conversation activity sequence.
+    next(db)?;
     Ok(())
 }
 
@@ -207,6 +210,7 @@ fn claim(db: &mut impl Db, a: &Agent, conn: &str, time: i64) -> Result<Answer> {
             delivery: d.work.delivery,
             chat: r.chat,
             round: r.id,
+            parent: r.parent,
             author: r.author,
             text: r.text,
             mode: d.work.mode,

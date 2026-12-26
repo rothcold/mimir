@@ -358,6 +358,7 @@ fn active_scope(db: &mut impl Db, account: &str, token: &str) -> Result<(String,
 }
 
 pub fn recover(db: &mut impl Db) -> Result<()> {
+    import::recover_bios(db)?;
     for agent in db.query(
         "SELECT DISTINCT agent FROM ma_deliveries WHERE state IN ('reserved','accepted')",
         &[],

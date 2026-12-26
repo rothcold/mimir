@@ -9,7 +9,17 @@ from concurrent.futures import ThreadPoolExecutor
 
 import collaboration
 import models
-from transport import Invalid, Uncertain, encode, post, require, text, token
+from transport import (
+    Conflict,
+    Invalid,
+    Unauthorized,
+    Uncertain,
+    encode,
+    post,
+    require,
+    runtime_secret,
+    text,
+)
 
 AGENT_PATH = "/integration/v2/agent"
 
@@ -21,7 +31,7 @@ def pair(profile):
     server = settings["server"]
     started = post(server, {"backend": config["backend"], "host": settings["host"],
                             "features": models.features(config)}, path="/pair/v2/start")
-    secret = token(started["device_code"])
+    secret = runtime_secret(started["device_code"])
     code = text(started["user_code"], 64)
     require(re.fullmatch(r"[A-Za-z0-9-]+", code) and code != secret)
     interval = started["interval"]
@@ -39,7 +49,9 @@ def pair(profile):
             continue
         if result.get("status") != "approved":
             raise SystemExit("Pairing not approved or already consumed. Start a new pairing.")
-        profile.save("binding", {"server": server, "token": token(result["integration_token"])})
+        credential = runtime_secret(result.get("integration_token"))
+        require(credential != secret)
+        profile.save("binding", {"server": server, "token": credential})
         try:
             Session(profile).connect()
         except (Uncertain, Invalid):
@@ -74,21 +86,37 @@ class History:
             self.remaining = earlier + self.remaining
         entries = []
         while self.remaining and len(entries) < 20:
-            entry = {k: self.remaining[-1][k] for k in ("origin", "author", "text")}
+            item = self.remaining[-1]
+            entry = {k: item[k] for k in ("origin", "author", "text")}
             if len(encode([entry, *entries])) > 24576:
                 if entries:
                     break
-                entry["text"] = entry["text"][:3000] + "…"
+                # Retain the prefix for the next authorized window instead of
+                # silently discarding most of a long reply. Split on characters.
+                value = entry["text"]
+                size = len(value)
+                while len(encode([entry])) > 24576:
+                    size //= 2
+                    require(size > 0)
+                    entry["text"] = "…" + value[-size:]
+                self.remaining[-1] = {**item, "text": value[:-size] + "…"}
+                return encode([entry]).decode()
             entries.insert(0, entry)
             self.remaining.pop()
         return encode(entries).decode()
 
-    def before(self, round_id):
-        # A delayed task may be many pages behind. Never inject newer messages.
+    def before(self, round_id, parent=None):
+        # A delegated round starts at an earlier reply. Text is not a unique anchor.
+        if parent is not None:
+            text(parent, 512)
         while True:
             items = self.page()
             for index, entry in enumerate(items):
-                if entry["round"] == round_id:
+                if parent is not None:
+                    source = entry["origin"] == "reply" and entry["id"] == parent
+                else:
+                    source = entry["round"] == round_id and entry.get("origin") in ("owner", "handoff_summary")
+                if source:
                     self.round_id = round_id
                     self.remaining = items[:index]
                     return self.older()
@@ -117,7 +145,8 @@ class Session:
 
     def connect(self):
         reply = self.call("connect", "connected", features=models.features(self.config))
-        connection = token(reply["connection"])
+        connection = runtime_secret(reply["connection"])
+        require(connection != self.binding["token"])
         identity = {field: text(reply[field], 256) for field in ("agent", "generation")}
         if "agent" in self.binding:
             require(all(self.binding[field] == value for field, value in identity.items()))
@@ -137,8 +166,10 @@ class Session:
         mode = task["mode"]
         require(mode == "direct" or (mode in ("decide", "handoff") and self.config.get(mode)))
         require(task["attachments"] == [])
+        summary = task.get("handoff_summary", False)
+        require(type(summary) is bool and (not summary or mode == "direct"))
         history = History(self, text(task["chat"], 512))
-        context = history.before(text(task["round"], 512))
+        context = history.before(text(task["round"], 512), task.get("parent"))
         peers = None
         if mode == "handoff":
             # The server already retains the source and the selected invitees.
@@ -148,15 +179,17 @@ class Session:
         author = task.get("author")
         if author is not None:
             author = collaboration.identifier(author)
+
         def safe_context(value):
-            for secret in (self.binding["token"], self.connection, receipt["claim"]):
+            for secret in (self.key, self.binding["token"], self.connection, receipt["claim"]):
                 require(not secret or secret not in value)
             return value
 
         turn = models.Turn(text(task["text"]), self.cancel, context, decide=mode == "decide",
                            permit=lambda q: self.approve(receipt, q),
                            older=(lambda: safe_context(history.older())) if history.cursor or history.remaining else None,
-                           handoff=mode == "handoff", peers=peers, author=author)
+                           handoff=mode == "handoff", peers=peers, author=author,
+                           handoff_summary=summary, agent=self.binding["agent"])
         safe_context(turn.context())
         safe_context(turn.prompt)
         return turn
@@ -168,6 +201,9 @@ class Session:
             turn = self.turn(task, receipt)
             result = models.generate(self.config, self.key, turn)
             require(not self.key or self.key.encode() not in encode(result))
+        except (Conflict, Unauthorized):
+            # The owner can release or revoke while a decision is pending.
+            raise
         except Invalid:
             result = {"kind": "failed"}
         # Exactly one attempt. A transport error above or here leaves resolution to Mimir.
@@ -199,6 +235,9 @@ class Session:
                             pending.remove(future)
                             try:
                                 future.result()
+                            except Conflict:
+                                # A released claim or stale bio must not stop other chats.
+                                continue
                             except Uncertain:
                                 # Let independent claims finish on their original connection.
                                 reconnect = True
@@ -230,13 +269,19 @@ def serve(profile, stop):
     delay = 1
     while not stop.is_set():
         session = Session(profile)
+        connected = time.monotonic()
         try:
             profile.save("service", {"state": "connecting"})
             session.connect()
             profile.save("service", {"state": "polling"})
-            delay = 1
             session.poll(stop, recent)
         except Uncertain:
+            if "agent" not in session.binding:
+                # A candidate's first connect activates or replaces an agent.
+                # Only an operator may retry an unconfirmed activation.
+                raise
+            if session.connection and time.monotonic() - connected >= 30:
+                delay = 1
             profile.save("service", {"state": "reconnecting"})
             stop.wait(delay)
             delay = min(delay * 2, 30)

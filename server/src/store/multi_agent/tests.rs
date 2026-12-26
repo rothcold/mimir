@@ -4,18 +4,24 @@ use rothcold_host_store::multi::device;
 use rothcold_noise_protocol::v1::multi_agent::{Command, Entry, Origin, Response};
 use serde_json::json;
 
-fn history(ws: &mut Workspace<'_, '_>, chat: &str) -> Vec<Entry> {
+fn history_page(ws: &mut Workspace<'_, '_>, chat: &str) -> (Vec<Entry>, String) {
     let cmd = Command::History {
         chat: chat.into(),
         older: None,
     };
     let Ok(Response::History {
-        items, older: None, ..
+        items,
+        older: None,
+        revision,
     }) = device(ws, "local", "test", cmd)
     else {
-        panic!("Expected one page of migrated history");
+        panic!("Expected one page of history");
     };
-    items
+    (items, revision)
+}
+
+fn history(ws: &mut Workspace<'_, '_>, chat: &str) -> Vec<Entry> {
+    history_page(ws, chat).0
 }
 
 fn fresh() -> store::Result<Connection> {
@@ -381,5 +387,285 @@ fn restart_interrupts_claims_and_clears_live_connection_state_only() -> store::R
         )?,
         1
     );
+    Ok(())
+}
+
+#[test]
+fn resolving_work_advances_refresh_without_moving_the_conversation() -> store::Result<()> {
+    use rothcold_noise_protocol::v1::multi_agent::State;
+
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch(include_str!("../../../../tests/fixtures/python-v2.sql"))?;
+    db.pragma_update(None, "user_version", 2)?;
+    init(&mut db)?;
+    assert_eq!(prepare(&mut db, true), Ok(()));
+    let tx = db.transaction()?;
+    let mut ws = Workspace::new(&tx);
+    let generation: String = tx.query_row("SELECT generation FROM ma_agents", [], |r| r.get(0))?;
+    let conversation = || {
+        tx.query_row("SELECT payload FROM ma_conversations", [], |r| {
+            r.get::<_, String>(0)
+        })
+    };
+    let before = conversation()?;
+    let (_, mut revision) = history_page(&mut ws, "old");
+    for (delivery, expected) in [("two", State::Unknown), ("three", State::Queued)] {
+        let resolve = Command::Resolve {
+            delivery: delivery.into(),
+            generation: generation.clone(),
+            expected,
+        };
+        assert!(matches!(
+            device(&mut ws, "local", "test", resolve),
+            Ok(Response::Ok)
+        ));
+        let changes = Command::Changes {
+            chat: "old".into(),
+            since: revision.clone(),
+        };
+        let Ok(Response::Changes {
+            items,
+            revision: next,
+            more: false,
+        }) = device(&mut ws, "local", "test", changes)
+        else {
+            panic!("expected a work-only revision")
+        };
+        assert!(items.is_empty());
+        assert_ne!(next, revision);
+        revision = next;
+    }
+    assert_eq!(conversation()?, before);
+    Ok(())
+}
+
+#[test]
+fn individual_receipts_must_match_a_notice_in_the_named_chat() -> store::Result<()> {
+    let mut db = fresh()?;
+    for chat in ["a", "b"] {
+        store::enqueue(&mut db, chat, chat, "Work", Some("general"), &[])?;
+    }
+    db.execute_batch(
+        "UPDATE turns SET state='answered',answer='Done' WHERE id='a';
+         INSERT INTO notifications VALUES('a',1,'Done');",
+    )?;
+    assert_eq!(prepare(&mut db, true), Ok(()));
+    let tx = db.transaction()?;
+    let mut ws = Workspace::new(&tx);
+    let mut read = |chat: &str, delivery: &str| {
+        device(
+            &mut ws,
+            "local",
+            "test",
+            Command::Read {
+                chat: chat.into(),
+                delivery: delivery.into(),
+            },
+        )
+    };
+    assert!(matches!(read("b", "a"), Err(Error::Missing)));
+    assert!(matches!(read("b", "b"), Err(Error::Missing)));
+    assert_eq!(count(&tx, "SELECT unread FROM ma_notices", [])?, 1);
+    assert!(matches!(read("a", "a"), Ok(Response::Ok)));
+    assert!(matches!(read("a", "a"), Ok(Response::Ok)));
+    assert_eq!(count(&tx, "SELECT unread FROM ma_notices", [])?, 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires ROTHCOLD_MULTI_AGENT_BACKENDS=hermes"]
+fn dm_fifo_preserves_the_original_claim_across_reconnect_and_release() -> Result<()> {
+    use rothcold_host_store::multi::{pairing::digest, runtime};
+    use rothcold_noise_protocol::v1::{
+        Message,
+        multi_agent::{
+            Feature, Intent, State,
+            runtime::{Answer, Call, Completion},
+        },
+    };
+
+    let mut db = fresh()?;
+    prepare(&mut db, true)?;
+    let tx = db.transaction().map_err(storage)?;
+    let mut ws = Workspace::new(&tx);
+    let agent = import::import_agent(
+        &mut ws,
+        LegacyAgent {
+            display_name: "Atlas".into(),
+            avatar: None,
+            bound: true,
+        },
+    )?;
+    let token = digest("synthetic DM binding");
+    let verifier = digest(&token);
+    ws.execute(
+        "INSERT INTO ma_bindings(agent,generation,verifier,features)
+         SELECT id,generation,?,'[\"chat\"]' FROM ma_agents",
+        &[&verifier],
+    )?;
+    ws.execute(
+        "INSERT INTO ma_routes(verifier,account,agent,generation)
+         SELECT verifier,'local',agent,generation FROM ma_bindings",
+        &[],
+    )?;
+    let connect = |ws: &mut Workspace<'_, '_>| {
+        runtime(
+            ws,
+            "local",
+            &token,
+            None,
+            Call::Connect {
+                features: vec![Feature::Chat],
+            },
+        )
+    };
+    let call = |ws: &mut Workspace<'_, '_>, connection: &str, call| {
+        runtime(ws, "local", &token, Some(connection), call)
+    };
+    let Answer::Connected {
+        connection: old,
+        generation,
+        ..
+    } = connect(&mut ws)?
+    else {
+        panic!("missing connection")
+    };
+    let Response::Dm { chat } = device(&mut ws, "local", "test", Command::Dm { agent })? else {
+        panic!("missing DM")
+    };
+    let Response::Conversations { items, .. } = device(
+        &mut ws,
+        "local",
+        "test",
+        Command::Conversations { after: None },
+    )?
+    else {
+        panic!("missing directory")
+    };
+    for text in ["first", "second"] {
+        device(
+            &mut ws,
+            "local",
+            "test",
+            Command::Send {
+                chat: chat.clone(),
+                revision: items[0].revision.clone(),
+                intent: Intent::Auto,
+                message: Message {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    text: text.into(),
+                    attachments: vec![],
+                },
+            },
+        )?;
+    }
+    let Answer::Task { task: first } = call(&mut ws, &old, Call::Claim)? else {
+        panic!("missing first delivery")
+    };
+    assert_eq!(first.text, "first");
+    assert!(!first.workspace);
+    call(
+        &mut ws,
+        &old,
+        Call::Admit {
+            delivery: first.delivery.clone(),
+            claim: first.claim.clone(),
+        },
+    )?;
+    let create = Call::Workspace {
+        delivery: first.delivery.clone(),
+        claim: first.claim.clone(),
+        action: WorkspaceAction::CreateThread {
+            target_id: "general".into(),
+            name: "Not allowed".into(),
+        },
+    };
+    assert!(matches!(
+        call(&mut ws, &old, create),
+        Err(Error::Unauthorized)
+    ));
+    let Answer::Connected {
+        connection: current,
+        ..
+    } = connect(&mut ws)?
+    else {
+        panic!("missing reconnect")
+    };
+    assert!(matches!(
+        call(&mut ws, &current, Call::Claim)?,
+        Answer::Idle
+    ));
+    let finish = |text: &str| Call::Finish {
+        delivery: first.delivery.clone(),
+        claim: first.claim.clone(),
+        result: Completion::Reply {
+            text: text.into(),
+            delegation: None,
+        },
+    };
+    assert!(matches!(
+        call(&mut ws, &current, finish("late")),
+        Err(Error::Unauthorized)
+    ));
+    device(
+        &mut ws,
+        "local",
+        "test",
+        Command::Resolve {
+            delivery: first.delivery.clone(),
+            generation,
+            expected: State::Unknown,
+        },
+    )?;
+    let Answer::Task { task: second } = call(&mut ws, &current, Call::Claim)? else {
+        panic!("missing second delivery")
+    };
+    assert_eq!(second.text, "second");
+    let (_, revision) = history_page(&mut ws, &chat);
+    for fresh in [true, false] {
+        let receipt = call(&mut ws, &old, finish("late"))?;
+        assert!(
+            matches!(receipt, Answer::Finished { fresh: value, delegated: false } if value == fresh)
+        );
+    }
+    assert!(matches!(
+        call(&mut ws, &old, finish("different")),
+        Err(Error::Conflict(_))
+    ));
+    let changes = Command::Changes {
+        chat: chat.clone(),
+        since: revision,
+    };
+    assert!(matches!(
+        device(&mut ws, "local", "test", changes)?,
+        Response::Reset
+    ));
+    let entries = history(&mut ws, &chat);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "late", "second"]
+    );
+    assert_eq!(entries[1].round, first.round);
+    let Response::Inbox { items, .. } =
+        device(&mut ws, "local", "test", Command::Inbox { after: None })?
+    else {
+        panic!("missing inbox")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, first.delivery);
+    let work = Command::Work {
+        chat: Some(chat),
+        agent: None,
+        after: None,
+    };
+    let Response::Work { items, .. } = device(&mut ws, "local", "test", work)? else {
+        panic!("missing work")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].delivery, second.delivery);
+    assert_eq!(items[0].state, State::Reserved);
     Ok(())
 }

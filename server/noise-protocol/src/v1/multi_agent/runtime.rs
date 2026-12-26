@@ -201,6 +201,9 @@ pub struct Claim {
     pub claim: String,
     pub chat: String,
     pub round: String,
+    /// Delegated rounds start at a published reply, not another owner input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     pub author: Option<String>,
     pub text: String,
     pub mode: Mode,

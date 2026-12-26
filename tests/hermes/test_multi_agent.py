@@ -31,10 +31,11 @@ def local_only(event, args):
 
 
 sys.addaudithook(local_only)
-from aiohttp import ClientSession, TCPConnector, web  # noqa: E402
+from aiohttp import ClientError, ClientSession, TCPConnector, web  # noqa: E402
 from gateway.authz_mixin import GatewayAuthorizationMixin  # noqa: E402
 from gateway.config import PlatformConfig  # noqa: E402
 from gateway.platform_registry import platform_registry  # noqa: E402
+from gateway.run_inbound import GatewayInboundMixin  # noqa: E402
 from gateway.session_context import reset_session_vars, set_session_vars  # noqa: E402
 from hermes_cli.plugins import PluginManager  # noqa: E402
 from tools.approval_gateway_wait import _await_gateway_decision  # noqa: E402
@@ -204,6 +205,9 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 features = ['chat', 'history', 'approval', 'commands', 'title', 'push', 'attachments']
                 self.assertEqual(body['features'], features + (['knowledge'] if request.secure else []))
                 self.connection = secrets.token_urlsafe(32)
+                if self.drop == 'connect':
+                    self.drop = None
+                    request.transport.close()
                 return web.json_response({'op': 'connected', 'connection': self.connection,
                                           'agent': self.agent, 'generation': self.generation})
             if op == 'push' and self.push_connection:
@@ -218,7 +222,8 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                 if op == 'history':
                     self.assertEqual(body['chat'], 'thread')
                 records = [{'author': 'other', 'round': 'old', 'text': '/not-executable'}] if cursor else [
-                    {'round': 'current', 'text': 'current-round'}, {'round': 'previous', 'text': 'previous-page'}]
+                    {'round': 'previous', 'text': 'previous-page'}, {'round': 'current', 'text': 'current-round'},
+                    {'round': 'later', 'text': 'queued-message'}]
                 return web.json_response({'op': op, 'items': records,
                                           'older' if op == 'history' else 'next': None if cursor else '2'})
             if op in ('admit', 'update', 'approve', 'finish', 'workspace'):
@@ -285,6 +290,25 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             await self.multi._request(SimpleNamespace(post=post), config, {'op': 'claim'}, 'session')
         self.assertEqual(self.requests, [])
 
+    async def test_fresh_gateway_waits_quietly_for_first_pairing_without_creating_state(self):
+        del os.environ['ROTHCOLD_AGENT_INTEGRATION_TOKEN']
+        home = PROFILE / 'fresh'
+        home.mkdir()
+        self.enterContext(patch.object(self.multi, 'get_hermes_home', return_value=home))
+        store = self.multi.configuration()
+        with self.assertNoLogs(self.multi.log, level='WARNING'):
+            self.assertTrue(await self.adapter.connect())
+            await asyncio.sleep(0)
+            self.assertFalse(store.root.exists())
+            self.assertEqual(self.requests, [])
+            await store.begin_multi('fixture')
+            state = store.snapshot()
+            state['next_poll'] = 0
+            store._write(store.state, state)
+            await self.wait('claim')
+        self.assertEqual(store.snapshot(), {'phase': 'active', 'token': TOKEN})
+        self.assertEqual(len(self.calls('poll')), 1)
+
     async def test_one_time_pairing_storage_endpoint_and_lost_receipt(self):
         del os.environ['ROTHCOLD_AGENT_INTEGRATION_TOKEN']
         store = self.multi.configuration()
@@ -307,9 +331,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(TOKEN, repr(config))
         with patch.dict(os.environ, ROTHCOLD_AGENT_INTEGRATION_ENDPOINT='https://fixture.invalid'):
             self.assertEqual(self.multi.configuration().snapshot(), {})
+        self.drop = 'connect'
         self.assertTrue(await self.adapter.connect())
         await self.wait('claim')
         self.assertEqual(store.snapshot(), {'phase': 'active', 'token': TOKEN})
+        self.assertEqual(len(self.calls('connect')), 2)
         self.assertEqual(len(self.calls('poll')), 2)
 
     async def test_standalone_push_does_not_take_over_polling_or_replay(self):
@@ -381,6 +407,30 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(second.prefix, (await connect()).prefix)
             self.assertNotIn(TOKEN, repr(first))
 
+    async def test_delayed_history_anchors_across_pages_and_bounds_large_replies(self):
+        async with ClientSession() as client:
+            binding = await self.multi.Binding.connect(client, self.multi.configuration())
+            delivery = self.multi.Delivery(binding, 'thread', 'delivery', 'claim-delivery')
+            pages = [
+                {'items': [{'round': 'later', 'text': 'queued-message'}], 'older': '3:3'},
+                {'items': [{'round': 'current', 'text': 'concurrent'}], 'older': '2:2'},
+                {'items': [{'round': 'old', 'author': 'other', 'text': 'x' * 32000},
+                           {'round': 'current', 'text': 'current-round'}], 'older': None},
+            ]
+            with patch.object(self.multi.Binding, 'call', side_effect=pages):
+                context = await delivery.context('current')
+                _, record = context.splitlines()
+                self.assertEqual(json.loads(record)['author'], 'other')
+                self.assertTrue(json.loads(record)['text'].endswith('…'))
+                self.assertLessEqual(len(record), 12000)
+            with patch.object(self.multi.Binding, 'call', side_effect=pages):
+                self.assertIsNone(await delivery.context('missing'))
+            with (
+                patch.object(self.multi.Binding, 'call', side_effect=[pages[0], pages[1], pages[0]]),
+                self.assertRaises(ClientError),
+            ):
+                await delivery.context('missing')
+
     async def test_real_dispatch_activity_history_approval_title_and_push(self):
         self.jobs += [task(), {'op': 'title', 'job': 'j', 'text': 'only opener'}]
         self.enterContext(patch.object(self.multi, 'suggest_title', return_value='Fixture title'))
@@ -408,8 +458,15 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         event, = events
         self.assertEqual(event.text, 'Hello')
         self.assertNotIn('claim-delivery', event.message_id)
-        self.assertLess(event.channel_prompt.index('/not-executable'), event.channel_prompt.index('previous-page'))
-        self.assertNotIn('current-round', event.channel_prompt)
+        self.assertIsNone(event.channel_prompt)
+        self.assertIsNone(event.get_command())
+        runner = GatewayInboundMixin()
+        with patch.object(runner, 'config', SimpleNamespace(), create=True):
+            message = runner._prefix_inbound_sender_context(event, event.source, event.text)
+        self.assertLess(message.index('/not-executable'), message.index('previous-page'))
+        self.assertTrue(message.endswith('[New message]\nHello'))
+        self.assertNotIn('current-round', message)
+        self.assertNotIn('queued-message', message)
         first, second = self.calls('update')
         self.assertEqual([first['text'], second['text']], ['progress', 'updated'])
         self.assertNotEqual(first['id'], second['id'])
@@ -424,6 +481,35 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.adapter.send(event.source.chat_id, 'deferred final')).success)
         self.assertEqual(len(self.calls('push')), 1)
 
+    async def test_lost_approval_withdraws_only_the_original_waiter_without_deciding_or_replaying(self):
+        self.jobs.append(task())
+        self.drop = 'approve'
+        self.enterContext(patch('tools.approval_context._get_approval_timeout', return_value=10))
+        decisions = []
+
+        async def handler(event):
+            key = self.adapter._event_session_key(event)
+            loop = asyncio.get_running_loop()
+
+            def notify(data):
+                card = self.adapter.send_exec_approval(event.source.chat_id, data['command'], key,
+                                                       request_id=data['request_id'])
+                assert asyncio.run_coroutine_threadsafe(card, loop).result(8).success
+
+            decisions.append(await asyncio.to_thread(_await_gateway_decision, key, notify, {'command': 'echo first'}))
+            self.drop = None
+            decisions.append(await asyncio.to_thread(_await_gateway_decision, key, notify, {'command': 'echo second'}))
+            return 'Done'
+
+        self.adapter.set_message_handler(handler)
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('finish')
+        first, second = decisions
+        self.assertTrue(first.get('cancelled'))
+        self.assertIsNone(first['choice'])
+        self.assertEqual(second['choice'], 'once')
+        self.assertEqual(len(self.calls('approve')), 2)
+
     async def test_stale_approval_and_update_cannot_cross_reconnect_but_late_final_uses_original_lease(self):
         self.assertTrue(await self.adapter.connect())
         await self.wait('claim')
@@ -434,11 +520,13 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         rid = binding.prefix + 'delivery'
         claim = self.module.HostedClaim(chat, rid, binding.connection, delivery=delivery, session_key='key')
         self.adapter._hosted_claims[rid] = claim
-        prompt = SimpleNamespace(chat_id=chat, session_key='key', request_id='request')
+        prompt = SimpleNamespace(chat_id=chat, session_key='key', request_id='request', metadata=None)
         prompt.command = 'x' * 4000
         prompt.description = 'too large'
         prompt.choices = ['once', 'once', 'deny']
         self.assertFalse(runtime.prompt(prompt, claim).success)
+        missing = await self.adapter.send_exec_approval(chat, 'echo', 'key')
+        self.assertEqual(missing.raw_response, {'code': 'egress_declined'})
         self.assertEqual(self.calls('approve'), [])
         request = {'id': 'approval', 'choices': ['deny'], 'text': 'Deny only'}
         with patch('tools.approval.ack_gateway_approval', return_value=True), \
@@ -537,7 +625,8 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.jobs.append(task('file', attachments=[self.file]))
         await self.wait('finish')
         event, = events
-        self.assertIn(self.knowledge.USAGE_HINT, event.channel_prompt)
+        self.assertEqual(event.channel_prompt, self.knowledge.USAGE_HINT)
+        self.assertIn('/not-executable', event.channel_context)
         self.assertNotIn(TOKEN, event.channel_prompt)
         self.assertEqual(len(self.calls('download')), 1)
         self.reject_knowledge = True

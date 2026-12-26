@@ -116,7 +116,14 @@ class MultiPairStore(PairStore):
         return self._legacy_active() or super().active_config()
 
     async def next_connection(self, *, handoff=False):
-        return self._legacy_active() or await super().next_connection(handoff=handoff)
+        # A fresh Gateway can start before /mimir-connect creates the private directory.
+        # Only the local command should create pairing state (including the lock file).
+        while not self.state.exists() and not self.state.is_symlink():
+            active = self._legacy_active()
+            if active or handoff:
+                return active
+            await asyncio.sleep(1)
+        return await super().next_connection(handoff=handoff)
 
     def reject(self, config):
         if self._legacy_active() == config:
@@ -218,6 +225,7 @@ class Binding:
     async def pages(self, chat=None):
         """Every page is a fresh authenticated read, not a grant to execute historical input."""
         cursor = None
+        seen = set()
         while True:
             if chat is None:
                 page = await self.call('members', after=cursor, expect=('members',))
@@ -230,8 +238,9 @@ class Binding:
             next_cursor = page.get('next' if chat is None else 'older')
             if next_cursor is None:
                 return
-            if not _printable(next_cursor, 1, 512) or next_cursor == cursor:
+            if not _printable(next_cursor, 1, 512) or next_cursor in seen:
                 raise ClientError('Invalid Mimir page cursor')
+            seen.add(next_cursor)
             cursor = next_cursor
 
 
@@ -273,13 +282,23 @@ class Delivery:
         # Keep other participants' text out of the executable Gateway message, including slash input.
         history = []
         remaining = 12000
+        reached_round = False
         async for items in self.binding.pages(self.chat):
-            # Pages arrive newest first, each page in chronological order.
+            # A queued claim can be pages behind. Skip newer rounds and all replies
+            # to this one, including those falling on the other side of a page break.
             for item in reversed(items):
                 if item.get('round') == current_round:
+                    reached_round = True
+                    continue
+                if not reached_round:
                     continue
                 entry = {k: item.get(k) for k in ('origin', 'author', 'text')}
                 line = json.dumps(entry, ensure_ascii=False)
+                if not history and len(line) > remaining and isinstance(entry['text'], str):
+                    # Preserve a preview even when the most recent reply alone exceeds
+                    # the budget. Leave room for attribution and six-byte JSON escapes.
+                    entry['text'] = entry['text'][:1800] + '…'
+                    line = json.dumps(entry, ensure_ascii=False)
                 if len(line) > remaining:
                     remaining = 0
                     break
@@ -409,7 +428,8 @@ class MultiRuntime:
 
         choices = list(dict.fromkeys(c for c in prompt.choices if c in ('once', 'session', 'deny')))
         text = f'Hermes requests approval\n{prompt.description}\n\n{prompt.command}'
-        if (self.tasks is None or not claim or not claim.delivery or claim.delivery.binding is not self.current
+        if (not prompt.request_id or not prompt.session_key or (prompt.metadata or {}).get('thread_id')
+                or self.tasks is None or not claim or not claim.delivery or claim.delivery.binding is not self.current
                 or claim.session_key != prompt.session_key or not choices or not prompt.command.strip()
                 or len(text) > 4000 or '\0' in text
                 or not ack_gateway_approval(prompt.session_key, prompt.request_id)):
@@ -422,18 +442,28 @@ class MultiRuntime:
         return SendResult(success=True, message_id=key)
 
     async def _decision(self, prompt, claim, request):
-        from tools.approval import ack_gateway_approval, resolve_gateway_approval_card
+        from tools.approval import (
+            ack_gateway_approval,
+            resolve_gateway_approval_card,
+            withdraw_gateway_approval,
+        )
 
-        if (self.current is not claim.delivery.binding
-                or self.adapter._live_hosted_claim(prompt.chat_id, claim=claim) is not claim
-                or not ack_gateway_approval(prompt.session_key, prompt.request_id)):
-            return
+        resolved = False
         try:
+            if (self.current is not claim.delivery.binding
+                    or self.adapter._live_hosted_claim(prompt.chat_id, claim=claim) is not claim
+                    or not ack_gateway_approval(prompt.session_key, prompt.request_id)):
+                return
             answer = await claim.delivery.call('approve', request=request, expect=('decision',))
             choice = answer.get('choice')
             if (choice in request['choices'] and self.current is claim.delivery.binding
                     and self.adapter._live_hosted_claim(prompt.chat_id, claim=claim) is claim):
-                resolve_gateway_approval_card(prompt.session_key, choice, prompt.request_id,
-                                              actor_id='owner', extra=self.adapter.config.extra)
+                resolved = resolve_gateway_approval_card(prompt.session_key, choice, prompt.request_id,
+                                                         actor_id='owner', extra=self.adapter.config.extra)
         except (ClientError, TimeoutError):
             log.warning('Mimir approval not confirmed; no replay')
+        finally:
+            # The Gateway already saw a successful render. An unanswerable card must
+            # release only its own waiter, without manufacturing an owner decision.
+            if not resolved:
+                withdraw_gateway_approval(prompt.session_key, prompt.request_id, 'Mimir approval unavailable')

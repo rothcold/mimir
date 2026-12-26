@@ -46,10 +46,13 @@ pub(super) fn device(db: &mut impl Db, command: Command) -> Result<Response> {
             )
         }
         Command::Read { chat, delivery } => {
-            db.execute(
-                "UPDATE ma_notices SET unread=0 WHERE chat=? AND delivery=? AND unread=1",
+            if db.execute(
+                "UPDATE ma_notices SET unread=0 WHERE chat=? AND delivery=?",
                 &[&chat, &delivery],
-            )?;
+            )? != 1
+            {
+                return Err(Error::Missing);
+            }
             Ok(Response::Ok)
         }
         Command::ReadThread { chat } => {

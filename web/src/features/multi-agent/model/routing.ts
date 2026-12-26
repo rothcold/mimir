@@ -36,12 +36,18 @@ export function directMessages(conversations: Conversation[]) {
 }
 export const needsMention = "Mention an agent or use @all to send.";
 export const needsCommand = "Choose a command and its agent from the / menu.";
-export type Routing = { members: string[]; intent: Intent };
+export type Routing = {
+	members: string[];
+	intent: Intent;
+	// Only a deliberate “Join on send” choice may add someone to a thread.
+	invites?: string[];
+};
 export function validateRoute(
-	{ members, intent }: Routing,
+	{ members, intent, invites }: Routing,
 	agents: Agent[],
 	text: string,
 	starting: boolean,
+	{ dm = false, files = false } = {},
 ) {
 	if (isApprovalDraft(text))
 		return "Choose an allowed action on a live approval in the work bar.";
@@ -49,6 +55,7 @@ export function validateRoute(
 	const current = eligible.filter((a) => members.includes(a.id));
 	if (!current.length || (starting && current.length !== members.length))
 		return "Choose available participants before sending.";
+	let recipients = current;
 	if (intent.kind === "command") {
 		const target = current.find((a) => a.id === intent.agent);
 		if (
@@ -59,23 +66,42 @@ export function validateRoute(
 			text.trimStart().split(/\s/, 1)[0] !== `/${intent.name}`
 		)
 			return needsCommand;
+		recipients = [target];
 	} else if (
 		text.trimStart().startsWith("/") &&
 		(current.length > 1 || intent.kind !== "auto")
 	)
 		return needsCommand;
-	if (
-		intent.kind === "mention" &&
-		(!intent.agents.length ||
-			intent.agents.some((id) => !eligible.some((a) => a.id === id)))
-	)
-		return "A selected agent is unavailable. Review your mentions.";
-	if (
-		intent.kind === "auto" &&
-		current.length > 1 &&
-		!current.some((a) => a.features.includes("decide"))
-	)
-		return needsMention;
+	if (intent.kind === "mention") {
+		if (
+			!intent.agents.length ||
+			intent.agents.some((id) => !eligible.some((a) => a.id === id))
+		)
+			return "A selected agent is unavailable. Review your mentions.";
+		// A DM proposal goes to the original agent, never the proposed guests.
+		if (!dm) {
+			if (
+				intent.agents.some(
+					(id) => !members.includes(id) && !invites?.includes(id),
+				)
+			)
+				return "A mentioned agent is no longer a participant. Remove or reselect them before sending.";
+			if (new Set([...members, ...intent.agents]).size > 16)
+				return "Choose up to 16 participants including mentions.";
+			recipients = eligible.filter((a) => intent.agents.includes(a.id));
+		}
+	}
+	if (intent.kind === "auto" && current.length > 1) {
+		recipients = current.filter((a) => a.features.includes("decide"));
+		if (!recipients.length) return needsMention;
+	}
+	if (files) {
+		const unsupported = recipients.find(
+			(a) => !a.features.includes("attachments"),
+		);
+		if (unsupported)
+			return `@${unsupported.username} cannot receive files. Change the target or remove the attachments.`;
+	}
 	return "";
 }
 export function mentionText(intent: Intent, agents: Agent[], text: string) {

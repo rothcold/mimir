@@ -15,7 +15,19 @@ const policy = "default-src 'none'; script-src 'self'; style-src 'self'; connect
 
 const fixture = build({
   absWorkingDir: root,
-  entryPoints: ['web/tests/fixtures/multi-agent-ui.tsx'],
+  // The synthetic Noise link supports business commands, not file transfers.
+  // Stage only the upload receipt; the real composer still owns the pending file.
+  stdin: {
+    resolveDir: root,
+    contents: `
+      import './web/tests/fixtures/multi-agent-ui.tsx';
+      import { WorkspaceClient } from './web/src/lib/workspace/client.ts';
+      WorkspaceClient.prototype.upload = async file => ({
+        id: 'staged', kind: 'file', filename: file.name, size: file.size,
+      });
+    `,
+  },
+  entryNames: 'multi-agent-ui',
   alias: { '#noise-codec': path.join(root, '.tools/web-codec/noise-codec.mjs') },
   bundle: true,
   jsx: 'automatic',
@@ -96,6 +108,76 @@ test('multi_agent_v1: no implicit mentions or command broadcast, distinct partic
   await healthy(page);
 });
 
+test('multi_agent_v1: caret movement cancels mentions; IME and command reselection preserve multiline arguments', async t => {
+  const page = await open(t,'t1');
+  const editor = page.locator('#text[contenteditable=true]');
+  await editor.pressSequentially('@bro');
+  await page.locator('.ma-option').waitFor();
+  await editor.press('ArrowLeft');
+  await page.locator('.ma-menu').waitFor({state:'detached'});
+  assert.equal(await button(page,'@brook ×').count(),0);
+  await editor.fill('/model');
+  await editor.press('Escape');
+  await editor.press('End');
+  await editor.press('Shift+Enter');
+  await page.keyboard.type('arguments');
+  await editor.press('Enter');
+  await page.getByText('Choose a command and its agent from the / menu.').waitFor();
+  await editor.evaluate(el => {
+    el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+    el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}));
+    el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+    el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  });
+  await page.locator('.ma-menu').waitFor({state:'detached'});
+  await button(page,'Choose command').click();
+  await page.locator('.ma-option').nth(1).click();
+  await button(page,'@brook ×').waitFor();
+  assert.equal((await calls(page,'send')).length,0);
+  assert.match(await editor.innerText(),/^\/model\n+arguments$/);
+  await button(page,'Send message').click();
+  await page.waitForFunction(() => window.fixture.calls.some(c => c.op==='send'));
+  const [sent] = await calls(page,'send');
+  assert.match(sent.message.text,/^\/model\s+arguments$/);
+  assert.deepEqual(sent.intent,{kind:'command',agent:'a2',generation:'1',name:'model'});
+  await healthy(page);
+});
+
+test('multi_agent_v1: attachment and draft survive target-required and unsupported recipient; removal never rejoins silently', async t => {
+  const page = await open(t,'t1');
+  const editor = page.locator('#text[contenteditable=true]');
+  await editor.fill('Read the report');
+  await page.locator('#compose input[type=file]').setInputFiles({name:'report.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic')});
+  await page.getByText('report.txt',{exact:true}).waitFor();
+  await button(page,'Send message').click();
+  await page.getByText('Mention an agent or use @all to send.').waitFor();
+  await editor.press('Escape');
+  await button(page,'Mention an agent').click();
+  await page.locator('.ma-option').filter({hasText:'@atlas'}).click();
+  await button(page,'Send message').click();
+  await page.getByText(/@atlas cannot receive files/).waitFor();
+  assert.equal(await editor.innerText(),'Read the report');
+  assert.equal((await calls(page,'send')).length,0);
+  await button(page,'Remove report.txt').click();
+  await button(page,'2 participants').click();
+  const dialog=page.getByRole('dialog',{name:'Thread participants'});
+  await button(dialog,'Remove').first().click();
+  await button(dialog,'Remove participant').click();
+  await button(page,'1 participant').waitFor();
+  await button(page,'Send message').click();
+  await page.getByText(/no longer a participant/).waitFor();
+  assert.equal((await calls(page,'send')).length,0);
+  await button(page,'Mention an agent').click();
+  await page.locator('.ma-option').filter({hasText:'Join on send'}).click();
+  await button(page,'Send message').click();
+  await page.waitForFunction(() => window.fixture.calls.some(c => c.op==='send'));
+  const [sent] = await calls(page,'send');
+  assert.deepEqual(sent.intent,{kind:'mention',agents:['a1']});
+  assert.equal(sent.message.text,'@atlas Read the report');
+  assert.deepEqual(sent.message.attachments,[]);
+  await healthy(page);
+});
+
 test('multi_agent_v1: narrow DM private request, manual handoff and automatic navigation', async t => {
   const page=await open(t,'dm1',{ viewport:{width:390,height:760},hasTouch:true,colorScheme:'dark' });
   const editor=page.locator('#text[contenteditable=true]');
@@ -110,6 +192,19 @@ test('multi_agent_v1: narrow DM private request, manual handoff and automatic na
   await page.getByLabel('Title',{exact:true}).fill('Review');
   await page.getByLabel('Your summary').fill('Public notes');
   await button(page,'New category').tap();
+  await page.getByLabel('New category',{exact:true}).fill('Maps');
+  await button(page,'Change participants').tap();
+  const picker = page.locator('#turns .ma-list');
+  assert.equal(await picker.getByRole('button',{name:/@atlas/}).isDisabled(),true);
+  await picker.getByRole('button',{name:/@brook/}).tap();
+  assert.equal(await button(page,'Create thread').isDisabled(),true);
+  await picker.getByRole('button',{name:/@brook/}).tap();
+  await button(page,'Done').tap();
+  await page.getByLabel('Your summary').fill('   ');
+  assert.equal(await button(page,'Create thread').isDisabled(),true);
+  await page.getByLabel('Your summary').fill('Public notes');
+  await page.getByLabel('New category',{exact:true}).fill('x'.repeat(81));
+  assert.equal(await button(page,'Create thread').isDisabled(),true);
   await page.getByLabel('New category',{exact:true}).fill('Maps');
   await button(page,'Create thread').tap();
   await page.waitForURL(`${origin}/#t1`);

@@ -1,6 +1,10 @@
 use super::*;
-use crate::multi::{db, postgres::Workspace};
+use crate::multi::{self, db, postgres::Workspace};
 use postgres::{Config, NoTls};
+use rothcold_noise_protocol::v1::{
+    Message,
+    multi_agent::{Intent, Lifecycle, State},
+};
 
 #[test]
 fn token_and_user_code_formats() -> Result<()> {
@@ -125,7 +129,8 @@ fn exercise(config: &Config) -> Result<()> {
     let mut tx = client.transaction()?;
     tx.batch_execute(
         "CREATE SCHEMA rothcold_host; CREATE TABLE rothcold_host.accounts(id UUID PRIMARY KEY);
-        CREATE TABLE host_devices(id UUID PRIMARY KEY, expires_at BIGINT NOT NULL);",
+        CREATE TABLE host_devices(id UUID PRIMARY KEY, expires_at BIGINT NOT NULL, pin bytea, connector text, verifier bytea);
+        CREATE TABLE rothcold_host.device_routes(id UUID PRIMARY KEY, account UUID, pin bytea, native_verifier bytea);",
     )?;
     for sql in [db::CONTROL, db::SCHEMA, db::BINDINGS] {
         tx.batch_execute(sql)?;
@@ -139,9 +144,11 @@ fn exercise(config: &Config) -> Result<()> {
         &[&account],
     )?;
     db.execute(
-        "INSERT INTO host_devices VALUES(CAST(? AS UUID),CAST(? AS BIGINT))",
+        "INSERT INTO host_devices VALUES(CAST(? AS UUID),CAST(? AS BIGINT),'pin','native','proof')",
         &[&device_id, &(now + 1000).to_string()],
     )?;
+    db.execute("INSERT INTO rothcold_host.device_routes SELECT id,CAST(? AS UUID),pin,verifier FROM host_devices", &[&account])?;
+    multi::import::enable(db)?;
     let (key, code) = candidate(db, &account, &device_id, now, None)?;
     let progress = || Command::PairProgress { code: code.clone() };
     let connect_as = |db: &mut Workspace<'_, '_>, key: &str| {
@@ -191,6 +198,33 @@ fn exercise(config: &Config) -> Result<()> {
     assert!(authenticate(db, &account, &key, &connection, false).is_err());
     authenticate(db, &account, &key, &connection, true)?;
     let replacement = Some((agent.as_str(), generation.as_str()));
+    let (stale, _) = candidate(db, &account, &device_id, now, replacement)?;
+    for action in [Lifecycle::Archive, Lifecycle::Restore] {
+        let a = multi::agent(db, &agent)?;
+        multi::device(
+            db,
+            &account,
+            &device_id,
+            Command::Manage {
+                agent: a.id,
+                revision: a.revision,
+                generation: a.generation,
+                action,
+            },
+        )?;
+    }
+    assert!(lookup(db, true, &stale).is_err());
+    assert!(connect_as(db, &stale).is_err());
+    assert!(authenticate(db, &account, &key, &fresh, false).is_err());
+    let runtime::Answer::Connected {
+        connection: fresh,
+        generation: restored,
+        ..
+    } = connect_as(db, &key)?
+    else {
+        return Err(Error::Missing);
+    };
+    assert_eq!(generation, restored);
     let (winner, _) = candidate(db, &account, &device_id, now, replacement)?;
     let (other, _) = candidate(db, &account, &device_id, now, replacement)?;
     db.execute("UPDATE host_devices SET expires_at=0", &[])?;
@@ -198,6 +232,15 @@ fn exercise(config: &Config) -> Result<()> {
     db.execute(
         "UPDATE host_devices SET expires_at=CAST(? AS BIGINT)",
         &[&(now + 1000).to_string()],
+    )?;
+    db.execute(
+        "UPDATE rothcold_host.device_routes SET native_verifier=NULL",
+        &[],
+    )?;
+    assert!(matches!(connect_as(db, &winner), Err(Error::Unauthorized)));
+    db.execute(
+        "UPDATE rothcold_host.device_routes SET native_verifier='proof'",
+        &[],
     )?;
     assert!(connect(db, &account, &winner, vec![Feature::Chat], now + 600).is_err());
     authenticate(db, &account, &key, &fresh, false)?;
@@ -222,8 +265,86 @@ fn exercise(config: &Config) -> Result<()> {
     assert!(connect_as(db, &other).is_err());
     assert!(lookup(db, true, &other).is_err());
     assert!(authenticate(db, &account, &key, &fresh, true).is_err());
-    revoke(db, &account, &agent)?;
+    assert_emergency_revocation(db, &account, &device_id, &updated, &winner, &current, now)?;
     assert!(lookup(db, true, &winner).is_err());
     assert!(authenticate(db, &account, &winner, &current, true).is_err());
+    Ok(())
+}
+
+fn assert_emergency_revocation(
+    db: &mut impl Db,
+    account: &str,
+    device_id: &str,
+    a: &Agent,
+    key: &str,
+    connection: &str,
+    now: i64,
+) -> Result<()> {
+    let (pending, _) = candidate(db, account, device_id, now, Some((&a.id, &a.generation)))?;
+    let Response::Dm { chat } = multi::device(
+        db,
+        account,
+        device_id,
+        Command::Dm {
+            agent: a.id.clone(),
+        },
+    )?
+    else {
+        return Err(Error::Missing);
+    };
+    for text in ["in progress", "queued"] {
+        let revision = multi::conversation(db, &chat)?.revision;
+        multi::device(
+            db,
+            account,
+            device_id,
+            Command::Send {
+                chat: chat.clone(),
+                revision,
+                intent: Intent::Auto,
+                message: Message {
+                    id: id()?,
+                    text: text.into(),
+                    attachments: vec![],
+                },
+            },
+        )?;
+    }
+    let activate = |db: &mut _| connect(db, account, &pending, vec![Feature::Chat], now + 10);
+    assert!(matches!(activate(db), Err(Error::Conflict(_))));
+    let runtime::Answer::Task { task } =
+        multi::runtime(db, account, key, Some(connection), runtime::Call::Claim)?
+    else {
+        return Err(Error::Missing);
+    };
+    let manage = |action| Command::Manage {
+        agent: a.id.clone(),
+        generation: a.generation.clone(),
+        revision: a.revision.clone(),
+        action,
+    };
+    for action in [Lifecycle::Disconnect, Lifecycle::Archive, Lifecycle::Delete] {
+        assert!(matches!(
+            multi::device(db, account, device_id, manage(action)),
+            Err(Error::Conflict(_))
+        ));
+    }
+    multi::device(db, account, device_id, manage(Lifecycle::Revoke))?;
+    assert_eq!(
+        db.query(
+            "SELECT state FROM ma_deliveries WHERE agent=? ORDER BY seq",
+            &[&a.id]
+        )?,
+        ["unknown", "queued"]
+    );
+    assert!(lookup(db, true, &pending).is_err());
+    assert!(matches!(activate(db), Err(Error::Unauthorized)));
+    let resolve = |expected| Command::Resolve {
+        delivery: task.delivery.clone(),
+        generation: a.generation.clone(),
+        expected,
+    };
+    assert!(multi::device(db, account, device_id, resolve(State::Queued)).is_err());
+    multi::device(db, account, device_id, resolve(State::Unknown))?;
     Ok(())
 }

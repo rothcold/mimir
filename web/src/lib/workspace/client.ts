@@ -48,7 +48,9 @@ import {
 	type Send,
 } from "./client-commands.ts";
 import {
+	conversationPages,
 	flag,
+	multiAgentInboxPages,
 	LocalFileError,
 	lost,
 	MiB,
@@ -704,25 +706,8 @@ export class WorkspaceClient {
 			const roster = await collectPages((after) =>
 				this.multi({ op: "roster", after }, signal),
 			);
-			const conversations = (
-				await collectPages((after) =>
-					this.multi({ op: "conversations", after }, signal),
-				)
-			).items.sort((a, b) =>
-				Number(BigInt(b.activity_seq) - BigInt(a.activity_seq)),
-			);
-			const chats = conversations.flatMap((c) =>
-				c.channel === null
-					? []
-					: [
-							{
-								id: c.id,
-								title: c.title,
-								channel: c.channel,
-								archived: flag(c.archived),
-								activity_seq: c.activity_seq,
-							},
-						],
+			const { conversations, chats } = await conversationPages((after) =>
+				this.multi({ op: "conversations", after }, signal),
 			);
 			return {
 				channels: channels.map((item) => ({
@@ -823,17 +808,9 @@ export class WorkspaceClient {
 	}
 	async inbox(signal?: AbortSignal): Promise<InboxEvent[]> {
 		if (this.multiAgent)
-			return (
-				await collectPages((after) =>
-					this.multi({ op: "inbox", after }, signal),
-				)
-			).items.map((n) => ({
-				...n,
-				request: n.id,
-				unread: flag(n.unread),
-				channel: "",
-				title: "",
-			}));
+			return multiAgentInboxPages((after) =>
+				this.multi({ op: "inbox", after }, signal),
+			);
 		return (
 			await pages(
 				async (after) => (await this.call("inbox", { after }, signal)).page,

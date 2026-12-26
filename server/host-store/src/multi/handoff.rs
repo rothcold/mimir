@@ -83,9 +83,17 @@ pub(super) fn generated(
                 || summary.trim().is_empty()
                 || summary.chars().count() > 8000
                 || summary.contains('\0')
+                || members.len() > wire::MAX_MEMBERS
+                || category.as_ref().is_some_and(|id| !short(id, 36))
             {
                 return Err(INVALID);
             }
+            if members.iter().any(|id| !h.members.contains(id))
+                && !agent(db, &h.agent)?.features.contains(&Feature::Invite)
+            {
+                return Err(INVALID);
+            }
+            messages::checked_agents(db, members)?;
             h.state = HandoffState::Pending;
             h.title = title.trim().into();
             h.summary = summary.clone();

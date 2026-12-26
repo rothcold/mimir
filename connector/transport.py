@@ -18,6 +18,14 @@ class Invalid(Exception):
     """A local check failed or a peer explicitly rejected a request."""
 
 
+class Unauthorized(Invalid):
+    """Mimir rejected this binding, connection or scope."""
+
+
+class Conflict(Invalid):
+    """Mimir rejected a stale operation, not the entire binding."""
+
+
 class Uncertain(Exception):
     """No definitive receipt. Never replay a claim or a model request."""
 
@@ -28,7 +36,7 @@ def require(condition):
 
 
 def text(value, limit=32000) -> str:
-    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
         raise Invalid()
     try:
         value.encode()
@@ -39,6 +47,12 @@ def text(value, limit=32000) -> str:
 
 def token(value):
     require(re.fullmatch(r"[a-zA-Z0-9._~+/=-]+", text(value, 8192)))
+    return value
+
+
+def runtime_secret(value):
+    # The v2 bridge accepts only unpadded URL-safe 32-byte credentials.
+    require(re.fullmatch(r"[A-Za-z0-9_-]{43}", text(value, 43)))
     return value
 
 
@@ -90,15 +104,34 @@ def _watch(sock, done, cancel, deadline):
             break
 
 
-def post(url, body, *, path=None, bearer=None, connection=None, timeout=12, cancel=None):
-    address = endpoint(url, model=path is None)
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+def _headers(url, address, path, bearer, connection):
+    # http.client would otherwise drop an explicit :443 and lowercase the host.
+    headers = {"Host": address.netloc, "Content-Type": "application/json", "Accept": "application/json"}
     if url == LOOPBACK:
         headers["Origin"] = LOOPBACK
     if bearer is not None:
-        headers["Authorization"] = "Bearer " + token(bearer)
+        headers["Authorization"] = "Bearer " + (runtime_secret(bearer) if path else token(bearer))
     if connection is not None:
-        headers["X-Rothcold-Connection"] = token(connection)
+        require(path is not None and bearer is not None)
+        headers["X-Rothcold-Connection"] = runtime_secret(connection)
+    return headers
+
+
+def _check_response(status, *, runtime):
+    if status == 200:
+        return
+    if runtime and status in (401, 403):
+        raise Unauthorized()
+    if runtime and status == 409:
+        raise Conflict()
+    if 400 <= status < 500 and status != 408 and not (runtime and status == 429):
+        raise Invalid()
+    raise Uncertain()
+
+
+def post(url, body, *, path=None, bearer=None, connection=None, timeout=12, cancel=None):
+    address = endpoint(url, model=path is None)
+    headers = _headers(url, address, path, bearer, connection)
     payload = encode(body)
     require(len(payload) <= MAX_BODY)
     deadline = time.monotonic() + timeout
@@ -117,10 +150,7 @@ def post(url, body, *, path=None, bearer=None, connection=None, timeout=12, canc
         threading.Thread(target=_watch, args=(client.sock, done, cancel, deadline), daemon=True).start()
         client.request("POST", path or address.path, payload, headers)
         with client.getresponse() as response:
-            if 400 <= response.status < 500 and response.status != 408:
-                raise Invalid()
-            if response.status != 200:
-                raise Uncertain()
+            _check_response(response.status, runtime=path is not None)
             raw = response.read(524289)
             if response.length or len(raw) > 524288 or time.monotonic() >= deadline:
                 raise Uncertain()

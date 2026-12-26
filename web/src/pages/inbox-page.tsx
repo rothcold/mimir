@@ -1,6 +1,10 @@
 import { Bell, ChevronRight } from "lucide-react";
 import { Button } from "../components/ui/button.tsx";
-import type { BrowserAlerts, InboxState } from "../features/inbox/index.ts";
+import {
+	type BrowserAlerts,
+	type InboxState,
+	inboxLabels,
+} from "../features/inbox/index.ts";
 import type { WorkspaceDirectory } from "../lib/workspace/models.ts";
 
 export function InboxPage({
@@ -12,8 +16,7 @@ export function InboxPage({
 	summary: InboxState["summary"];
 	alerts: BrowserAlerts;
 }) {
-	const channels = new Map(directory.channels.map((c) => [c.id, c.name]));
-	const chats = new Map(directory.chats.map((c) => [c.id, c]));
+	const labels = inboxLabels(directory);
 	let alertLabel = alerts.enabled
 		? "Turn off browser alerts"
 		: "Enable browser alerts";
@@ -49,32 +52,17 @@ export function InboxPage({
 				{latest?.length === 0 && <p className="empty">No replies yet.</p>}
 				<ul className="items">
 					{latest?.map((event) => {
-						const chat = chats.get(event.chat);
+						const { category, title } = labels(event);
 						const count = unread.get(event.chat) ?? 0;
-						const dm = directory.conversations?.find(
-							(c) => c.id === event.chat,
-						)?.dm;
-						const peer = directory.roster?.items.find((a) => a.id === dm);
-						const responder = directory.roster?.items.find(
-							(a) => a.id === event.agent,
-						);
 						return (
 							<li key={event.chat}>
 								<a href={`#${event.chat}`} data-unread={count > 0}>
 									<small className="eyebrow inbox-count">
 										{count ? `${count} unread` : "Read"}
 									</small>
-									<span className="eyebrow inbox-category">
-										{dm
-											? "Direct messages"
-											: channels.get(chat?.channel ?? event.channel)}
-									</span>
+									<span className="eyebrow inbox-category">{category}</span>
 									<span className="inbox-copy">
-										<span className="inbox-thread-title">
-											{peer?.display_name ?? chat?.title ?? event.title}
-											{responder &&
-												` · ${responder.display_name} @${responder.username}${responder.status === "deleted" ? " · Deleted agent" : ""}`}
-										</span>
+										<span className="inbox-thread-title">{title}</span>
 										{event.preview && (
 											<span className="inbox-preview">{event.preview}</span>
 										)}

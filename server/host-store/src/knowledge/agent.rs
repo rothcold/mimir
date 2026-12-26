@@ -15,7 +15,8 @@ use uuid::Uuid;
 
 /// Resend an undelivered key request after this many seconds (D9).
 pub const KEY_RESEND: i64 = 60;
-const CHANGED: Error = Error::Conflict("Agent connection changed; check the request again");
+pub(super) const CHANGED: Error =
+    Error::Conflict("Agent connection changed; check the request again");
 
 /// What the Agent's integration token may currently do with the knowledge base.
 #[derive(Clone, Debug)]
@@ -27,7 +28,7 @@ pub struct AgentContext {
     /// The bound Agent library and the binding ID used as the Agent's ref prefix.
     pub library: Option<(Uuid, Uuid)>,
     pub key: KnowledgeKeyState,
-    /// Changes whenever the owner turns Agent access off or on; cursors bind to it (D6).
+    /// Changes on access transitions and multi-agent key rotation; cursors bind to it (D6).
     pub access_epoch: i64,
 }
 
@@ -302,12 +303,15 @@ impl Store {
         })
     }
 
-    /// Connect panel `regenerate keypair`: revokes the current Agent key at once and sends a new
-    /// key request. The library, binding and grant stay the same.
+    /// Revoke the current Agent key and request a new one without changing the
+    /// library, binding or grant. `expected` is a roster generation in multi-agent
+    /// mode and a device-scoped management generation in legacy mode.
     pub fn regenerate_agent_key(&mut self, scope: &DeviceScope, expected: &str) -> Result<()> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {
-            super::multi::require_legacy(tx)?;
+            if super::multi::active(tx)? {
+                return super::multi::regenerate_key(tx, expected);
+            }
             let (current, active) = generation(tx)?;
             if !active || management_generation(scope, current) != expected {
                 return Err(CHANGED);

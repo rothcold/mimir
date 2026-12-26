@@ -25,30 +25,40 @@ export function HandoffCard({
 	const { directory, agents, server, drafts, refresh, report } = useAgents();
 	const { busy, submit } = useSubmit(report);
 	const root = useRef<HTMLDivElement>(null);
-	const [title, setTitle] = useState(p.title);
-	const [summary, setSummary] = useState(p.summary);
+	const [recover, setRecover] = useState(() => pending.get(drafts)?.get(p.id));
+	const initial = recover?.draft ?? p;
+	const [title, setTitle] = useState(initial.title);
+	const [summary, setSummary] = useState(initial.summary);
 	const [category, select] = useState(
-		p.category?.kind === "existing" ? p.category.id : "",
+		initial.category?.kind === "existing" ? initial.category.id : "",
 	);
 	const [name, rename] = useState(
-		p.category?.kind === "new" ? p.category.name : "",
+		initial.category?.kind === "new" ? initial.category.name : "",
 	);
-	const [creating, create] = useState(p.category?.kind === "new");
-	const [members, change] = useState([...new Set([p.agent, ...p.members])]);
+	const [creating, create] = useState(initial.category?.kind === "new");
+	const [members, change] = useState([
+		...new Set([p.agent, ...initial.members]),
+	]);
 	const [editing, setEditing] = useState(false);
 	const options = directory.channels
 		.filter((c) => !c.archived)
 		.map((c) => ({ value: c.id, label: c.name }));
+	const locked = busy || !!recover || !server.authorized;
+	const selectedCategory = options.some((c) => c.value === category);
+	const tooLong =
+		[...title.trim()].length > 80 ||
+		[...summary.trim()].length > 8000 ||
+		(creating && [...name.trim()].length > 80);
 	const valid =
+		!tooLong &&
 		title.trim() &&
 		summary.trim() &&
 		members.length > 1 &&
 		members.length <= 16 &&
 		members.includes(p.agent) &&
 		members.every((id) => agents.some((a) => a.id === id && available(a))) &&
-		(creating ? name.trim() : options.some((c) => c.value === category));
+		(creating ? name.trim() : selectedCategory);
 	const source = agents.find((a) => a.id === p.agent)?.display_name;
-	const [recover, setRecover] = useState(() => pending.get(drafts)?.get(p.id));
 	const [error, setError] = useState("");
 	const started = useRef(false);
 	useEffect(() => {
@@ -67,7 +77,7 @@ export function HandoffCard({
 					{ op: "handoff_status", ...input },
 					signal,
 				);
-				if (signal.aborted) return;
+				if (signal.aborted || pending.get(drafts)?.get(p.id) !== input) return;
 				if (
 					proposal.state === "created" &&
 					proposal.created_chat &&
@@ -91,7 +101,13 @@ export function HandoffCard({
 		return () => controller.abort();
 	}, [server, recover, drafts, p.dm, p.id, directory.refreshDirectory]);
 	async function confirm() {
-		if (!valid || recover || started.current) return;
+		if (
+			!valid ||
+			locked ||
+			started.current ||
+			p.expires_at * 1000 <= Date.now()
+		)
+			return;
 		const draft: HandoffDraft = {
 			title: title.trim(),
 			summary: summary.trim(),
@@ -115,13 +131,15 @@ export function HandoffCard({
 			});
 			if (proposal.state !== "created" || !proposal.created_chat)
 				throw new Error("Thread creation was not confirmed.");
-			map.delete(p.id);
+			const active = map.get(p.id) === input;
+			if (active) map.delete(p.id);
 			refresh();
 			reload();
-			if (root.current?.isConnected && location.hash === `#${p.dm}`)
+			if (active && root.current?.isConnected && location.hash === `#${p.dm}`)
 				location.hash = proposal.created_chat;
 		} catch (e) {
 			started.current = false;
+			if (map.get(p.id) !== input) return;
 			if (
 				(server.signal.aborted ||
 					(e instanceof NoiseError && e.code === "storage")) &&
@@ -144,7 +162,7 @@ export function HandoffCard({
 				reload();
 			})}
 		>
-			<Button type="submit" variant="outline" disabled={busy || !!recover}>
+			<Button type="submit" variant="outline" disabled={locked}>
 				Cancel
 			</Button>
 		</form>
@@ -158,6 +176,11 @@ export function HandoffCard({
 			) : p.state === "pending" ? (
 				<>
 					<h2>Create a thread</h2>
+					{p.manual && (
+						<p>
+							Write your own summary. Title, category and summary are required.
+						</p>
+					)}
 					<p>
 						Only the confirmed summary is shared. Your direct messages and files
 						stay private.
@@ -166,6 +189,7 @@ export function HandoffCard({
 						Title
 						<Input
 							id={`ma-title-${p.id}`}
+							disabled={locked}
 							value={title}
 							onChange={(e) => setTitle(e.target.value)}
 							required
@@ -178,6 +202,7 @@ export function HandoffCard({
 								<Input
 									id={`ma-new-category-${p.id}`}
 									required
+									disabled={locked}
 									value={name}
 									onChange={(e) => rename(e.target.value)}
 								/>
@@ -189,7 +214,8 @@ export function HandoffCard({
 									id={`category-${p.id}`}
 									placeholder="Choose category"
 									options={options}
-									value={category}
+									disabled={locked || !options.length}
+									value={selectedCategory ? category : ""}
 									onValueChange={select}
 								/>
 							</label>
@@ -197,11 +223,22 @@ export function HandoffCard({
 						<Button
 							variant="ghost"
 							type="button"
+							disabled={locked}
 							onClick={() => create(!creating)}
 						>
 							{creating ? "Existing category" : "New category"}
 						</Button>
 					</div>
+					{creating ? (
+						<p>Created with this thread, not before.</p>
+					) : options.length ? (
+						category &&
+						!selectedCategory && (
+							<p>Category no longer available. Choose another category.</p>
+						)
+					) : (
+						<p>No active categories. Choose New category to continue.</p>
+					)}
 					<p>
 						{source} is required. First replies:{" "}
 						{members
@@ -216,11 +253,12 @@ export function HandoffCard({
 					<Button
 						type="button"
 						variant="outline"
+						disabled={locked}
 						onClick={() => setEditing(!editing)}
 					>
 						{editing ? "Done" : "Change participants"}
 					</Button>
-					{editing && (
+					{editing && !locked && (
 						<PickMembers ids={members} required={p.agent} change={change} />
 					)}
 					<label>
@@ -228,21 +266,22 @@ export function HandoffCard({
 						<textarea
 							rows={4}
 							required
+							disabled={locked}
 							value={summary}
 							onChange={(e) => setSummary(e.target.value)}
 						/>
 					</label>
+					{tooLong && (
+						<p role="alert">
+							Use up to 80 characters for each name and 8,000 for the summary.
+						</p>
+					)}
 					<div className="ma-row">
 						{cancel}
 						<form onSubmit={submit(confirm)}>
 							<Button
 								type="submit"
-								disabled={
-									!!recover ||
-									busy ||
-									!valid ||
-									p.expires_at * 1000 <= Date.now()
-								}
+								disabled={locked || !valid || p.expires_at * 1000 <= Date.now()}
 							>
 								Create thread
 							</Button>

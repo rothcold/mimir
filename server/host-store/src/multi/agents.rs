@@ -179,6 +179,9 @@ fn manage(
             }
             if action == Lifecycle::Archive {
                 a.status = Status::Archived;
+                // Restore keeps the active generation. Do not let an earlier
+                // replacement silently activate once the agent is restored.
+                super::pairing::cancel_replacements(db, account, &a.id)?;
                 db.execute("UPDATE ma_bindings SET connection=NULL,push_connection=NULL,push_expires=NULL WHERE agent=?", &[&a.id])?;
             } else {
                 super::pairing::revoke(db, account, &a.id)?;

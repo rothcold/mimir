@@ -21,9 +21,12 @@ Profile = importlib.import_module("profiles").Profile
 Invalid, Uncertain = transport.Invalid, transport.Uncertain
 
 VECTORS = json.loads((ROOT / "server/noise-protocol/vectors/multi-agent-v1.json").read_bytes())["runtime"]
-CONNECTED = next(r for r in VECTORS["answers"] if r["op"] == "connected")
+# The illustrative vector secrets are abbreviations, not valid bridge credentials.
+GRANT, HANDLE, DEVICE = (c * 42 + "A" for c in "GHD")
+CONNECTED = {**next(r for r in VECTORS["answers"] if r["op"] == "connected"), "connection": HANDLE}
 TASK = next(r for r in VECTORS["answers"] if r["op"] == "task" and r["task"]["mode"] == "direct")
-APPROVED = next(r for r in VECTORS["polls"] if r["status"] == "approved")
+STARTED = {**VECTORS["started"], "device_code": DEVICE}
+APPROVED = {**next(r for r in VECTORS["polls"] if r["status"] == "approved"), "integration_token": GRANT}
 API = {"backend": "open_ai_compatible", "url": "https://model.invalid/v1/chat/completions", "model": "demo"}
 ACP = {"backend": "acp", "argv": [sys.executable, "-I", "-B", str(Path(__file__).with_name("acp_peer.py")),
                                    "literal ; $HOME *"], "auth_method": "env"}
@@ -67,6 +70,26 @@ class ModelTest(unittest.TestCase):
         with self.assertRaises(Uncertain):
             models.generate(ACP, "test-key", models.Turn("hang", stop))
 
+    def test_acp_rejects_ambiguous_auth_and_permission(self):
+        with self.assertRaises(Invalid):
+            models.generate({**ACP, "auth_method": "missing"}, "test-key", models.Turn("test", threading.Event()))
+        rpc = Mock(turn=models.Turn("test", threading.Event(), permit=Mock(return_value=True)), permissions=0)
+        for raw, options in [(None, ["once"]), ({}, ["one", "two"])]:
+            params = {"toolCall": {"title": "Compare", "toolCallId": "1", "rawInput": raw},
+                      "options": [{"optionId": name, "kind": "allow_once"} for name in options]}
+            self.assertEqual(models.acp.RPC.permission(rpc, params), {"outcome": "cancelled"})
+        rpc.turn.permit.assert_not_called()
+
+    def test_no_approval_advertisement_if_provider_ignores_tool(self):
+        with tempfile.TemporaryDirectory() as root:
+            profile = Profile(Path(root), "demo", create=True)
+            profile.configure({**API, "approval": True})
+            with (patch.object(models.secrets, "token_hex", return_value="marker"),
+                  patch.object(models, "post", side_effect=[answer("marker"), answer("FRESH"), answer("marker")]),
+                  self.assertRaises(Invalid)):
+                profile.verify()
+            self.assertEqual(profile.status()["features"], [])
+
     def test_decide_requires_explicit_structured_decline(self):
         for value in ("", "no", '{"kind":"declined"}', '{"kind":"declined","text":"no"}',
                       '{"kind":"declined","text":"","agents":["b"]}',
@@ -103,7 +126,7 @@ class RuntimeTest(unittest.TestCase):
         self.profile = Profile(Path(directory.name), "demo", create=True)
         self.profile.initialize("https://mimir.invalid", "demo")
         self.profile.save("model", {"config": API, "verified": True})
-        self.profile.save("binding", {"server": "https://mimir.invalid", "token": "synthetic"})
+        self.profile.save("binding", {"server": "https://mimir.invalid", "token": GRANT})
         self.task = TASK["task"]
         self.history = {"op": "history", "older": None, "items": []}
         self.session = runtime.Session(self.profile)
@@ -116,6 +139,32 @@ class RuntimeTest(unittest.TestCase):
                 runtime.Session(self.profile).connect()
         self.assertEqual(self.profile.require_binding()["generation"], "2")
 
+    def test_activation_loss_stops_until_operator_reconnects(self):
+        self.profile.save("binding", {"server": "https://mimir.invalid", "token": GRANT})
+        with (patch.object(runtime, "post", side_effect=[Uncertain(), AssertionError("activation replay")]) as post,
+              self.assertRaises(Uncertain)):
+            runtime.serve(self.profile, threading.Event())
+        post.assert_called_once()
+        self.assertEqual(self.profile.require_binding()["token"], GRANT)
+
+    def test_summary_and_delegation_are_not_owner_instructions(self):
+        for change, label in [({"handoff_summary": True}, "handoff summary"),
+                              ({"author": "peer-agent"}, "another agent")]:
+            with patch.object(runtime, "post", return_value=self.history):
+                turn = self.session.turn({**self.task, **change}, self.task)
+            self.assertIn(label, turn.context())
+            self.assertIn(CONNECTED["agent"], turn.context())
+            self.assertNotIn(self.task["claim"], turn.context())
+            self.assertNotIn(HANDLE, turn.context())
+
+    def test_no_finish_after_scope_or_delivery_removed(self):
+        for failure in (transport.Unauthorized, transport.Conflict):
+            with (patch.object(runtime, "post", side_effect=[{"op": "ok"}, failure()]) as server,
+                  patch.object(models, "post") as provider, self.assertRaises(failure)):
+                self.session.deliver(self.task)
+            self.assertEqual([call.args[1]["op"] for call in server.call_args_list], ["admit", "history"])
+            provider.assert_not_called()
+
     def test_disconnect_no_retry_no_false_failed(self):
         for model_reply, finish_count in [(Uncertain(), 0), (answer("Done"), 1)]:
             with (patch.object(runtime, "post", side_effect=[{"op": "ok"}, self.history, Uncertain()]) as server,
@@ -125,7 +174,7 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual([call.args[1]["op"] for call in server.call_args_list],
                              ["admit", "history"] + ["finish"] * finish_count)
             for call in server.call_args_list:
-                self.assertEqual(call.kwargs["connection"], "connection1")
+                self.assertEqual(call.kwargs["connection"], HANDLE)
 
     def test_reconnect_after_unknown_does_not_replay(self):
         stop = threading.Event()
@@ -180,10 +229,36 @@ class RuntimeTest(unittest.TestCase):
         self.profile.unbind()
         for replies, saved in [([Uncertain()], False), ([APPROVED, Uncertain()], True)]:
             with (patch.object(runtime.time, "sleep"), patch("builtins.print"), self.assertRaises(SystemExit),
-                  patch.object(runtime, "post", side_effect=[VECTORS["started"], *replies]) as call):
+                  patch.object(runtime, "post", side_effect=[STARTED, *replies]) as call):
                 runtime.pair(self.profile)
             self.assertEqual(call.call_count, 1 + len(replies))
             self.assertEqual(bool(self.profile.optional("binding")), saved)
+
+    def test_delegation_anchors_on_the_original_reply_across_pages(self):
+        reply = {"id": "original", "round": "first", "origin": "reply", "author": "peer", "text": "Review"}
+        owner = {"id": "user", "round": "first", "origin": "owner", "author": None, "text": "Earlier"}
+        newer = {**reply, "id": "later", "round": "next"}
+        pages = [{**self.history, "older": "2:8", "items": [newer]},
+                 {**self.history, "items": [owner, reply]}]
+        with patch.object(runtime, "post", side_effect=pages):
+            task = {**self.task, "author": "peer", "parent": "original", "text": "Review"}
+            turn = self.session.turn(task, {"claim": "receipt"})
+        self.assertEqual(json.loads(turn.history), [{"origin": "owner", "author": None, "text": "Earlier"}])
+
+    def test_long_reply_remains_pageable_to_its_beginning(self):
+        original = "first" + "🥑" * 31990 + "last"
+        prior = {"round": "previous", "origin": "reply", "author": "peer", "text": original}
+        history = runtime.History(self.session, "chat")
+        with patch.object(runtime, "post", return_value={**self.history, "items": [prior, {"round": "current", "origin": "owner"}]}):
+            window = history.before("current")
+        pieces = []
+        while window != "[]":
+            self.assertLessEqual(len(window.encode()), 24576)
+            item, = json.loads(window)
+            self.assertEqual(item["author"], "peer")
+            pieces.insert(0, item["text"].strip("…"))
+            window = history.older()
+        self.assertEqual("".join(pieces), original)
 
     def test_scoped_history_to_beginning_without_future_inputs(self):
         def page(start, end, older):
@@ -219,12 +294,29 @@ class TrustTest(unittest.TestCase):
                 self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
             self.assertFalse(leak.exists())
 
+    def test_runtime_credentials_are_not_provider_keys(self):
+        with patch.object(transport.http.client, "HTTPSConnection") as client:
+            for fields in ({"bearer": "model-key"}, {"bearer": GRANT, "connection": "x" * 42 + "/"}):
+                with self.assertRaises(Invalid):
+                    transport.post("https://test.invalid", {}, path=runtime.AGENT_PATH, **fields)
+            client.assert_not_called()
+
+    def test_runtime_rate_limit_conflict_and_revocation(self):
+        for status, error in [(429, Uncertain), (409, transport.Conflict), (401, transport.Unauthorized)]:
+            with patch.object(transport.http.client, "HTTPConnection") as http:
+                client = http.return_value
+                client.getresponse.return_value.__enter__.return_value.status = status
+                with self.assertRaises(error):
+                    transport.post(transport.LOOPBACK, {}, path=runtime.AGENT_PATH, bearer=GRANT)
+                client.request.assert_called_once()
+
     def test_hosted_exact_headers_no_redirect(self):
         with patch.object(transport.http.client, "HTTPSConnection") as https:
             client = https.return_value
             client.getresponse.return_value.__enter__.return_value.status = 307
             with self.assertRaises(Uncertain):
-                transport.post("https://test.invalid", {}, path=runtime.AGENT_PATH, bearer="key")
+                transport.post("https://test.invalid:443", {}, path=runtime.AGENT_PATH, bearer=GRANT)
         client.request.assert_called_once()
         self.assertNotIn("Origin", client.request.call_args.args[3])
-        self.assertEqual(client.request.call_args.args[3]["Authorization"], "Bearer key")
+        self.assertEqual(client.request.call_args.args[3]["Authorization"], "Bearer " + GRANT)
+        self.assertEqual(client.request.call_args.args[3]["Host"], "test.invalid:443")

@@ -94,6 +94,15 @@
 }
 .ma-directory h1 {
 	overflow-wrap: anywhere;
+	max-height: 20dvh;
+	overflow: auto;
+}
+.ma-directory .ma-card :is(h2, h3) {
+	margin: 0;
+}
+.ma-directory .ma-row.eyebrow {
+	justify-content: space-between;
+	margin: 0;
 }
 .ma-agent {
 	display: grid;
@@ -184,6 +193,13 @@
 	padding: 8px;
 	font-size: var(--small);
 	color: var(--destructive);
+}
+.ma-work > button {
+	height: auto;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	text-align: left;
 }
 .ma-work {
 	overflow: auto;

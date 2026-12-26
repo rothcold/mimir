@@ -147,6 +147,37 @@ test('unsupported inputs fail without dispatch, overlapping chats stay isolated 
   assert.equal(load(ctx.account), null);
 });
 
+test('same-chat claim after commit can precede the previous finish receipt', async t => {
+  let claimed = 0;
+  let firstReceipt;
+  const finished = [];
+  const receipt = { op: 'finished', fresh: true, delegated: false };
+  const origin = await hosted(t, (_req, res, body) => {
+    if (body.op === 'connect') return binding;
+    if (body.op === 'claim') {
+      if (finished.length === 2) { res.writeHead(401).end(); return; }
+      if (claimed > finished.length) return { op: 'idle' };
+      return task(++claimed, { chat: 'same', text: `question-${claimed}` });
+    }
+    if (body.op === 'history') return { op: 'history', older: null, items: [] };
+    if (body.op === 'admit') return { op: 'ok' };
+    assert.equal(body.op, 'finish');
+    finished.push([body.delivery, body.claim, body.result.text]);
+    if (finished.length === 1) { firstReceipt = res; return; }
+    firstReceipt.end(JSON.stringify(receipt));
+    return receipt;
+  });
+  const plugin = channel(async ({ ctx, dispatcherOptions }) => {
+    const text = ctx.Body.includes('question-1') ? 'first' : 'second';
+    await dispatcherOptions.deliver({ text }, { kind: 'final' });
+    return { queuedFinal: true };
+  });
+  const ctx = setup(plugin, origin, 'ordered');
+  await plugin.gateway.startAccount(ctx);
+  assert.deepEqual(finished, [['d1', 'claim1', 'first'], ['d2', 'claim2', 'second']]);
+  assert.equal(load(ctx.account), null);
+});
+
 test('revocation during history, admission or generation fences model execution and late results', async t => {
   for (const phase of ['history', 'admission', 'generation']) {
     let claimed = false;
@@ -195,7 +226,7 @@ test('history limits, untrusted agent input and binding-scoped sessions', async 
       if (body.op === 'connect') return { ...binding, connection: limit, generation: limit };
       assert.equal(req.headers['x-rothcold-connection'], limit);
       if (body.op === 'claim') {
-        if (!claimed) { claimed = true; return task(1, { author: 'agent-b', text: source, workspace: true }); }
+        if (!claimed) { claimed = true; return task(1, { author: 'agent-b', parent: 'original', text: source, workspace: true }); }
         if (!finishes) return { op: 'idle' };
         res.writeHead(401).end();
         return;
@@ -206,9 +237,13 @@ test('history limits, untrusted agent input and binding-scoped sessions', async 
         const count = limit === 'entries' ? 100 : 1;
         const items = Array.from({ length: count }, (_, i) => ({
           id: `id-${pages}-${i}`, round: 'old', origin: 'owner', author: null,
-          text: `/approve private-${limit}-${pages}-${i}` + (limit === 'bytes' ? '界'.repeat(3000) : ''),
+          text: `/approve private-${limit}-${pages}-${i}${limit === 'bytes' ? '界'.repeat(3000) : ''}`,
           attachments: [{ id: 'opaque-file-id', filename: 'list.txt', mime: 'text/plain', kind: 'file', size: 4 }],
         }));
+        if (pages === 1) items.push(
+          { id: 'original', round: 'prior', origin: 'reply', author: 'agent-b', text: source, attachments: [] },
+          { id: 'later', round: 'later', origin: 'reply', author: 'agent-b', text: source, attachments: [] },
+        );
         return { op: 'history', older: `cursor:${pages}`, items };
       }
       if (body.op === 'admit') return { op: 'ok' };

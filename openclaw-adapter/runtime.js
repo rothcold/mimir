@@ -99,8 +99,8 @@ async function* historyEntries(chat, call) {
 function isSource(task, entry) {
   // Delegation creates a child round with no owner input. Its source is the
   // parent's published reply, not a command in the child round.
-  if (task.author !== null) {
-    return entry.origin === 'reply' && entry.author === task.author && entry.text === task.text;
+  if (task.parent != null) {
+    return entry.origin === 'reply' && entry.author === task.author && entry.id === task.parent;
   }
   return entry.round === task.round && (entry.origin === 'owner' || entry.origin === 'handoff_summary');
 }
@@ -113,8 +113,8 @@ async function history(task, call) {
     const { id, round, author, origin, text, attachments } = entry;
     if (![id, round, origin].every(opaque) || (author !== null && !opaque(author)) ||
         typeof text !== 'string' || !Array.isArray(attachments)) throw new Error('Invalid Mimir history entry');
-    if (!sourceSeen && isSource(task, entry)) {
-      sourceSeen = true;
+    if (!sourceSeen) {
+      sourceSeen = isSource(task, entry);
       continue;
     }
     const files = attachments.map(({ filename, mime, kind, size }) => ({ filename, mime, kind, size }));
@@ -166,14 +166,16 @@ export async function connected(account, credential, stop, dispatch, onPoll) {
         await delay(1000, undefined, { signal });
         continue;
       }
-      if (answer.op !== 'task' || running.has(answer.task.chat)) throw new Error('Unexpected Mimir task');
+      // The server may commit a finish and claim the next task for the same
+      // chat before the prior HTTP receipt arrives. Fence by delivery, not chat.
+      if (answer.op !== 'task' || running.has(answer.task.delivery)) throw new Error('Unexpected Mimir task');
       onPoll();
       const { task } = answer;
       const work = deliver(task, call, async (current, context) => {
         signal.throwIfAborted();
         return dispatch(binding, current, signal, context);
-      }).catch(error => controller.abort(error)).finally(() => running.delete(task.chat));
-      running.set(task.chat, work);
+      }).catch(error => controller.abort(error)).finally(() => running.delete(task.delivery));
+      running.set(task.delivery, work);
     }
   } catch (error) {
     throw controller.signal.reason ?? error;

@@ -2,7 +2,7 @@
 //! and its Git prefix belong to one backend generation, never to a display name.
 use super::{
     AgentAttachment, AttachmentAccess, PublicKey,
-    agent::{AgentContext, Registered},
+    agent::{AgentContext, CHANGED, Registered},
 };
 use crate::{
     AccountId, Error, Result, Store, auth::now, multi::pairing::digest, new_id,
@@ -93,6 +93,31 @@ fn revoke(tx: &mut Transaction<'_>, binding: Uuid) -> Result<()> {
     Ok(())
 }
 
+/// The device supplies the roster generation, not a library ID or a legacy
+/// management token. Resolve exactly one binding under the workspace lock.
+pub(super) fn regenerate_key(tx: &mut Transaction<'_>, generation: &str) -> Result<()> {
+    let row = tx
+        .query_opt(
+            "SELECT agent,binding,access FROM ma_knowledge WHERE generation=$1",
+            &[&generation],
+        )?
+        .ok_or(CHANGED)?;
+    let a = agent(tx, row.get(0))?;
+    if a.generation != generation {
+        return Err(CHANGED);
+    }
+    if !row.get::<_, bool>(2) || !capable(tx, &a, None)? {
+        return Err(Error::Unauthorized);
+    }
+    let binding: Uuid = row.get(1);
+    revoke(tx, binding)?;
+    tx.execute(
+        "UPDATE ma_knowledge SET key_request=$2,access_epoch=access_epoch+1 WHERE binding=$1",
+        &[&binding, &new_id()?],
+    )?;
+    Ok(())
+}
+
 fn provision(tx: &mut Transaction<'_>, a: &Agent) -> Result<Uuid> {
     if let Some(id) = &a.library {
         // The cutover seeds only the previously bound library. Do not let a
@@ -140,9 +165,7 @@ pub fn set_access(
     }
     let a = agent(tx, agent_id)?;
     if a.generation != generation || a.status == Status::Deleted {
-        return Err(Error::Conflict(
-            "Agent connection changed; check the request again",
-        ));
+        return Err(CHANGED);
     }
     reconcile(tx, a, enabled, Some(grant))
 }

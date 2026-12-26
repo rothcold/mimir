@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = "http://127.0.0.1:8766"
-SECRETS = ("model-secret", "device-secret", "grant-secret", "connection-secret")
+SECRETS = ("model-secret", "D" * 42 + "A", "G" * 42 + "A", "H" * 42 + "A")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -154,6 +154,14 @@ socket.create_connection = _fixture
         elif prompt.startswith("Write a short, public bio"):
             self.assertNotIn("tools", body)
             message["content"] = "A fixture."
+        elif prompt.startswith("Call read_older_history once"):
+            self.assertEqual(body["tools"][0]["function"]["name"], "read_older_history")
+            reason = "tool_calls"
+            message["tool_calls"] = [{"id": "probe", "type": "function",
+                                      "function": {"name": "read_older_history", "arguments": "{}"}}]
+        elif latest.get("tool_call_id") == "probe":
+            self.assertFalse(self.paired.is_set())
+            message["content"] = json.loads(prompt)[0]["text"]
         elif latest["role"] == "tool":
             self.assertIn("oldest page", prompt)
             message["content"] = "Finished. @all is text."
@@ -176,12 +184,12 @@ socket.create_connection = _fixture
                                     "features": self.features})
             return {"device_code": SECRETS[1], "user_code": "PAIR-CODE", "interval": 1, "expires_in": 60}
         if path == "/pair/v2/poll":
-            self.assertEqual(headers.get("Authorization"), "Bearer device-secret")
+            self.assertEqual(headers.get("Authorization"), "Bearer " + SECRETS[1])
             self.assertEqual(body, {})
             self.paired.set()
             return {"status": "approved", "integration_token": SECRETS[2]}
         self.assertEqual(path, "/integration/v2/agent")
-        self.assertEqual(headers.get("Authorization"), "Bearer grant-secret")
+        self.assertEqual(headers.get("Authorization"), "Bearer " + SECRETS[2])
         if body["op"] == "connect":
             self.assertTrue(self.paired.is_set())
             self.assertEqual(body["features"], self.features)
@@ -223,7 +231,7 @@ socket.create_connection = _fixture
         self.assertEqual(body["chat"], "chat-a")
         entry = {"origin": "owner", "author": None, "text": "local to chat-a", "round": "prior"}
         if body["older"] is None:
-            return {"op": "history", "older": "p1", "items": [entry, {"round": "r"},
+            return {"op": "history", "older": "p1", "items": [entry, {"round": "r", "origin": "owner"},
                                                              {**entry, "round": "later", "text": "future input"}]}
         if body["older"] == "p1":
             return {"op": "history", "older": "p2", "items": [entry] * 19}
@@ -249,7 +257,7 @@ socket.create_connection = _fixture
         self.cli("stop", "a")
         self.assertEqual(self.completions["a"], {"kind": "reply", "text": "Finished. @all is text.", "delegation": None})
         self.assertEqual(self.completions["b"], {"kind": "declined"})
-        self.assertEqual(self.model_calls, 7)
+        self.assertEqual(self.model_calls, 9)
         self.cli("start", "a")
         self.cli("stop", "a")
         self.assertEqual(self.activations, 3)

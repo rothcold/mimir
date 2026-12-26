@@ -270,7 +270,7 @@ const string = (x: unknown) => typeof x === "string";
 const nullable = (x: unknown) => x === null || string(x);
 const strings = (x: unknown) => Array.isArray(x) && x.every(string);
 const bool = (x: unknown) => typeof x === "boolean";
-const backend = (x: Backend) => Object.hasOwn(backendNames, x);
+const backend = (x: unknown) => string(x) && Object.hasOwn(backendNames, x);
 function validHandoff(p: Handoff) {
 	return (
 		string(p.id) &&
@@ -310,7 +310,7 @@ export function decodeResult(raw: unknown): Result {
 				nullable(r.next) &&
 					nullable(r.default_agent) &&
 					string(r.revision) &&
-					(!r.supported ||
+					(r.supported === undefined ||
 						(Array.isArray(r.supported) && r.supported.every(backend))) &&
 					r.items.every(
 						(a) =>
@@ -416,6 +416,7 @@ export function decodeResult(raw: unknown): Result {
 									string(a.filename) &&
 									string(a.mime) &&
 									Number.isSafeInteger(a.size) &&
+									a.size >= 0 &&
 									["image", "audio", "video", "file"].includes(a.kind),
 							),
 					),
@@ -498,16 +499,15 @@ export function decodeMultiAgent<K extends Operation>(op: K, raw: unknown) {
 export async function collectPages<T extends Page<unknown>>(
 	read: (after: string | null) => Promise<T>,
 ) {
-	const result = await read(null);
-	const items = [...result.items];
-	let next = result.next;
+	let page = await read(null);
+	const items = [...page.items];
 	const seen = new Set<string>();
-	while (next !== null) {
-		check(!seen.has(next));
-		seen.add(next);
-		const page = await read(next);
+	while (page.next !== null) {
+		check(!seen.has(page.next));
+		seen.add(page.next);
+		page = await read(page.next);
 		items.push(...page.items);
-		next = page.next;
 	}
-	return { ...result, items, next: null } as T;
+	// Each roster page reports the current default and its preference revision.
+	return { ...page, items } as T;
 }

@@ -103,6 +103,50 @@ test("only a unique current command target can send, even after a switch or edit
 		needsCommand,
 	);
 });
+test("attachment support follows actual recipients, not everyone in the thread or proposed DM guests", () => {
+	const roster = [
+		{ ...a, features: [...a.features, "decide", "attachments"] },
+		b,
+	];
+	const check = (intent, dm = false) =>
+		validateRoute(
+			{ members: dm ? [a.id] : members, intent },
+			roster,
+			intent.kind === "command" ? "/model" : "",
+			false,
+			{ dm, files: true },
+		);
+	const mention = { kind: "mention", agents: [b.id] };
+	assert.equal(check(auto), "");
+	assert.equal(check(mention, true), "");
+	assert.equal(check({ kind: "mention", agents: [a.id] }), "");
+	assert.match(check(mention), /@two cannot receive files/);
+	assert.match(check({ kind: "all" }), /@two cannot receive files/);
+	assert.match(
+		check({
+			kind: "command",
+			name: "model",
+			agent: b.id,
+			generation: b.generation,
+		}),
+		/@two cannot receive files/,
+	);
+});
+test("only explicit join choices can introduce a nonmember, up to the thread limit", () => {
+	const intent = { kind: "mention", agents: [b.id] };
+	const selection = { members: [a.id], intent };
+	assert.match(
+		validateRoute(selection, agents, "hi", true),
+		/no longer a participant/,
+	);
+	const invited = { ...selection, invites: [b.id] };
+	assert.equal(validateRoute(invited, agents, "hi", true), "");
+	const full = [a.id, ...Array.from({ length: 15 }, (_, i) => `other-${i}`)];
+	assert.match(
+		validateRoute({ ...invited, members: full }, agents, "hi", false),
+		/up to 16/,
+	);
+});
 test("direct messages pin before exact activity, never appear as category threads", () => {
 	const dm = (id, activity_seq, pinned = false) => ({
 		dm: id,

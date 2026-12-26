@@ -1,6 +1,7 @@
 import type { Attachment } from "../noise/noise-link.ts";
 import type { Archived, Page } from "./client-commands.ts";
-import type { Chat } from "./models.ts";
+import type { Chat, InboxEvent } from "./models.ts";
+import { collectPages, type Result } from "./multi-agent.ts";
 
 export class LocalFileError extends Error {}
 export const lost = () =>
@@ -36,6 +37,40 @@ export async function threadPages(
 			Number(BigInt(b.activity_seq ?? 0) - BigInt(a.activity_seq ?? 0)),
 		)
 		.map((chat) => ({ ...chat, archived: flag(chat.archived) }));
+}
+
+export async function conversationPages(
+	load: (after: string | null) => Promise<Result<"conversations">>,
+) {
+	const { items: conversations } = await collectPages(load);
+	conversations.sort((a, b) =>
+		Number(BigInt(b.activity_seq) - BigInt(a.activity_seq)),
+	);
+	const chats: Chat[] = [];
+	for (const { id, title, channel, archived, activity_seq } of conversations) {
+		if (channel !== null)
+			chats.push({
+				id,
+				title,
+				channel,
+				archived: flag(archived),
+				activity_seq,
+			});
+	}
+	return { conversations, chats };
+}
+
+export async function multiAgentInboxPages(
+	load: (after: string | null) => Promise<Result<"inbox">>,
+): Promise<InboxEvent[]> {
+	const { items } = await collectPages(load);
+	return items.map((notice) => ({
+		...notice,
+		request: notice.id,
+		unread: flag(notice.unread),
+		channel: "",
+		title: "",
+	}));
 }
 
 export const MiB = 1024 * 1024;
