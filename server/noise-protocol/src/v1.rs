@@ -7,6 +7,8 @@ use zeroize::Zeroize;
 
 pub use crate::{Attachment, CHUNK_BYTES, HANDSHAKE_PACKET, InvalidRecord, Record, seal_chunk};
 
+pub mod multi_agent;
+
 pub const PROLOGUE: &[u8] = b"rothcold-agent/noise/1";
 pub const MAX_PACKET: usize = 65535;
 pub const MAX_RESULT: usize = 512 * 1024;
@@ -168,6 +170,9 @@ impl Drop for PasswordChangeSecret {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Status,
+    MultiAgent {
+        command: Box<multi_agent::Command>,
+    },
     LoginNative {
         owner_token: String,
         name: String,
@@ -737,6 +742,7 @@ pub enum Capability {
     PasswordRecoveryV1,
     HostedInvitesV1,
     KnowledgeBaseV1,
+    MultiAgentV1,
     #[serde(other)]
     Unknown,
 }
@@ -779,6 +785,9 @@ pub enum AgentPresence {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Outcome {
+    MultiAgent {
+        result: Box<multi_agent::Response>,
+    },
     Status {
         service: String,
         version: u16,

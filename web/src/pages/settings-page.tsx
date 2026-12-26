@@ -1,3 +1,4 @@
+import { DefaultAgent } from "../features/multi-agent/index.ts";
 import {
 	ProfileSettings,
 	type useWorkspaceProfile,
@@ -41,6 +42,7 @@ export function SettingsPage({
 				onProfile={profile.setProfile}
 				report={report}
 			/>
+			{server.multiAgent && <DefaultAgent />}
 		</DeviceSettings>
 	);
 }

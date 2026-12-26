@@ -1,6 +1,10 @@
 import { Bell, ChevronRight } from "lucide-react";
 import { Button } from "../components/ui/button.tsx";
-import type { BrowserAlerts, InboxState } from "../features/inbox/index.ts";
+import {
+	type BrowserAlerts,
+	type InboxState,
+	inboxLabels,
+} from "../features/inbox/index.ts";
 import type { WorkspaceDirectory } from "../lib/workspace/models.ts";
 
 export function InboxPage({
@@ -12,8 +16,7 @@ export function InboxPage({
 	summary: InboxState["summary"];
 	alerts: BrowserAlerts;
 }) {
-	const channels = new Map(directory.channels.map((c) => [c.id, c.name]));
-	const chats = new Map(directory.chats.map((c) => [c.id, c]));
+	const labels = inboxLabels(directory);
 	let alertLabel = alerts.enabled
 		? "Turn off browser alerts"
 		: "Enable browser alerts";
@@ -49,7 +52,7 @@ export function InboxPage({
 				{latest?.length === 0 && <p className="empty">No replies yet.</p>}
 				<ul className="items">
 					{latest?.map((event) => {
-						const chat = chats.get(event.chat);
+						const { category, title } = labels(event);
 						const count = unread.get(event.chat) ?? 0;
 						return (
 							<li key={event.chat}>
@@ -57,13 +60,9 @@ export function InboxPage({
 									<small className="eyebrow inbox-count">
 										{count ? `${count} unread` : "Read"}
 									</small>
-									<span className="eyebrow inbox-category">
-										{channels.get(chat?.channel ?? event.channel)}
-									</span>
+									<span className="eyebrow inbox-category">{category}</span>
 									<span className="inbox-copy">
-										<span className="inbox-thread-title">
-											{chat?.title ?? event.title}
-										</span>
+										<span className="inbox-thread-title">{title}</span>
 										{event.preview && (
 											<span className="inbox-preview">{event.preview}</span>
 										)}

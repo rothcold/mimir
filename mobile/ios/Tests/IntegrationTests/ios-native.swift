@@ -6,12 +6,26 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
 
 @main struct IOSNoiseHarness {
     static func main() async throws {
+        if CommandLine.arguments.dropFirst() == ["--multi-agent"] {
+            try multiAgentVectors()
+            return
+        }
+        if CommandLine.arguments.dropFirst() == ["--multi-agent-live"] {
+            let env = ProcessInfo.processInfo.environment
+            guard let address = env["IOS_NOISE_TEST_ADDRESS"], let pin = env["IOS_NOISE_TEST_PIN"],
+                  let owner = env["IOS_NOISE_TEST_OWNER"] else {
+                throw CheckFailed(description: "Run --multi-agent-live against the disposable multi-agent fixture.")
+            }
+            try await runMultiAgentLive(try ServerSelection(address: address, pin: pin), owner: owner)
+            return
+        }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--onboarding" {
             try await runOnboarding(root: URL(filePath: CommandLine.arguments[2]))
             return
         }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--hosted" {
             try onboardingVectors()
+            try multiAgentVectors()
             try await knowledgeUnitTests()
             try await runHosted(executable: CommandLine.arguments[2])
             return
@@ -1039,5 +1053,86 @@ extension IOSNoiseHarness {
                    "revoked device cannot change password or restore old credential")
         try await revoker.perform(.logout)
         await revoker.close()
+    }
+
+    private static func runMultiAgentLive(_ selection: ServerSelection, owner: String) async throws {
+        let api = try await connected(selection)
+        guard await api.supports(.multiAgentV1) else { throw CheckFailed(description: "Expected multi_agent_v1 capability") }
+        _ = try await api.login(owner: owner, name: "MA Live Verifier")
+        let roster: AgentRoster = try await api.agentCall(.roster(nil), .roster)
+        try verify(roster.supported?.contains(.hermes) == true, "MA live supported backends")
+        guard let atlas = roster.items.first(where: { $0.username == "atlas" }),
+              let brook = roster.items.first(where: { $0.username == "brook" }) else {
+            throw CheckFailed(description: "Expected atlas and brook in live roster")
+        }
+        try verify(atlas.routable && brook.routable && atlas.online && brook.online, "MA live peers online and routable")
+        // Default agent set and clear
+        try await api.agentPerform(.defaultAgent(atlas.id, revision: roster.revision))
+        let afterDefault: AgentRoster = try await api.agentCall(.roster(nil), .roster)
+        try verify(afterDefault.defaultAgent == atlas.id, "MA live default agent set")
+        try await api.agentPerform(.defaultAgent(nil, revision: afterDefault.revision))
+        // DM idempotency and preferences
+        let dm1: AgentDM = try await api.agentCall(.dm(atlas.id), .dm)
+        let dm2: AgentDM = try await api.agentCall(.dm(atlas.id), .dm)
+        try verify(dm1.chat == dm2.chat, "MA live DM idempotency")
+        try await api.agentPerform(.dmPreferences(chat: dm1.chat, pinned: true, hidden: false))
+        // Multi-agent thread start, queued work cancellation, member removal to zero-member read-only, and re-add
+        let roundID = UUID().uuidString.lowercased()
+        let started: AgentSent = try await api.agentCall(
+            .start(channel: "general", members: [atlas.id, brook.id],
+                   message: WireMessage(id: roundID, text: "@brook Live integration check", attachments: []),
+                   intent: .mention([brook.id])), .sent)
+        try verify(started.round == roundID && started.fresh, "MA live start thread")
+        let workRows: [AgentWork] = try await api.agentPages(.work) { .work(chat: started.chat, agent: brook.id, after: $0) }
+        guard let queued = workRows.first(where: { $0.round == roundID && $0.state == .queued }) else {
+            throw CheckFailed(description: "Expected queued delivery for brook")
+        }
+        try await api.agentPerform(.resolve(queued))
+        let afterResolve: [AgentWork] = try await api.agentPages(.work) { .work(chat: started.chat, agent: brook.id, after: $0) }
+        try verify(afterResolve.filter { $0.resolution != nil }.isEmpty, "MA live resolve cleared queued delivery")
+        let chats1: [AgentConversation] = try await api.agentPages(.conversations, AgentCommand.conversations)
+        guard let liveChat = chats1.first(where: { $0.id == started.chat }) else {
+            throw CheckFailed(description: "Missing started conversation")
+        }
+        try await api.agentPerform(.members(liveChat, []))
+        let chats2: [AgentConversation] = try await api.agentPages(.conversations, AgentCommand.conversations)
+        guard let zeroChat = chats2.first(where: { $0.id == started.chat }), zeroChat.members.isEmpty else {
+            throw CheckFailed(description: "Expected zero-member thread")
+        }
+        do {
+            let _: AgentSent = try await api.agentCall(
+                .send(chat: zeroChat.id, revision: zeroChat.revision,
+                      message: WireMessage(id: UUID().uuidString.lowercased(), text: "Blocked", attachments: []),
+                      intent: .auto), .sent)
+            throw CheckFailed(description: "Zero-member thread unexpectedly accepted send")
+        } catch APIError.rejected(.conflict, _) {}
+        try await api.agentPerform(.members(zeroChat, [atlas.id]))
+        // Profile edit sets manual protection; archive and restore preserve identity
+        let latestRoster: AgentRoster = try await api.agentCall(.roster(nil), .roster)
+        guard let freshAtlas = latestRoster.items.first(where: { $0.id == atlas.id }) else {
+            throw CheckFailed(description: "Missing atlas")
+        }
+        let edited = AgentProfile(username: freshAtlas.username, displayName: "Atlas Live", avatar: freshAtlas.avatar, about: "Manual bio")
+        try await api.agentPerform(.edit(freshAtlas, edited, suggestion: nil))
+        let afterEditRoster: AgentRoster = try await api.agentCall(.roster(nil), .roster)
+        guard let editedAtlas = afterEditRoster.items.first(where: { $0.id == atlas.id }) else {
+            throw CheckFailed(description: "Missing edited atlas")
+        }
+        try verify(editedAtlas.manual && editedAtlas.about == "Manual bio" && editedAtlas.displayName == "Atlas Live", "MA live profile edit")
+        try await api.agentPerform(.manage(editedAtlas, .archive))
+        let afterArchiveRoster: AgentRoster = try await api.agentCall(.roster(nil), .roster)
+        guard let archivedAtlas = afterArchiveRoster.items.first(where: { $0.id == atlas.id }), archivedAtlas.status == .archived else {
+            throw CheckFailed(description: "Expected archived atlas")
+        }
+        try await api.agentPerform(.manage(archivedAtlas, .restore))
+        let restoredRoster: AgentRoster = try await api.agentCall(.roster(nil), .roster)
+        guard let restoredAtlas = restoredRoster.items.first(where: { $0.id == atlas.id }), restoredAtlas.active else {
+            throw CheckFailed(description: "Expected restored atlas")
+        }
+        // Restore original display name for subsequent UI runs
+        try await api.agentPerform(.edit(restoredAtlas, AgentProfile(username: "atlas", displayName: "Atlas", avatar: nil, about: ""), suggestion: nil))
+        try await api.perform(.logout)
+        await api.close()
+        print("Live Swift/UniFFI multi_agent_v1 integration passed.")
     }
 }

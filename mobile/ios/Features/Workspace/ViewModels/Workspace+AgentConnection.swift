@@ -1,7 +1,7 @@
 import Foundation
 
 extension Workspace {
-    var agentPairingAvailable: Bool { isOfficialSession && supports(.agentPairingV1) }
+    var agentPairingAvailable: Bool { !multiAgent && isOfficialSession && supports(.agentPairingV1) }
 
     /// The official Web origin that serves the agent setup reference, when this build has one.
     var agentSetupReference: URL? {

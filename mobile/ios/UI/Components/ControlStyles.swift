@@ -11,10 +11,20 @@ struct ActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let active = variant == .primary && configuration.role != .destructive
         let destructive = configuration.role == .destructive
-        let foreground = active ? palette.primaryForeground : destructive ? palette.destructiveForeground : variant == .ghost ? palette.accentForeground : palette.body
+        let solidDestructive = destructive && variant == .primary
+        let foreground = active ? palette.primaryForeground
+            : solidDestructive ? palette.destructiveForeground
+            : destructive ? palette.destructive
+            : variant == .ghost ? palette.accentForeground : palette.body
         let surface = active ? (configuration.isPressed && enabled ? palette.primaryPressed : palette.primary)
-            : destructive ? palette.destructive : configuration.isPressed ? palette.accent : variant == .ghost ? Color.clear : palette.field
-        let outline = variant != .outline || destructive ? Color.clear : configuration.isPressed ? palette.ring : palette.input
+            : solidDestructive ? palette.destructive
+            : destructive ? (configuration.isPressed && enabled ? palette.destructive.opacity(0.22) : palette.destructiveSurface)
+            : configuration.isPressed ? palette.accent
+            : variant == .ghost ? Color.clear : palette.field
+        let outline = solidDestructive ? Color.clear
+            : destructive ? palette.destructive.opacity(0.45)
+            : variant != .outline ? Color.clear
+            : configuration.isPressed ? palette.ring : palette.input
         return configuration.label
             .font(compact ? .callout.weight(.semibold) : .headline)
             .padding(.horizontal, compact ? 8 : 14)

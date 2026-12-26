@@ -1,4 +1,4 @@
-use crate::{Error, Result, Store, new_id};
+use crate::{Error, Result, Store, multi, new_id};
 use postgres::Transaction;
 use uuid::Uuid;
 
@@ -88,7 +88,8 @@ impl Store {
             [7, 8] => migrate_workspaces(&mut tx, 8)?,
             [7, 8, 9] => migrate_workspaces(&mut tx, 9)?,
             [7, 8, 9, 10] => migrate_workspaces(&mut tx, 10)?,
-            [7, 8, 9, 10, 11] => (),
+            [7, 8, 9, 10, 11] => migrate_workspaces(&mut tx, 11)?,
+            [7, 8, 9, 10, 11, 12] => (),
             _ => return Err(Error::Conflict("Unsupported hosted database schema")),
         }
         install_legacy_guard(&mut tx)?;
@@ -139,7 +140,20 @@ impl Store {
 const KNOWLEDGE_MIGRATION: &str = include_str!("../migrations/009_knowledge.sql");
 const THREAD_ACTIVITY_MIGRATION: &str = include_str!("../migrations/011_thread_activity.sql");
 
+fn install_multi_agent(tx: &mut Transaction<'_>) -> Result<()> {
+    tx.batch_execute(multi::db::SCHEMA)?;
+    tx.batch_execute(multi::db::BINDINGS)?;
+    tx.batch_execute(include_str!("../migrations/012_multi_agent.sql"))?;
+    tx.batch_execute(crate::knowledge::multi::SCHEMA)?;
+    Ok(())
+}
+
 fn migrate_workspaces(tx: &mut Transaction<'_>, from: i32) -> Result<()> {
+    control_path(tx)?;
+    tx.batch_execute(multi::db::CONTROL)?;
+    tx.batch_execute(
+        "CREATE TABLE rothcold_host.ma_enabled (singleton boolean PRIMARY KEY CHECK (singleton))",
+    )?;
     let accounts = tx
         .query("SELECT id FROM rothcold_host.accounts ORDER BY id", &[])?
         .into_iter()
@@ -153,10 +167,13 @@ fn migrate_workspaces(tx: &mut Transaction<'_>, from: i32) -> Result<()> {
         if from < 10 {
             crate::knowledge::migrate_git_names(tx)?;
         }
-        tx.batch_execute(THREAD_ACTIVITY_MIGRATION)?;
+        if from < 11 {
+            tx.batch_execute(THREAD_ACTIVITY_MIGRATION)?;
+        }
+        install_multi_agent(tx)?;
     }
     control_path(tx)?;
-    for version in (from + 1)..=11 {
+    for version in (from + 1)..=12 {
         tx.execute(
             "INSERT INTO rothcold_host.schema_version VALUES ($1)",
             &[&version],
@@ -260,6 +277,10 @@ pub(crate) fn create_workspace(
     tx.batch_execute(KNOWLEDGE_MIGRATION)?;
     crate::knowledge::migrate_git_names(tx)?;
     tx.batch_execute(THREAD_ACTIVITY_MIGRATION)?;
+    install_multi_agent(tx)?;
+    if multi::postgres::enabled(tx)? {
+        multi::import::enable(&mut multi::postgres::Workspace::new(tx, None))?;
+    }
     let (salt, verifier) = password.map_or((None, None), |(salt, verifier)| {
         (Some(salt), Some(verifier))
     });

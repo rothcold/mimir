@@ -1,0 +1,352 @@
+.ma-stack,
+.ma-dialog,
+.ma-list {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	min-width: 0;
+}
+.ma-stack,
+.ma-dialog,
+.ma-row,
+.ma-agent,
+.ma-activity {
+	overflow-wrap: anywhere;
+}
+.ma-dialog {
+	inset: 0;
+	margin: auto;
+	padding: 24px;
+	width: min(34rem, calc(100vw - 24px));
+	height: fit-content;
+	max-height: calc(100dvh - 32px);
+	overflow: auto;
+	overscroll-behavior: contain;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-panel);
+	background: var(--popover);
+	color: var(--foreground);
+}
+.ma-dialog > *,
+.ma-list > * {
+	flex: none;
+}
+.ma-stack label,
+.ma-dialog label {
+	display: grid;
+	gap: 8px;
+	max-width: 100%;
+	min-width: 0;
+	color: var(--muted-foreground);
+	font-size: var(--small);
+}
+.ma-dialog :is(h2, h3),
+.ma-card :is(h2, h3) {
+	font-size: 1rem;
+	color: var(--foreground);
+}
+.ma-stack :is(textarea, input),
+.ma-dialog :is(textarea, input) {
+	width: 100%;
+	min-width: 0;
+	max-width: 100%;
+	color: var(--foreground);
+}
+.ma-stack textarea,
+.ma-dialog textarea {
+	resize: vertical;
+	padding: 12px;
+	border: 1px solid var(--input);
+	border-radius: var(--radius-control);
+	background: var(--field);
+	font: inherit;
+}
+.ma-row,
+.ma-identity {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.ma-row {
+	flex-wrap: wrap;
+}
+.ma-row > input,
+.ma-row > label,
+:where(.ma-row) > .ma-identity {
+	flex: 1 1 12rem;
+	min-width: 0;
+}
+.ma-card {
+	padding: 16px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-panel);
+	background: var(--card);
+}
+.ma-directory .pane-head {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 8px;
+}
+.ma-directory .pane-head .eyebrow {
+	grid-column: 1 / -1;
+}
+.ma-directory h1 {
+	overflow-wrap: anywhere;
+	max-height: 20dvh;
+	overflow: auto;
+}
+.ma-directory .ma-card :is(h2, h3) {
+	margin: 0;
+}
+.ma-directory .ma-row.eyebrow {
+	justify-content: space-between;
+	margin: 0;
+}
+.ma-agent {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 0.6fr);
+	gap: 16px;
+	align-items: center;
+	text-decoration: none;
+	color: var(--body);
+}
+.ma-agent:hover,
+:where(.ma-list, .ma-menu) button[aria-pressed="true"] {
+	color: var(--accent-foreground);
+	background: var(--accent);
+}
+.ma-agent small,
+.ma-identity small,
+.ma-activity,
+.ma-event {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--small);
+}
+.ma-identity .ma-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 4px;
+}
+.ma-presence {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.ma-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 99px;
+	background: var(--muted-foreground);
+	flex-shrink: 0;
+}
+.ma-dot-online {
+	background: var(--success);
+}
+.ma-dot-deleted {
+	background: var(--destructive);
+}
+.ma-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 0 8px;
+	border-radius: var(--radius-badge);
+	background: var(--muted);
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: 1.6;
+}
+.ma-status {
+	display: inline-flex;
+	align-items: center;
+	padding: 0 8px;
+	border-radius: var(--radius-badge);
+	background: var(--accent);
+	color: var(--accent-foreground);
+	font-size: var(--text-caption);
+	line-height: 1.6;
+}
+.ma-status-warning {
+	background: var(--warning-surface);
+	color: var(--warning);
+}
+.ma-status-muted {
+	background: var(--muted);
+	color: var(--muted-foreground);
+}
+.ma-identity {
+	text-align: left;
+	white-space: normal;
+	font-weight: 400;
+}
+.ma-identity strong {
+	color: var(--foreground);
+}
+.ma-identity > span {
+	min-width: 0;
+}
+.ma-avatar {
+	background: var(--accent);
+	color: var(--accent-foreground);
+	border-radius: 50%;
+	font-weight: 600;
+}
+:is(.ma-identity, .ma-dms, .ma-members) .ma-avatar {
+	position: static;
+	flex-shrink: 0;
+	--avatar: 36px;
+}
+:is(.ma-dms, .ma-members) .ma-avatar {
+	--avatar: 22px;
+}
+.ma-members .ma-avatar + .ma-avatar {
+	margin-left: -10px;
+	outline: 1px solid var(--background);
+}
+.ma-dms {
+	margin-bottom: 16px;
+}
+.ma-dms .thread-links {
+	padding-inline-start: 0;
+}
+.ma-code {
+	font-size: 1.5rem;
+	letter-spacing: 0.1em;
+	color: var(--accent-foreground);
+}
+.ma-list {
+	max-height: 40dvh;
+	overflow: auto;
+	gap: 4px;
+}
+.ma-list button,
+.ma-menu button {
+	width: 100%;
+	height: auto;
+	text-align: left;
+	justify-content: space-between;
+	white-space: normal;
+}
+.ma-routing {
+	gap: 4px;
+	padding: 4px 8px;
+	max-height: 13dvh;
+	overflow: auto;
+}
+.ma-routing button {
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.ma-hint {
+	padding: 8px;
+	font-size: var(--small);
+	color: var(--destructive);
+}
+.ma-work > button {
+	height: auto;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	text-align: left;
+}
+.ma-work {
+	overflow: auto;
+	max-height: 26dvh;
+	min-height: 44px;
+	margin: 0 var(--content-pad) 8px;
+	padding: 4px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: var(--card);
+	font-size: var(--small);
+}
+.ma-task {
+	padding: 12px 0;
+	border-top: 1px solid var(--border);
+}
+.ma-task p {
+	white-space: pre-wrap;
+	margin: 8px 0;
+}
+.ma-event {
+	margin: 16px 0;
+	text-align: center;
+}
+.ma-chat .ma-card {
+	margin-block: 16px;
+}
+.ma-chat .speaker {
+	flex-wrap: wrap;
+}
+.ma-chat .speaker-name {
+	overflow-wrap: anywhere;
+}
+.ma-chat #compose,
+#create:has(.ma-routing) {
+	overflow: auto;
+}
+@media (max-width: 760px) {
+	.ma-agent {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 8px;
+	}
+	.ma-dialog,
+	.ma-card {
+		padding: 12px;
+	}
+	.ma-row {
+		gap: 8px;
+	}
+	.ma-chat .pane-head {
+		max-height: 32dvh;
+		padding-top: 8px;
+	}
+	.ma-chat .thread-bar {
+		margin-block: 0;
+	}
+	:is(
+			.ma-chat .ma-row,
+			.ma-dialog,
+			.ma-directory,
+			.ma-card,
+			.ma-work,
+			#compose .ma-routing,
+			#compose .ma-menu,
+			#create .ma-routing,
+			#create .ma-menu
+		)
+		button {
+		min-height: 44px;
+		min-width: 44px;
+		white-space: normal;
+	}
+	.ma-routing {
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		max-height: none;
+		flex-shrink: 0;
+	}
+	.ma-routing > * {
+		flex: none;
+	}
+	.ma-routing small {
+		max-width: 60%;
+	}
+	.ma-chat #compose,
+	.category-pane #create:has(.ma-routing) {
+		max-height: 56dvh;
+	}
+	.ma-chat #compose:has(.ma-menu),
+	.category-pane #create:has(.ma-menu) {
+		max-height: 70dvh;
+	}
+	.ma-menu {
+		max-height: 25dvh;
+		flex-shrink: 0;
+	}
+}

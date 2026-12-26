@@ -1,23 +1,36 @@
 """Mimir knowledge base for Hosted Agents (contract D6-D9).
 
 Reads use the integration token only, so background and cron workers can read without a live
-chat. The private Git key stays in `$HERMES_HOME/mimir/knowledge/`; only its path
-ever reaches the model, never its contents.
+chat. Private Git keys stay under `$HERMES_HOME/mimir/`, separated by v2 grant;
+only their paths ever reach the model, never their contents.
 """
 
 import asyncio
 import concurrent.futures
+import hashlib
 import json
 import os
 import shlex
 import stat
 import tempfile
+from contextvars import copy_context
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar
+from aiohttp import (
+    ClientError,
+    ClientSession,
+    ClientTimeout,
+    DummyCookieJar,
+)
 
-from .integration import JSON_LIMIT, hosted_config
+from .integration import (
+    CONNECTION_HEADER,
+    JSON_LIMIT,
+    HostedTransport,
+    MultiConfig,
+    hosted_config,
+)
 
 TOOL = 'mimir_knowledge'
 FEATURE = 'knowledge_v1'
@@ -65,23 +78,53 @@ TIMEOUT = 15
 
 def _credentials():
     """The paired or manually configured Hosted grant, or None (selfhost or unpaired)."""
-    from .adapter import _paired_store
+    from . import multi_agent
+    from .adapter import _hosted_delivery, _paired_store
 
+    claim = _hosted_delivery.get()
+    if multi_agent.enabled():
+        config = multi_agent.configuration()
+        if isinstance(config, multi_agent.MultiPairStore):
+            config = config.active_config()
+        if config is None or config.origin.scheme != 'https':
+            return None
+        if claim and (not claim.delivery or config != claim.delivery.binding.config):
+            return None
+        return config
+    if claim and claim.delivery:
+        return None
     paired = _paired_store()
     if paired is not None:
         return paired.active_config()
     return hosted_config()
 
 
+def _url(config):
+    if isinstance(config, MultiConfig):
+        if config.origin.scheme != 'https':
+            raise ValueError('Mimir knowledge requires Hosted')
+        return config.origin / 'integration/v2/knowledge'
+    return config.origin / 'integration/v1/knowledge'
+
+
+def _scope(config):
+    return 'multi-' + hashlib.sha256((str(config.origin) + '\0' + config.token).encode()).hexdigest()
+
+
+def _reject(config, status):
+    if isinstance(config, MultiConfig) and status in (401, 403):
+        key_store(config).clear()
+
+
 async def request(config, body, connection=None):
-    """POST /integration/v1/knowledge with the bearer token and no connection lease."""
+    """Only live hello and key registration carry a connection; reads are token-only."""
     headers = {'Authorization': 'Bearer ' + config.token, 'Accept-Encoding': 'identity'}
     if connection is not None:
-        headers['X-Rothcold-Connection'] = connection
+        headers[CONNECTION_HEADER] = connection
     async with ClientSession(timeout=ClientTimeout(total=TIMEOUT), headers=headers,
                              cookie_jar=DummyCookieJar(), trust_env=False, auto_decompress=False) as client:
-        async with client.post(config.origin / 'integration/v1/knowledge', json=body,
-                               allow_redirects=False) as response:
+        async with client.post(_url(config), json=body, allow_redirects=False) as response:
+            _reject(config, response.status)
             if not 200 <= response.status < 300 or response.content_type != 'application/json':
                 raise ClientError(f'Mimir knowledge request failed with status {response.status}')
             data = bytearray()
@@ -89,17 +132,37 @@ async def request(config, body, connection=None):
                 data.extend(chunk)
                 if len(data) > 2 * JSON_LIMIT:
                     raise ClientError('Mimir knowledge response exceeds size limit')
+    return _answer(config, data)
+
+
+def _answer(config, data):
     value = json.loads(data)
     if not isinstance(value, dict) or not isinstance(value.get('status'), str):
         raise ClientError('Invalid Mimir knowledge response')
+    if isinstance(config, MultiConfig) and value['status'] in ('disabled', 'unauthorized', 'forbidden'):
+        key_store(config).clear()
     return value
+
+
+async def refresh_multi(config: MultiConfig, connection: str):
+    store = key_store(config)
+    hello = await request(config, {'op': 'hello', 'features': [FEATURE]}, connection)
+    if hello.get('status') != 'ok' or hello.get('enabled') is not True:
+        store.clear()
+        return
+    store.save_hello(hello)
+    request_id = hello.get('request_id')
+    if isinstance(request_id, str):
+        public_key = store.public_key_for(request_id)
+        await request(config, {'op': 'register_key', 'request_id': request_id, 'public_key': public_key}, connection)
 
 
 class KeyStore:
     """The Agent's Ed25519 Git key for this Mimir binding (D8)."""
 
-    def __init__(self, home: Path):
-        self.root = home / 'mimir' / 'knowledge'
+    def __init__(self, home: Path, config=None):
+        directory = 'knowledge-' + _scope(config) if isinstance(config, MultiConfig) else 'knowledge'
+        self.root = home / 'mimir' / directory
         self.private = self.root / 'id_ed25519'
         self.public = self.root / 'id_ed25519.pub'
         self.known_hosts = self.root / 'known_hosts'
@@ -174,16 +237,17 @@ class KeyStore:
             '-o', f'UserKnownHostsFile={self.known_hosts}', '-o', 'StrictHostKeyChecking=yes'))
 
 
-def key_store():
+def key_store(config=None):
     from hermes_constants import get_hermes_home
 
-    return KeyStore(Path(get_hermes_home()))
+    return KeyStore(Path(get_hermes_home()), config)
 
 
 def available():
     """Registered only for Hosted, and only after the server answered hello as enabled."""
     try:
-        return _credentials() is not None and key_store().is_enabled()
+        config = _credentials()
+        return config is not None and key_store(config).is_enabled()
     except (OSError, TypeError, ValueError):
         return False
 
@@ -203,10 +267,10 @@ async def attachment(config, args):
     body = {'library': args.get('library'), 'path': args.get('path'), 'id': args['id']}
     async with ClientSession(timeout=ClientTimeout(total=60), headers=headers,
                              cookie_jar=DummyCookieJar(), trust_env=False, auto_decompress=False) as client:
-        async with client.post(config.origin / 'integration/v1/knowledge/attachment', json=body,
-                               allow_redirects=False) as response:
+        async with client.post(_url(config) / 'attachment', json=body, allow_redirects=False) as response:
+            _reject(config, response.status)
             if response.content_type == 'application/json':
-                return json.loads(await response.read())
+                return _answer(config, await HostedTransport._bounded_body(response, JSON_LIMIT))
             if response.status != 200:
                 raise ClientError(f'Mimir attachment request failed with status {response.status}')
             data = bytearray()
@@ -217,6 +281,8 @@ async def attachment(config, args):
     from hermes_constants import get_hermes_home
 
     cache = Path(get_hermes_home()) / 'cache' / 'mimir-knowledge'
+    if isinstance(config, MultiConfig):
+        cache = cache / _scope(config)
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = cache / args['id']
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -227,7 +293,7 @@ async def attachment(config, args):
 
 async def call(args):
     config = _credentials()
-    if config is None:
+    if config is None or (isinstance(config, MultiConfig) and not key_store(config).is_enabled()):
         return {'status': 'disabled'}
     if args['operation'] == 'attachment':
         return await attachment(config, args)
@@ -245,7 +311,7 @@ async def call(args):
             body[name] = args[name]
     result = await request(config, body)
     if args['operation'] == 'libraries' and result.get('status') == 'ok':
-        command = key_store().ssh_command()
+        command = key_store(config).ssh_command()
         for library in result.get('libraries', []):
             url = library.get('clone_url')
             if isinstance(url, str):
@@ -260,7 +326,7 @@ def invoke(args, **_):
     # Tools may run on a worker thread or inside another loop; give the request its own loop.
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         try:
-            result = pool.submit(asyncio.run, call(args)).result(timeout=TIMEOUT + 5)
+            result = pool.submit(copy_context().run, asyncio.run, call(args)).result(timeout=TIMEOUT + 5)
         except (ClientError, TimeoutError, concurrent.futures.TimeoutError, ValueError, OSError):
             result = {'error': 'Mimir knowledge base did not answer. Retry later.'}
     return json.dumps(result, ensure_ascii=False)

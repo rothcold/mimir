@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class Workspace {
     enum Screen { case connect, signIn, workspace, reconnect }
-    enum Panel: Hashable { case directory, category(String), thread(String), inbox, settings, knowledge }
+    enum Panel: Hashable { case directory, category(String), thread(String), agents, agent(String), inbox, settings, knowledge }
     enum ReplyTarget: Equatable {
         case inbox(String), firstUnread(String)
 
@@ -30,7 +30,17 @@ final class Workspace {
         var text = ""
         var attachments: [NativeAttachment] = []
         var approval: String?
-        var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
+        var participants: [String]?
+        var invitations = Set<String>()
+        var intent = AgentIntent.auto
+        var hasContent: Bool {
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty { return true }
+            switch intent {
+            case .all: return true
+            case .mention(let ids): return !ids.isEmpty
+            case .auto, .command: return false
+            }
+        }
     }
 
     var screen = Screen.connect
@@ -41,6 +51,7 @@ final class Workspace {
     var busy = false
     var transferring = false
     var message: String?
+    var agents = AgentWorkspace()
     var directory: WorkspaceDirectory?
     var device: Device?
     var devices: [Device] = []
@@ -74,8 +85,9 @@ final class Workspace {
             guard seen.insert(entry.chat).inserted else { return nil }
             let thread = threads[entry.chat]
             let channel = thread?.channel ?? entry.channel
-            return InboxThread(latest: entry, title: thread?.title ?? entry.title,
-                               category: categories[channel] ?? channel, unreadCount: unread[entry.chat, default: 0])
+            let title = multiAgent ? entry.title : (thread?.title ?? entry.title)
+            let category = multiAgent ? entry.channel : (categories[channel] ?? channel)
+            return InboxThread(latest: entry, title: title, category: category, unreadCount: unread[entry.chat, default: 0])
         }
     }
 
@@ -137,7 +149,7 @@ final class Workspace {
 
     var isOfficialSession: Bool { selection?.official == true }
     func supports(_ capability: Capability) -> Bool { capability != .unknown && capabilities.contains(capability) }
-    var usesHistoryWindow: Bool { supports(.historyWindowV1) }
+    var usesHistoryWindow: Bool { !multiAgent && supports(.historyWindowV1) }
     var hasEarlierHistory: Bool { historyWindow?.older != nil }
     var historyIncludesLatest: Bool { historyWindow?.includesLatest ?? true }
     func hasActivity(turnID: String) -> Bool {
@@ -189,6 +201,14 @@ final class Workspace {
             historyWindow = nil
             historyCache.clear()
             self.device = resumed
+            if multiAgent != advertised.contains(.multiAgentV1) {
+                agents = AgentWorkspace()
+                drafts.removeAll()
+                pending.removeAll()
+                clearThreadHistory()
+                inbox = []
+                if case .thread = panel { panel = .directory }
+            }
             capabilities = advertised
             offline = false
             showOfflineNotice = false

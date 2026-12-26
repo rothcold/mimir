@@ -308,6 +308,7 @@ enum Capability: String, Codable, Sendable, Hashable {
     case hostedRegistrationV1 = "hosted_registration_v1", hostedAccountMetadataV1 = "hosted_account_metadata_v1"
     case hermesIntegrationV1 = "hermes_integration_v1"
     case agentPairingV1 = "agent_pairing_v1"
+    case multiAgentV1 = "multi_agent_v1"
     case historyWindowV1 = "history_window_v1"
     case changePasswordV1 = "change_password_v1", passwordRecoveryV1 = "password_recovery_v1"
     case setPasswordV1 = "set_password_v1", deleteAccountV1 = "delete_account_v1"

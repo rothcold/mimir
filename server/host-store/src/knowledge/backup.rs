@@ -81,6 +81,7 @@ impl Store {
             };
             for account in page {
                 self.transaction(account, |tx| {
+                    tx.execute("UPDATE ma_knowledge SET key_request=NULL,access_epoch=access_epoch+1 WHERE access", &[])?;
                     tx.execute(
                         "UPDATE host_knowledge_agent SET key_request=NULL,key_reason=NULL,key_generation=NULL,key_sent_at=NULL,key_updated_at=$1,
                            key_state=CASE WHEN EXISTS (SELECT 1 FROM host_integration i, host_knowledge_libraries l

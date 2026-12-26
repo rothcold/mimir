@@ -87,6 +87,9 @@ extension Workspace {
                 if case APIError.disconnected = error { message = nil }
                 seen.removeAll()
                 historyVerified = false
+                agents.timeline.work = []
+                agents.checkedTasks = nil
+                agents.commandDeadline = .now
                 catalog = nil
                 for scope in Array(drafts.keys) { drafts[scope]?.approval = nil }
                 discardProfileAvatars()
@@ -122,6 +125,7 @@ extension Workspace {
         onboarding.reset()
         device = nil
         directory = nil
+        agents = AgentWorkspace()
         historyCache.clear()
         entryUnread = nil
         clearThreadHistory()

@@ -1,3 +1,10 @@
+import {
+	AgentContext,
+	Agents,
+	AgentConversation,
+	AgentComposer,
+	DirectMessages,
+} from "../features/multi-agent/index.ts";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 import {
 	type ComposerDraftProps,
@@ -89,8 +96,41 @@ function WorkspacePane({
 		);
 	if (route.archive) return <ArchivePane {...directory} />;
 	if (route.knowledge && server.supportsKnowledge)
-		return <KnowledgePage server={server} />;
-	if (route.chat && route.channel)
+		return (
+			<KnowledgePage
+				server={server}
+				agentLabels={
+					server.multiAgent
+						? new Map(
+								directory.roster?.items.flatMap((a) =>
+									a.library
+										? [
+												[
+													a.library,
+													`${a.display_name} @${a.username} · ${a.knowledge_access ? "Access on" : "Access off"}`,
+												] as const,
+											]
+										: [],
+								),
+							)
+						: undefined
+				}
+			/>
+		);
+	if (server.multiAgent && route.agents)
+		return <Agents key={route.agentId} id={route.agentId} />;
+	if (server.multiAgent && route.conversation)
+		return (
+			<AgentConversation
+				key={route.conversation.id}
+				chat={route.conversation}
+				inbox={inbox}
+				alerts={alerts}
+				obscured={obscured}
+				profile={profile.profile}
+			/>
+		);
+	if (!server.multiAgent && route.chat && route.channel)
 		return (
 			<ThreadPage
 				key={route.chat.id}
@@ -144,8 +184,8 @@ export function WorkspacePage(config: WorkspaceProps) {
 	useFirstMessageFocus(workspace, history);
 	const inbox = useWorkspaceInbox(server, report, alerts, route.threadId);
 	let profileView: "settings" | "thread" | "other" = "other";
-	if (route.settings) profileView = "settings";
-	else if (route.chat) profileView = "thread";
+	if (route.settings || route.agents) profileView = "settings";
+	else if (route.chat || route.conversation) profileView = "thread";
 	const profile = useWorkspaceProfile(server, report, profileView);
 	useBackgroundAlerts(inbox.events, history.selected, obscured, alerts.notify);
 	const { unread, total } = inbox.summary;
@@ -173,68 +213,95 @@ export function WorkspacePage(config: WorkspaceProps) {
 				/>
 			}
 			compose={
-				<NewThreadComposer
-					{...config}
-					channel={route.channel}
-					submission={submission}
-					navigation={{
-						workspace,
-						navigationRevision: history.navigationRevision,
-						firstMessage,
-					}}
-					recordThread={directory.recordThread}
-				/>
+				server.multiAgent ? (
+					<AgentComposer key={route.channel.id} channel={route.channel} />
+				) : (
+					<NewThreadComposer
+						{...config}
+						channel={route.channel}
+						submission={submission}
+						navigation={{
+							workspace,
+							navigationRevision: history.navigationRevision,
+							firstMessage,
+						}}
+						recordThread={directory.recordThread}
+					/>
+				)
 			}
 		/>
 	);
 	return (
-		<div
-			id="workspace"
-			ref={workspace}
-			data-global-view={
-				route.settings ||
-				route.inbox ||
-				route.archive ||
-				(route.knowledge && server.supportsKnowledge)
-			}
+		<AgentContext.Provider
+			value={{ ...config, directory, owner: profile.profile?.owner.name }}
 		>
-			<WorkspaceCommandBar
-				route={route}
-				directory={directory}
-				setSearchOpen={setSearchOpen}
-				rememberThreadOpener={focus.rememberThreadOpener}
-			/>
-			<WorkspaceNav
-				channels={active.channels}
-				chats={active.chats}
-				unread={unread}
-				total={total}
-				selected={route.knowledge ? "knowledge" : history.selected}
-				category={route.channel?.id}
-				knowledge={server.supportsKnowledge}
-				setDrawerOpen={setDrawerOpen}
-				onDesktopCategoryOpen={focus.onDesktopCategoryOpen}
-				onThreadOpen={focus.rememberThreadOpener}
-				startThread={history.startThread}
+			<div
+				id="workspace"
+				ref={workspace}
+				data-global-view={
+					route.agents ||
+					route.settings ||
+					route.inbox ||
+					route.archive ||
+					(route.knowledge && server.supportsKnowledge)
+				}
 			>
-				<CreateCategoryForm
-					server={server}
-					recordCategory={directory.recordCategory}
-					submission={submission}
+				<WorkspaceCommandBar
+					route={route}
+					directory={directory}
+					setSearchOpen={setSearchOpen}
+					rememberThreadOpener={focus.rememberThreadOpener}
 				/>
-			</WorkspaceNav>
-			<WorkspacePane
-				config={config}
-				route={route}
-				directory={directory}
-				inbox={inbox}
-				alerts={alerts}
-				obscured={obscured}
-				profile={profile}
-				expireWorkspace={expireWorkspace}
-				category={category}
-				accountEmail={accountEmail}
-			/>
-		</div>
+				<WorkspaceNav
+					channels={active.channels}
+					chats={active.chats}
+					unread={unread}
+					total={total}
+					agents={server.multiAgent}
+					directMessages={
+						server.multiAgent
+							? (close) => (
+									<DirectMessages
+										close={close}
+										selected={history.selected}
+										unread={unread}
+									/>
+								)
+							: undefined
+					}
+					selected={
+						route.agents
+							? "agents"
+							: route.knowledge
+								? "knowledge"
+								: history.selected
+					}
+					category={route.channel?.id}
+					knowledge={server.supportsKnowledge}
+					setDrawerOpen={setDrawerOpen}
+					onDesktopCategoryOpen={focus.onDesktopCategoryOpen}
+					onThreadOpen={focus.rememberThreadOpener}
+					startThread={history.startThread}
+				>
+					<CreateCategoryForm
+						server={server}
+						recordCategory={directory.recordCategory}
+						submission={submission}
+					/>
+				</WorkspaceNav>
+				<WorkspacePane
+					config={config}
+					route={route}
+					directory={directory}
+					inbox={inbox}
+					alerts={alerts}
+					obscured={obscured}
+					profile={profile}
+					expireWorkspace={expireWorkspace}
+					category={category}
+					accountEmail={accountEmail}
+				/>
+			</div>
+		</AgentContext.Provider>
 	);
 }

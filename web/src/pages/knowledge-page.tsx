@@ -23,7 +23,13 @@ import {
 } from "../features/knowledge/index.ts";
 import type { WorkspaceClient } from "../lib/workspace/client.ts";
 
-export function KnowledgePage({ server }: { server: WorkspaceClient }) {
+export function KnowledgePage({
+	server,
+	agentLabels,
+}: {
+	server: WorkspaceClient;
+	agentLabels?: ReadonlyMap<string, string>;
+}) {
 	const [view, setView] = useState(() =>
 		knowledgeRoute(workspaceHash(server.deviceId)),
 	);
@@ -99,6 +105,7 @@ export function KnowledgePage({ server }: { server: WorkspaceClient }) {
 			case "libraries":
 				return (
 					<LibraryList
+						agentLabels={agentLabels}
 						libraries={libraries}
 						pending={pending}
 						error={error}

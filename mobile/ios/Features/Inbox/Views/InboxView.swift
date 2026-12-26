@@ -9,7 +9,11 @@ struct InboxView: View {
         Button("Refresh inbox", systemImage: "arrow.clockwise") { Task { await workspace.refresh() } }
             .buttonStyle(ActionStyle(palette: palette)).disabled(workspace.busy)
         if workspace.inbox.isEmpty { Text("No replies yet.").foregroundStyle(palette.mutedForeground) }
-        InstrumentLabel(text: "Latest by thread", palette: palette).accessibilityAddTraits(.isHeader)
+        let totalUnread = workspace.inbox.reduce(into: 0) { sum, entry in if entry.unread { sum += 1 } }
+        let sectionLabel = workspace.multiAgent
+            ? (totalUnread > 0 ? "Latest by conversation · \(totalUnread) unread" : "Latest by conversation")
+            : "Latest by thread"
+        InstrumentLabel(text: sectionLabel, palette: palette).accessibilityAddTraits(.isHeader)
         ForEach(workspace.inboxThreads) { thread in
             let entry = thread.latest
             let unread = thread.unreadCount > 0

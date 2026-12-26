@@ -132,6 +132,7 @@ pub(crate) fn directory(
         Cmd::RenameThread { id, title } => {
             let row = tx.query_opt("UPDATE host_threads SET title=$1 WHERE id=$2 RETURNING id,title,channel,archived", &[&label(title)?, &id])?.ok_or(Error::Missing)?;
             tx.execute("UPDATE host_title_jobs SET state='done' WHERE chat=$1 AND state<>'done'", &[&id])?;
+            tx.execute("DELETE FROM ma_title_jobs WHERE chat=$1::uuid::text", &[&id])?;
             Out::Thread(thread(&row))
         }
         Cmd::MoveThread { id, channel } => {

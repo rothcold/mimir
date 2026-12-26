@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkspaceClient } from "../../../lib/workspace/client.ts";
 import type {
 	Channel,
@@ -6,12 +6,22 @@ import type {
 	WorkspaceDirectory,
 } from "../../../lib/workspace/models.ts";
 import { failure, type Report } from "../../../utils/report.ts";
+import {
+	patchDirectoryThread,
+	type ThreadPatch,
+} from "../model/directory-threads.ts";
 export function useWorkspaceDirectory(server: WorkspaceClient, report: Report) {
 	const [directory, setDirectory] = useState<WorkspaceDirectory>({
 		channels: [],
 		chats: [],
 	});
 	const revision = useRef(0);
+	const [refreshKey, setRefreshKey] = useState(0);
+	const refreshDirectory = useCallback(() => {
+		revision.current++;
+		setRefreshKey((key) => key + 1);
+	}, []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey invalidates a pending directory read.
 	useEffect(() => {
 		let active = true;
 		let timer: number;
@@ -31,7 +41,7 @@ export function useWorkspaceDirectory(server: WorkspaceClient, report: Report) {
 			active = false;
 			clearTimeout(timer);
 		};
-	}, [server, report]);
+	}, [server, report, refreshKey]);
 	function recordThread(thread: Omit<Chat, "archived">) {
 		revision.current += 1;
 		setDirectory((old) => {
@@ -52,14 +62,9 @@ export function useWorkspaceDirectory(server: WorkspaceClient, report: Report) {
 			channels: [...old.channels, { ...channel, archived: 0 }],
 		}));
 	}
-	function updateThread(id: string, patch: Partial<Chat>) {
+	function updateThread(id: string, patch: ThreadPatch) {
 		revision.current += 1;
-		setDirectory((old) => ({
-			...old,
-			chats: old.chats.map((chat) =>
-				chat.id === id ? { ...chat, ...patch } : chat,
-			),
-		}));
+		setDirectory((old) => patchDirectoryThread(old, id, patch));
 	}
 	function updateCategory(id: string, patch: Partial<Channel>) {
 		revision.current += 1;
@@ -72,6 +77,7 @@ export function useWorkspaceDirectory(server: WorkspaceClient, report: Report) {
 	}
 	return {
 		...directory,
+		refreshDirectory,
 		recordThread,
 		recordCategory,
 		updateThread,

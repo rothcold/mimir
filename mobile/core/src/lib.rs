@@ -1,4 +1,5 @@
 mod knowledge;
+mod multi_agent;
 mod noise;
 
 uniffi::setup_scaffolding!();

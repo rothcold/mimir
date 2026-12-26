@@ -1,6 +1,7 @@
 pub mod host_bridge;
 pub mod host_state;
 pub mod knowledge;
+pub mod multi_agent;
 pub mod workspace_page;
 
 /// Upgraded workspaces can predate v4 UUID generation.

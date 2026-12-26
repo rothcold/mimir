@@ -894,6 +894,10 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_existing_python_workspace(self):
         await self.login()
+        with closing(sqlite3.connect(self.data_dir/'history.sqlite3')) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (10,))
+            self.assertEqual(db.execute('SELECT enabled FROM ma_state').fetchone(), (0,))
+            self.assertEqual(db.execute('SELECT count(*) FROM ma_agents').fetchone(), (0,))
         self.assertEqual(await self.threads(), [{'id':'old','title':'Old title','channel':'general'}])
         self.assertEqual(await self.pages('inbox'),
                          [{'request':'one','chat':'old','channel':'general','unread':0,
