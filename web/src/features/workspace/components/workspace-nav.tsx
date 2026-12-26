@@ -1,3 +1,4 @@
+import { Users } from "lucide-react";
 import { Button } from "../../../components/ui/button.tsx";
 import { Badge } from "../../../components/ui/badge.tsx";
 import { Dialog } from "../../../components/ui/dialog.tsx";
@@ -6,26 +7,33 @@ import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import type { Channel, Chat } from "../../../lib/workspace/models.ts";
 import { isPlainLinkClick } from "../../../utils/link-click.ts";
 
-const globalViews = ["inbox", "settings", "archive", "knowledge"];
+function globalView(selected: string, agents?: boolean) {
+	return (
+		["inbox", "settings", "archive", "knowledge"].includes(selected) ||
+		(!!agents && selected === "agents")
+	);
+}
 
 export function WorkspaceRail({
 	selected,
 	total,
 	category,
 	knowledge,
+	agents,
 	close,
 }: {
 	selected: string;
 	total: number;
 	category?: string;
 	knowledge?: boolean;
+	agents?: boolean;
 	close?: () => void;
 }) {
 	return (
 		<nav className="workspace-rail" aria-label="Workspace views">
 			<a
 				href={`#channel/${category ?? "general"}`}
-				data-active={!globalViews.includes(selected)}
+				data-active={!globalView(selected, agents)}
 				onClick={close}
 			>
 				<WorkspaceIcon name="workspace" />
@@ -46,13 +54,24 @@ export function WorkspaceRail({
 					</Badge>
 				)}
 			</a>
-			{globalViews.includes(selected) && !close && (
+			{globalView(selected, agents) && !close && (
 				<a
 					href="#archive"
 					aria-current={selected === "archive" ? "page" : undefined}
 				>
 					<WorkspaceIcon name="archive" />
 					Archived
+				</a>
+			)}
+			{agents && (
+				// biome-ignore lint/a11y/useValidAnchor: workspace hash route
+				<a
+					href="#agents"
+					aria-current={selected === "agents" ? "page" : undefined}
+					onClick={close}
+				>
+					<Users size={18} aria-hidden="true" />
+					<span>Agents</span>
 				</a>
 			)}
 			{knowledge && (
@@ -78,10 +97,12 @@ type NavigationProps = {
 	selected: string;
 	category?: string;
 	knowledge?: boolean;
+	agents?: boolean;
 	setDrawerOpen: (open: boolean) => void;
 	onDesktopCategoryOpen: (id: string) => void;
 	onThreadOpen: (thread: Chat, opener: HTMLAnchorElement) => void;
 	startThread: (id: string) => void;
+	directMessages?: (close: () => void) => ReactNode;
 	children: ReactNode;
 };
 
@@ -244,10 +265,12 @@ function WorkspaceSidebar(props: SidebarProps) {
 				selected={selected}
 				category={category}
 				total={total}
+				agents={props.agents}
 				knowledge={props.knowledge}
 				close={close}
 			/>
 			<div className="sidebar-scroll">
+				{props.directMessages?.(close)}
 				<h2 className="nav-heading">Categories</h2>
 				<nav aria-label="Categories">
 					{channels.map((channel) => (
@@ -321,11 +344,12 @@ export function WorkspaceNav({
 		/>
 	);
 	if (!mobile)
-		return globalViews.includes(selected) ? (
+		return globalView(selected, sidebarProps.agents) ? (
 			<WorkspaceRail
 				selected={selected}
 				total={total}
 				category={sidebarProps.category}
+				agents={sidebarProps.agents}
 				knowledge={sidebarProps.knowledge}
 			/>
 		) : (

@@ -4,6 +4,71 @@ import XCTest
 
 @MainActor
 final class IOSWorkspaceUITests: XCTestCase {
+    func testMultiAgentHandoff() throws {
+        continueAfterFailure = false
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["IOS_MULTI_AGENT_TEST"] == "1" else { throw XCTSkip("Requires script/test-ios-multi") }
+        let app = XCUIApplication()
+        app.launch()
+        selectServer(app, address: try XCTUnwrap(environment["IOS_NOISE_TEST_ADDRESS"]), pin: try XCTUnwrap(environment["IOS_NOISE_TEST_PIN"]))
+        enroll(app, owner: try XCTUnwrap(environment["IOS_NOISE_TEST_OWNER"]), label: "MA Simulator")
+        func button(_ part: String) -> XCUIElement {
+            app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@", part)).firstMatch
+        }
+        let direct = button("@atlas")
+        XCTAssertTrue(direct.waitForExistence(timeout: 12))
+        capture("01-ma-directory", app: app)
+        tap(direct, in: app)
+        let editor = app.textViews["messageEditor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText("Private figures stay here")
+        tap(app.buttons["@ Mention"], in: app)
+        capture("02-ma-mentions", app: app)
+        tap(button("@brook"), in: app)
+        XCTAssertTrue(app.buttons["@brook"].waitForExistence(timeout: 4))
+        tap(app.buttons["Send reply"], in: app)
+        let heading = app.staticTexts["Write a thread summary"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 12))
+        capture("03-ma-handoff", app: app)
+        let newCategory = app.switches["New category"].firstMatch
+        newCategory.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        capture("03a-ma-category", app: app)
+        // Fill the category before presenting the keyboard, while all three fields are visible.
+        let category = app.textFields["Category name"]
+        tap(category, in: app)
+        category.typeText("Planning\n")
+        let title = app.textFields["Thread title"]
+        tap(title, in: app)
+        title.typeText("Quarterly planning\n")
+        let summary = app.descendants(matching: .any)["Summary"].firstMatch
+        tap(summary, in: app)
+        summary.typeText("Check the public milestones")
+        // A filled text field loses its placeholder. Scroll the stable timeline, not the field.
+        func reveal(_ control: XCUIElement) {
+            let timeline = app.scrollViews["threadTimeline"].firstMatch
+            for _ in 0..<3 {
+                if control.exists && control.isHittable { return }
+                let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.91))
+                let end = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.12))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+            }
+        }
+        capture("03b-ma-summary", app: app)
+        let create = app.buttons["Create thread"]
+        reveal(create)
+        capture("04-ma-review", app: app)
+        tap(create, in: app)
+        let thread = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@", "threadHeading", "Quarterly planning")).firstMatch
+        XCTAssertTrue(thread.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["The public milestones are ready."].waitForExistence(timeout: 24))
+        XCTAssertFalse(app.staticTexts["Private figures stay here"].exists)
+        capture("05-ma-reply", app: app)
+        tap(app.buttons["Inbox"], in: app)
+        XCTAssertTrue(button("Quarterly planning").waitForExistence(timeout: 10))
+        capture("06-ma-inbox", app: app)
+    }
+
     func testVerifiedWorkspaceRestoreAndFilePreview() throws {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
@@ -931,7 +996,12 @@ final class IOSWorkspaceUITests: XCTestCase {
     }
 
     private func capture(_ name: String, app: XCUIApplication) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let screenshot = app.screenshot()
+        if ProcessInfo.processInfo.environment["IOS_MULTI_AGENT_TEST"] == "1" {
+            let file = URL.documentsDirectory.appending(path: name + ".png")
+            XCTAssertNoThrow(try screenshot.pngRepresentation.write(to: file))
+        }
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)

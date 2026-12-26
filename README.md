@@ -21,7 +21,7 @@ Open **Category actions** to rename, archive or restore a category. The default 
 
 Both message composers format Markdown as you type or paste it. Press `Enter` to send, or `Shift+Enter` or `Ctrl+Enter` to insert a line break. To start a code block while typing, enter three backticks followed by a space.
 
-Planning for v0.6.0: [Multi-Agent PRD](docs/multi-agent-prd.md), [technical design](docs/multi-agent-design.md) and [acceptance checklist](docs/multi-agent-checklist.md) (中文). These describe proposed behavior, not features in this build.
+The [v0.6.0 Multi-Agent preview](docs/multi-agent-runbook.md) is off by default. In a disposable workspace, open Agents to pair a runtime, start a direct message or choose thread participants. Switching an existing workspace is one-way. Do not enable this preview on personal or production data. See the [PRD](docs/multi-agent-prd.md), [technical design](docs/multi-agent-design.md) and [acceptance checklist](docs/multi-agent-checklist.md) (中文).
 
 ## Quickstart
 

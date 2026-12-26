@@ -35,6 +35,10 @@ class IntegrationConfig:
     token: str = field(repr=False)
 
 
+class MultiConfig(IntegrationConfig):
+    """A grant explicitly configured for v2. Never select v1 routes for this credential."""
+
+
 def hosted_config():
     """Return None in local mode; invalid/partial settings must not fall back to local."""
     mode = get_scoped_secret(MODE, 'selfhost')

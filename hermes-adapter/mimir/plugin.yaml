@@ -8,16 +8,16 @@ optional_env:
     description: Set to owner for manual adapter configuration
     password: false
   - name: ROTHCOLD_AGENT_MODE
-    description: selfhost (default) or hosted
+    description: selfhost (default), hosted, or multi (v2 pairing)
     password: false
   - name: ROTHCOLD_AGENT_ADAPTER_TOKEN
     description: Required in selfhost mode (at least 32 ASCII characters)
     password: true
   - name: ROTHCOLD_AGENT_INTEGRATION_ENDPOINT
-    description: Required HTTPS origin for hosted mode
+    description: HTTPS origin; multi also accepts http://127.0.0.1:8766
     password: false
   - name: ROTHCOLD_AGENT_INTEGRATION_TOKEN
-    description: Required integration bearer in hosted mode
+    description: Required in hosted mode; omit for multi pairing
     password: true
   - name: ROTHCOLD_AGENT_HOME_CHANNEL
     description: Default thread UUID for cron and cross-platform delivery

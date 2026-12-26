@@ -57,13 +57,14 @@ UNCERTAIN = {'error': 'Workspace request not confirmed. Check list before retryi
 
 
 class WorkspaceTurn:
-    def __init__(self, adapter, event, capability, post=None):
+    def __init__(self, adapter, event, capability, post=None, *, claim=None):
         self.adapter = adapter
         self.client = adapter.client
         self.post = adapter.post if post is None else post
         self.chat = event.source.chat_id
         self.turn = event.message_id
         self.capability = capability
+        self.claim = claim
         self.admitted: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self.task: asyncio.Task | None = None
 
@@ -76,6 +77,13 @@ class WorkspaceTurn:
                 or event.source.chat_id != self.chat or event.message_id != self.turn):
             return DENIED
         try:
+            if self.claim is not None:
+                if (self.claim.delivery is None or self.adapter._live_hosted_claim(
+                        self.chat, self.turn, claim=self.claim) is not self.claim):
+                    return DENIED
+                answer = await self.claim.delivery.call('workspace', action=args, expect=('workspace',))
+                result = answer.get('result')
+                return result if isinstance(result, dict) else UNCERTAIN
             return await self.post('workspace', {
                 'chat': self.chat, 'turn': self.turn, 'capability': self.capability, 'action': args,
             })
@@ -83,6 +91,7 @@ class WorkspaceTurn:
             return {
                 400: {'error': 'Invalid workspace operation, ID or name.'},
                 401: DENIED,
+                403: DENIED if self.claim is not None else UNCERTAIN,
                 404: {'error': 'Workspace target does not exist.'},
                 409: {'error': 'Workspace conflict: check active targets, duplicate category names, and limits. General cannot be archived.'},
             }.get(exc.status, UNCERTAIN)

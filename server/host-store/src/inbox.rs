@@ -43,7 +43,7 @@ pub(crate) fn notify(tx: &mut Transaction<'_>, chat: Uuid, id: Uuid, markdown: &
     record_activity(tx, chat)
 }
 
-fn preview(markdown: &str) -> String {
+pub(crate) fn preview(markdown: &str) -> String {
     let mut visible = String::new();
     let options = Options::ENABLE_GFM
         | Options::ENABLE_STRIKETHROUGH

@@ -22,6 +22,8 @@ if [ "${SCREENSHOTS:-0}" = 1 ]; then
   export SHOTS="$root/.screenshots/web-noise"
 fi
 node tests/browser/browser-noise.cjs
+node tests/browser/browser-noise.cjs --multi-agent
+node --test tests/browser/browser-multi-agent.cjs
 node tests/browser/browser-switch.cjs
 if [ "$(uname -s)" = Linux ]; then
   command -v bwrap >/dev/null || { echo 'Parallel Linux workspace coverage requires bwrap' >&2; exit 1; }

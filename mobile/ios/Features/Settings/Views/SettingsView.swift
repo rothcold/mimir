@@ -31,7 +31,7 @@ struct SettingsView<ChangeServer: View>: View {
         SettingsDestination.allCases.filter { section in
             switch section {
             case .profile: workspace.profile != nil
-            case .pairing: workspace.agentPairingAvailable
+            case .pairing: workspace.multiAgent || workspace.agentPairingAvailable
             case .email: workspace.isOfficialSession && (workspace.supports(.hostedAccountMetadataV1) || workspace.supports(.hostedRegistrationV1))
             case .password: workspace.isOfficialSession && (hasPassword
                 ? workspace.supports(.changePasswordV1)
@@ -74,7 +74,18 @@ struct SettingsView<ChangeServer: View>: View {
                     MeridianPicker(title: "Appearance", options: ["System", "Light", "Dark"], selection: $appearance, palette: palette)
                         .accessibilityIdentifier("appearancePicker")
                 case .profile: accountSection
-                case .pairing: pairingSection
+                case .pairing:
+                    if workspace.multiAgent {
+                        Menu {
+                            Button("No default") { Task { await workspace.agentMutation(.defaultAgent(nil, revision: workspace.agents.revision)) } }
+                            ForEach(workspace.agents.roster.filter(\.routable)) { agent in
+                                Button(agent.label) { Task { await workspace.agentMutation(.defaultAgent(agent.id, revision: workspace.agents.revision)) } }
+                            }
+                        } label: {
+                            Text("New thread default: \(workspace.agents.agent(workspace.agents.defaultAgent)?.label ?? "None")")
+                        }.buttonStyle(ActionStyle(palette: palette))
+                    }
+                    else { pairingSection }
                 case .email: AccountEmailForm(workspace: workspace, palette: palette)
                 case .password: if hasPassword { passwordSection } else { setPasswordSection }
                 case .devices: deviceSection
@@ -201,10 +212,12 @@ struct SettingsView<ChangeServer: View>: View {
         Group {
             if let profile = workspace.profile {
                 identityCard(.owner, profile.owner)
-                Divider()
-                identityCard(.agent, profile.agent)
-                Divider()
-                backendActions
+                if !workspace.multiAgent {
+                    Divider()
+                    identityCard(.agent, profile.agent)
+                    Divider()
+                    backendActions
+                }
             }
         }
         .editName($edit)

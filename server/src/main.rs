@@ -2,6 +2,7 @@ mod approvals;
 mod attachments;
 mod host_onboarding;
 mod host_runtime;
+mod local_multi;
 mod noise;
 #[cfg(all(test, feature = "noise-dev"))]
 mod noise_dev;
@@ -377,6 +378,7 @@ async fn run_selfhost() -> std::io::Result<()> {
         (None, None) => (),
         _ => return Err(std::io::Error::other("Usage: rothcold-agent [noise-pin]")),
     }
+    rothcold_host_store::multi::validate_config()?;
     let owner = secret("ROTHCOLD_AGENT_OWNER_TOKEN")?;
     let bridge = secret("ROTHCOLD_AGENT_ADAPTER_TOKEN")?;
     if owner == bridge {
@@ -398,6 +400,8 @@ async fn run_selfhost() -> std::io::Result<()> {
     let mut db = Connection::open(dir.join("history.sqlite3")).map_err(std::io::Error::other)?;
     store::init(&mut db)
         .map_err(|e| std::io::Error::other(format!("Database setup failed: {e:?}")))?;
+    store::multi_agent::prepare(&mut db, rothcold_host_store::multi::enabled())
+        .map_err(|e| std::io::Error::other(format!("Workspace activation failed: {e:?}")))?;
     store::interrupt(&db).map_err(|e| {
         std::io::Error::other(format!("Could not recover outstanding turns: {e:?}"))
     })?;
@@ -441,6 +445,9 @@ async fn run_selfhost() -> std::io::Result<()> {
 }
 
 fn adapter_routes(app: App) -> Router {
+    if rothcold_host_store::multi::enabled() {
+        return local_multi::routes().with_state(app);
+    }
     Router::new()
         .route("/adapter/connect", post(connect))
         .route("/adapter/slash-catalog", post(slash_catalog::report))

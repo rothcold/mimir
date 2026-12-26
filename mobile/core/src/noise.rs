@@ -226,6 +226,9 @@ mod tests {
         let vectors: Value = serde_json::from_str(include_str!(
             "../../../server/noise-protocol/vectors/host-v1.json"
         ))?;
+        let multi_agent: Value = serde_json::from_str(include_str!(
+            "../../../server/noise-protocol/vectors/multi-agent-v1.json"
+        ))?;
         let key = v1::generate_keypair()?;
         let pin: [u8; 32] = key.public.as_slice().try_into()?;
         let private = key.private.as_slice().try_into()?;
@@ -252,6 +255,13 @@ mod tests {
         ));
         login["pin"] = json!(pin);
         requests.push(json!({"type":"change_password","current_password":" spaced password ","new_password":"new password 值"}));
+        requests.extend(
+            multi_agent["requests"]
+                .as_array()
+                .ok_or("missing MA requests")?
+                .iter()
+                .cloned(),
+        );
         for expected in requests {
             let packet = codec.request(serde_json::to_vec(&expected)?)?;
             let Record::Control(request) = v1::open::<Request>(&mut server, &packet)
@@ -288,6 +298,13 @@ mod tests {
         outcomes.push(json!({"type":"turn_sent","id":"turn","fresh":true,"sent_at":1710000001}));
         outcomes.push(json!({"type":"thread_started","id":"thread","title":"Thread","channel":"general","fresh":false,"sent_at":1710000002}));
 
+        outcomes.extend(
+            multi_agent["outcomes"]
+                .as_array()
+                .ok_or("missing MA outcomes")?
+                .iter()
+                .cloned(),
+        );
         for mut expected in outcomes {
             let body = serde_json::to_vec(&expected)?;
             let begin = v1::seal_control(

@@ -1,6 +1,6 @@
 # Mimir v0.6.0 技术设计：多 Agent
 
-状态：待评审。对应 [PRD](multi-agent-prd.md) 和 [开发验收清单](multi-agent-checklist.md)。文中的类型、能力名和版本号均为提案，不是现有 API。开发时以共享 Rust 协议、迁移和跨端向量为准。先冻结契约，再改存储和界面。
+状态：开发与联调中。本文记录 [PRD](multi-agent-prd.md) 的目标行为。实际接口以[共享协议](../server/noise-protocol/src/v1/multi_agent.rs)和[跨端向量](../server/noise-protocol/vectors/multi-agent-v1.json)为准。已接通的路径和限制见[运行手册](multi-agent-runbook.md)，发布门槛见[验收清单](multi-agent-checklist.md)。
 
 ## 1. 操作边界
 

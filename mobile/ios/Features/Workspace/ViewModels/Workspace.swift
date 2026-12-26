@@ -30,6 +30,9 @@ final class Workspace {
         var text = ""
         var attachments: [NativeAttachment] = []
         var approval: String?
+        var participants: [String]?
+        var invitations = Set<String>()
+        var intent = AgentIntent.auto
         var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
     }
 
@@ -41,6 +44,7 @@ final class Workspace {
     var busy = false
     var transferring = false
     var message: String?
+    var agents = AgentWorkspace()
     var directory: WorkspaceDirectory?
     var device: Device?
     var devices: [Device] = []
@@ -137,7 +141,7 @@ final class Workspace {
 
     var isOfficialSession: Bool { selection?.official == true }
     func supports(_ capability: Capability) -> Bool { capability != .unknown && capabilities.contains(capability) }
-    var usesHistoryWindow: Bool { supports(.historyWindowV1) }
+    var usesHistoryWindow: Bool { !multiAgent && supports(.historyWindowV1) }
     var hasEarlierHistory: Bool { historyWindow?.older != nil }
     var historyIncludesLatest: Bool { historyWindow?.includesLatest ?? true }
     func hasActivity(turnID: String) -> Bool {
@@ -189,6 +193,14 @@ final class Workspace {
             historyWindow = nil
             historyCache.clear()
             self.device = resumed
+            if multiAgent != advertised.contains(.multiAgentV1) {
+                agents = AgentWorkspace()
+                drafts.removeAll()
+                pending.removeAll()
+                clearThreadHistory()
+                inbox = []
+                if case .thread = panel { panel = .directory }
+            }
             capabilities = advertised
             offline = false
             showOfflineNotice = false

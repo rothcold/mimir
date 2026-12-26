@@ -26,7 +26,10 @@ struct DirectoryView: View {
         }
         .modifier(InputStyle(palette: palette, focused: searching))
         if let directory = workspace.directory {
-            if needle.isEmpty { categoryList(directory) }
+            if needle.isEmpty {
+                if workspace.multiAgent { DirectMessages(workspace: workspace, palette: palette) }
+                categoryList(directory)
+            }
             else { searchResults(directory) }
         }
     }

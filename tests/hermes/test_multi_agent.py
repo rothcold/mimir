@@ -1,0 +1,721 @@
+"""Isolated Mimir v2 contract checks using the pinned Hermes adapter dispatch and approval queue."""
+
+import asyncio
+import json
+import os
+import secrets
+import ssl
+import sys
+import unittest
+import weakref
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[2]
+PROFILE = Path(os.environ.get('HERMES_HOME', '/'))
+if PROFILE.parent.parent != ROOT or not PROFILE.parent.name.startswith('.test-hermes-multi.'):
+    raise RuntimeError('Run script/test-hermes-multi in a disposable home')
+
+
+def local_only(event, args):
+    if event in ('socket.connect', 'socket.bind') and (isinstance(args[1], str) or args[1][0] != '127.0.0.1'):
+        raise AssertionError('Only the loopback fixture is permitted')
+    if event == 'socket.connect' and args[1][1] == 8766:
+        raise AssertionError('Never contact an existing Mimir listener')
+    if event == 'socket.getaddrinfo' and args[0] != '127.0.0.1':
+        raise AssertionError('External lookup refused')
+
+
+sys.addaudithook(local_only)
+from aiohttp import ClientSession, TCPConnector, web  # noqa: E402
+from gateway.authz_mixin import GatewayAuthorizationMixin  # noqa: E402
+from gateway.config import PlatformConfig  # noqa: E402
+from gateway.platform_registry import platform_registry  # noqa: E402
+from gateway.session_context import reset_session_vars, set_session_vars  # noqa: E402
+from hermes_cli.plugins import PluginManager  # noqa: E402
+from tools.approval_gateway_wait import _await_gateway_decision  # noqa: E402
+
+ORIGIN = 'http://127.0.0.1:8766'
+TOKEN = secrets.token_urlsafe(32)
+DEVICE = secrets.token_urlsafe(32)
+ENV = {'ROTHCOLD_AGENT_MODE': 'multi', 'ROTHCOLD_AGENT_INTEGRATION_ENDPOINT': ORIGIN,
+       'ROTHCOLD_AGENT_ALLOWED_USERS': 'owner', 'ROTHCOLD_AGENT_INTEGRATION_TOKEN': TOKEN}
+
+
+def setUpModule():
+    manager = PluginManager()
+    manifest, = manager._scan_directory(PROFILE / 'plugins', 'user')
+    assert manager._gate_manifest(manifest, set(), {'mimir'})
+    manager._load_plugin(manifest)
+    assert platform_registry.get('mimir')
+
+
+def task(rid='delivery', **values):
+    return {'op': 'task', 'task': {'chat': 'thread', 'delivery': rid, 'claim': 'claim-' + rid,
+                                   'round': 'current', 'author': None, 'text': 'Hello',
+                                   'mode': 'direct', 'attachments': [], **values}}
+
+
+class Runtime(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.enterContext(patch.dict(os.environ, ENV))
+        adapter = platform_registry.create_adapter('mimir', PlatformConfig(enabled=True))
+        if adapter is None:
+            self.fail('Pinned Hermes did not create the staged Mimir adapter')
+        self.adapter = adapter
+        self.module = sys.modules[type(self.adapter).__module__]
+        self.multi = self.module.multi_agent
+        self.workspace = sys.modules[self.module.WorkspaceTurn.__module__]
+        self.enterContext(patch.object(self.multi, 'gateway_slash_catalog', return_value={
+            'commands': ['help', 'approve', 'deny'], 'skills': ['fixture']}))
+        self.requests = []
+        self.jobs = []
+        self.errors = []
+        self.generation = 'one'
+        self.agent = str(uuid4())
+        self.connection = None
+        self.push_connection = None
+        self.poll_status = 'approved'
+        self.drop = None
+        self.decision = 'once'
+        app = web.Application()
+        self.knowledge = self.module.knowledge
+        self.key_request = str(uuid4())
+        self.knowledge_enabled = True
+        self.reject_knowledge = False
+        self.https_port = None
+        self.file = {'id': str(uuid4()), 'size': 4, 'kind': 'file', 'mime': 'text/plain', 'filename': 'fixture.txt'}
+        app.router.add_get('/integration/v2/attachments/{id}', self.download)
+        app.router.add_post('/{path:.*}', self.handle)
+        runner = web.AppRunner(app)
+        self.runner = runner
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, '127.0.0.1', 0).start()
+        port = runner.addresses[0][1]
+        resolve = TCPConnector._resolve_host
+
+        # Preserve the exact production URL, Host and Origin without touching an existing API.
+        async def fixture(connector, host, requested_port, *args, **kwargs):
+            if self.https_port and requested_port == self.https_port:
+                return await resolve(connector, host, requested_port, *args, **kwargs)
+            self.assertEqual((host, requested_port), ('127.0.0.1', 8766))
+            return await resolve(connector, host, port, *args, **kwargs)
+
+        self.enterContext(patch.object(TCPConnector, '_resolve_host', fixture))
+        self.addAsyncCleanup(self.adapter.disconnect)
+
+    async def asyncTearDown(self):
+        self.assertEqual(self.errors, [])
+
+    async def hosted(self):
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tmp = PROFILE.parent / 'tmp'
+        tls.load_cert_chain(tmp / 'cert.pem', tmp / 'key.pem')
+        old = set(self.runner.addresses)
+        await web.TCPSite(self.runner, '127.0.0.1', 0, ssl_context=tls).start()
+        self.https_port = (set(self.runner.addresses) - old).pop()[1]
+        os.environ['ROTHCOLD_AGENT_INTEGRATION_ENDPOINT'] = f'https://127.0.0.1:{self.https_port}'
+
+    async def download(self, request):
+        try:
+            self.assertEqual(request.match_info['id'], self.file['id'])
+            self.assertEqual(request.headers.get('Origin'), None if request.secure else ORIGIN)
+            self.assertEqual(request.headers.get('Authorization'), 'Bearer ' + TOKEN)
+            self.assertEqual(request.headers.get('X-Rothcold-Connection'), self.connection)
+            self.assertEqual(request.headers.get('X-Rothcold-Delivery'), 'file')
+            self.assertEqual(request.headers.get('X-Rothcold-Claim'), 'claim-file')
+            self.assertEqual(self.calls('admit')[0]['delivery'], 'file')
+            self.requests.append(('download', {}))
+            return web.Response(body=b'data')
+        except Exception as error:
+            self.errors.append(str(error))
+            raise
+
+    async def knowledge_call(self, request, body, connection):
+        self.assertTrue(request.secure)
+        self.assertEqual(request.headers.get('Authorization'), 'Bearer ' + TOKEN)
+        if self.reject_knowledge:
+            return web.Response(status=403)
+        if request.path.endswith('/attachment'):
+            self.assertIsNone(connection)
+            self.assertEqual(request.path, '/integration/v2/knowledge/attachment')
+            self.assertEqual(body['id'], self.file['id'])
+            return web.Response(body=b'linked')
+        self.assertEqual(request.path, '/integration/v2/knowledge')
+        op = body['op']
+        if op in ('hello', 'register_key'):
+            self.assertEqual(connection, self.connection)
+            self.assertTrue(connection)
+            if op == 'hello':
+                self.assertEqual(body['features'], ['knowledge_v1'])
+                return web.json_response({'status': 'ok', 'enabled': self.knowledge_enabled,
+                                          'git': {'known_hosts': ['test.example ssh-ed25519 AAAA']},
+                                          'request_id': self.key_request})
+            self.assertEqual(body['request_id'], self.key_request)
+            self.assertTrue(body['public_key'].startswith('ssh-ed25519 '))
+        else:
+            self.assertIsNone(connection)
+            if op == 'libraries':
+                return web.json_response({'status': 'ok', 'libraries': [{'clone_url': 'ssh://git.example/lib'}]})
+            self.assertIn(op, ('read', 'stage_conflict'))
+        return web.json_response({'status': 'ok'})
+
+    async def handle(self, request):
+        try:
+            body = await request.json()
+            op = body.get('op') or request.path.rsplit('/', 1)[-1]
+            self.requests.append((op, body))
+            if request.secure:
+                self.assertNotIn('Origin', request.headers)
+            else:
+                self.assertEqual(request.headers['Host'], '127.0.0.1:8766')
+                self.assertEqual(request.headers['Origin'], ORIGIN)
+            connection = request.headers.get('X-Rothcold-Connection')
+            if request.path.startswith('/integration/v2/knowledge'):
+                return await self.knowledge_call(request, body, connection)
+            if op in ('start', 'poll'):
+                self.assertEqual(request.path, '/pair/v2/' + op)
+                self.assertIsNone(connection)
+                if op == 'start':
+                    self.assertNotIn('Authorization', request.headers)
+                    self.assertEqual(body, {'backend': 'hermes', 'host': 'fixture', 'features': list(self.multi.FEATURES)})
+                    return web.json_response({'user_code': 'ABCD-EFGH', 'device_code': DEVICE,
+                                              'interval': 5, 'expires_in': 600})
+                self.assertEqual(body, {})
+                self.assertEqual(request.headers['Authorization'], 'Bearer ' + DEVICE)
+                if self.drop == op:
+                    request.transport.close()
+                return web.json_response({'status': self.poll_status, 'integration_token': TOKEN})
+            self.assertEqual(request.path, '/integration/v2/agent')
+            self.assertEqual(request.headers['Authorization'], 'Bearer ' + TOKEN)
+            if op == 'push_connect':
+                self.assertIsNone(connection)
+                self.assertEqual(body, {'op': 'push_connect'})
+                self.push_connection = secrets.token_urlsafe(32)
+                return web.json_response({'op': 'push_connected', 'connection': self.push_connection,
+                                          'agent': self.agent, 'generation': self.generation})
+            if op == 'connect':
+                self.assertIsNone(connection)
+                features = ['chat', 'history', 'approval', 'commands', 'title', 'push', 'attachments']
+                self.assertEqual(body['features'], features + (['knowledge'] if request.secure else []))
+                self.connection = secrets.token_urlsafe(32)
+                return web.json_response({'op': 'connected', 'connection': self.connection,
+                                          'agent': self.agent, 'generation': self.generation})
+            if op == 'push' and self.push_connection:
+                self.assertEqual(connection, self.push_connection)
+            else:
+                self.assertEqual(connection, self.connection)
+            if op == 'claim':
+                return web.json_response(self.jobs.pop(0) if self.jobs else {'op': 'idle'})
+            if op in ('history', 'members'):
+                key = 'older' if op == 'history' else 'after'
+                cursor = body[key]
+                if op == 'history':
+                    self.assertEqual(body['chat'], 'thread')
+                records = [{'author': 'other', 'round': 'old', 'text': '/not-executable'}] if cursor else [
+                    {'round': 'current', 'text': 'current-round'}, {'round': 'previous', 'text': 'previous-page'}]
+                return web.json_response({'op': op, 'items': records,
+                                          'older' if op == 'history' else 'next': None if cursor else '2'})
+            if op in ('admit', 'update', 'approve', 'finish', 'workspace'):
+                self.assertEqual(body['claim'], 'claim-' + body['delivery'])
+            if self.drop == op:
+                request.transport.close()
+            if op == 'workspace':
+                self.assertEqual(set(body), {'op', 'delivery', 'claim', 'action'})
+                self.assertIn(body['delivery'], [item['delivery'] for item in self.calls('admit')])
+                result = {'categories': [], 'threads': []} if body['action']['operation'] == 'list' else {'id': 'new'}
+                return web.json_response({'op': 'workspace', 'result': result})
+            if op == 'approve':
+                return web.json_response({'op': 'decision', 'choice': self.decision})
+            if op in ('finish', 'push'):
+                return web.json_response({'op': 'finished', 'fresh': True, 'delegated': False})
+            self.assertIn(op, ('admit', 'catalog', 'update', 'title'))
+            return web.json_response({'op': 'ok'})
+        except Exception as error:
+            self.errors.append(str(error))
+            raise
+
+    def calls(self, op):
+        return [body for name, body in self.requests if name == op]
+
+    async def wait(self, op, count=1):
+        try:
+            async with asyncio.timeout(30):
+                while len(self.calls(op)) < count:
+                    await asyncio.sleep(.02)
+        except TimeoutError:
+            self.fail(f'Missing {op}; observed operations: {[name for name, _ in self.requests]}')
+
+    async def test_mode_requires_explicit_safe_configuration_and_no_v1_fallback(self):
+        self.assertTrue(self.module.ready())
+        self.assertEqual(self.module.env_enablement()['allowed_users'], ['owner'])
+        self.assertIn('error', await self.module.standalone_send(None, 'thread', 'x'))
+        for endpoint in ['http://localhost:8766', ORIGIN + '/', 'https://user@host', 'https://host/path', '']:
+            with patch.dict(os.environ, ROTHCOLD_AGENT_INTEGRATION_ENDPOINT=endpoint):
+                self.assertFalse(self.module.ready())
+                self.assertFalse(await self.adapter.connect())
+        with patch.dict(os.environ, ROTHCOLD_AGENT_ADAPTER_TOKEN='x' * 32):
+            self.assertFalse(self.module.ready())
+        with patch.dict(os.environ, ROTHCOLD_AGENT_ALLOWED_USERS='any'):
+            self.assertFalse(self.module.ready())
+        with patch.dict(os.environ, ROTHCOLD_AGENT_MODE='hosted', ROTHCOLD_AGENT_INTEGRATION_ENDPOINT='https://fixture.invalid'):
+            self.assertTrue(self.module.ready())
+            self.assertFalse(self.multi.enabled())
+        self.assertEqual(self.requests, [])
+
+    async def test_https_has_no_origin_no_redirects_and_only_uses_v2(self):
+        with patch.dict(os.environ, ROTHCOLD_AGENT_INTEGRATION_ENDPOINT='https://fixture.invalid:8769'):
+            config = self.multi.configuration()
+
+        @asynccontextmanager
+        async def post(url, *, headers, allow_redirects, **kwargs):
+            self.assertEqual(str(url), 'https://fixture.invalid:8769/integration/v2/agent')
+            self.assertNotIn('Origin', headers)
+            self.assertFalse(allow_redirects)
+            self.assertEqual(headers['Authorization'], 'Bearer ' + TOKEN)
+            self.assertEqual(headers['X-Rothcold-Connection'], 'session')
+            yield object()
+
+        with patch.object(self.multi.HostedTransport, 'json_response', return_value={'op': 'idle'}):
+            await self.multi._request(SimpleNamespace(post=post), config, {'op': 'claim'}, 'session')
+        self.assertEqual(self.requests, [])
+
+    async def test_one_time_pairing_storage_endpoint_and_lost_receipt(self):
+        del os.environ['ROTHCOLD_AGENT_INTEGRATION_TOKEN']
+        store = self.multi.configuration()
+        self.addCleanup(store.state.unlink, missing_ok=True)
+        self.assertEqual((await store.begin_multi('fixture'))[1], 'ABCD-EFGH')
+        self.assertEqual(store.state.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(TOKEN, store.state.read_text())
+        self.drop = 'poll'
+        with store.locked():
+            self.assertEqual(await store._poll(store.origin, store.snapshot()), {})
+        self.assertEqual(store.snapshot(), {})
+        self.drop = None
+        await store.begin_multi('fixture')
+        state = store.snapshot()
+        state['next_poll'] = 0
+        store._write(store.state, state)
+        config = await asyncio.wait_for(store.next_connection(), 2)
+        self.assertEqual(store.snapshot()['phase'], 'candidate')
+        self.assertEqual(config.token, TOKEN)
+        self.assertNotIn(TOKEN, repr(config))
+        with patch.dict(os.environ, ROTHCOLD_AGENT_INTEGRATION_ENDPOINT='https://fixture.invalid'):
+            self.assertEqual(self.multi.configuration().snapshot(), {})
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('claim')
+        self.assertEqual(store.snapshot(), {'phase': 'active', 'token': TOKEN})
+        self.assertEqual(len(self.calls('poll')), 2)
+
+    async def test_standalone_push_does_not_take_over_polling_or_replay(self):
+        await self.hosted()
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('claim')
+        binding = self.adapter._multi.current
+        target = binding.prefix + 'thread'
+        send = self.module.standalone_send
+        for invalid in ('thread', binding.prefix, target + ' ', ' ' + target, target + '/sub'):
+            self.assertIn('error', await send(None, invalid, 'test'))
+        self.assertIn('error', await send(None, target, 'test', thread_id='nested'))
+        self.assertIn('error', await send(None, target, ''))
+        self.assertEqual(self.calls('push_connect'), [])
+        result = await send(None, target, 'notice')
+        self.assertTrue(result['success'])
+        self.assertEqual(result['chat_id'], target)
+        self.assertEqual(self.calls('push'), [{'op': 'push', 'chat': 'thread', 'text': 'notice',
+                                               'id': result['message_id'].removeprefix('push:')}])
+        self.assertIs(binding, self.adapter._multi.current)
+        self.assertEqual(self.connection, binding.connection)
+        self.assertNotEqual(self.connection, self.push_connection)
+        self.generation = 'replacement'
+        self.assertIn('error', await send(None, target, 'stale'))
+        self.assertEqual(len(self.calls('push')), 1)
+        self.generation = 'one'
+        self.drop = 'push'
+        self.assertIn('error', await send(None, target, 'lost'))
+        self.assertEqual(len(self.calls('push')), 2)
+        self.assertEqual(len(self.calls('push_connect')), 3)
+        self.assertEqual(len(self.calls('connect')), 1)
+
+    async def test_standalone_push_only_uses_active_saved_config(self):
+        del os.environ['ROTHCOLD_AGENT_INTEGRATION_TOKEN']
+        store = self.multi.configuration()
+        self.addCleanup(store.state.unlink, missing_ok=True)
+        send = self.module.standalone_send
+        target = 'ma-' + 'a' * 64 + '-thread'
+        self.assertIn('error', await send(None, target, 'not paired'))
+        await store.begin_multi('fixture')
+        self.assertIn('error', await send(None, target, 'pending'))
+        with store.locked():
+            await store._poll(store.origin, store.snapshot())
+        self.assertIn('error', await send(None, target, 'candidate'))
+        self.assertEqual(store.snapshot()['phase'], 'candidate')
+        self.assertEqual(self.calls('push_connect'), [])
+        self.assertEqual(self.calls('connect'), [])
+        config = self.multi.MultiConfig(store.origin, TOKEN)
+        store.confirm(config)
+        async with ClientSession() as client:
+            binding = await self.multi.Binding.connect(client, config, push_only=True)
+        result = await send(None, binding.prefix + 'thread', 'offline')
+        self.assertTrue(result['success'])
+        self.assertEqual([op for op, _ in self.requests], ['start', 'poll', 'push_connect', 'push_connect', 'push'])
+        self.assertIsNone(self.connection)
+        self.assertEqual(store.snapshot(), {'phase': 'active', 'token': TOKEN})
+
+    async def test_binding_scoped_sessions_and_directory_paging(self):
+        async with ClientSession() as client:
+            async def connect():
+                return await self.multi.Binding.connect(client, self.multi.configuration())
+            first = await connect()
+            self.assertEqual(len([page async for page in first.pages()]), 2)
+            self.assertEqual(first.prefix, (await connect()).prefix)
+            self.generation = 'two'
+            second = await connect()
+            self.assertNotEqual(first.prefix, second.prefix)
+            self.agent = 'b'
+            self.assertNotEqual(second.prefix, (await connect()).prefix)
+            self.assertNotIn(TOKEN, repr(first))
+
+    async def test_real_dispatch_activity_history_approval_title_and_push(self):
+        self.jobs += [task(), {'op': 'title', 'job': 'j', 'text': 'only opener'}]
+        self.enterContext(patch.object(self.multi, 'suggest_title', return_value='Fixture title'))
+        self.enterContext(patch('tools.approval_context._get_approval_timeout', return_value=10))
+        events = []
+        async def handler(event):
+            events.append(event)
+            chat = event.source.chat_id
+            key = self.adapter._event_session_key(event)
+            loop = asyncio.get_running_loop()
+            progress = await self.adapter.send(chat, 'progress')
+            await self.adapter.edit_message(chat, progress.message_id, 'updated')
+            def notify(data):
+                card = self.adapter.send_exec_approval(chat, data['command'], key, request_id=data['request_id'])
+                assert asyncio.run_coroutine_threadsafe(card, loop).result(8).success
+            decision = await asyncio.to_thread(_await_gateway_decision, key, notify, {'command': 'echo fixture'})
+            return 'Decision: ' + str(decision['choice'])
+        self.adapter.set_message_handler(handler)
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('finish')
+        await self.wait('catalog')
+        await self.wait('title')
+        self.assertEqual(self.calls('catalog')[0]['commands'], ['fixture', 'help'])
+        self.assertEqual(self.calls('title')[0], {'op': 'title', 'job': 'j', 'title': 'Fixture title'})
+        event, = events
+        self.assertEqual(event.text, 'Hello')
+        self.assertNotIn('claim-delivery', event.message_id)
+        self.assertLess(event.channel_prompt.index('/not-executable'), event.channel_prompt.index('previous-page'))
+        self.assertNotIn('current-round', event.channel_prompt)
+        first, second = self.calls('update')
+        self.assertEqual([first['text'], second['text']], ['progress', 'updated'])
+        self.assertNotEqual(first['id'], second['id'])
+        approval, = self.calls('approve')
+        self.assertIn('echo fixture', approval['request']['text'])
+        self.assertNotIn('always', approval['request']['choices'])
+        final, = self.calls('finish')
+        self.assertEqual(final['result'], {'kind': 'reply', 'text': 'Decision: once', 'delegation': None})
+        self.assertFalse((await self.adapter.send('thread', 'outside', metadata={'notify': True})).success)
+        self.assertTrue((await self.adapter.send(event.source.chat_id, 'notice', metadata={'notify': True})).success)
+        self.assertEqual(self.calls('push')[0]['chat'], 'thread')
+        self.assertFalse((await self.adapter.send(event.source.chat_id, 'deferred final')).success)
+        self.assertEqual(len(self.calls('push')), 1)
+
+    async def test_stale_approval_and_update_cannot_cross_reconnect_but_late_final_uses_original_lease(self):
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('claim')
+        runtime = self.adapter._multi
+        binding = runtime.current
+        delivery = self.multi.Delivery(binding, 'thread', 'delivery', 'claim-delivery')
+        chat = binding.prefix + 'thread'
+        rid = binding.prefix + 'delivery'
+        claim = self.module.HostedClaim(chat, rid, binding.connection, delivery=delivery, session_key='key')
+        self.adapter._hosted_claims[rid] = claim
+        prompt = SimpleNamespace(chat_id=chat, session_key='key', request_id='request')
+        prompt.command = 'x' * 4000
+        prompt.description = 'too large'
+        prompt.choices = ['once', 'once', 'deny']
+        self.assertFalse(runtime.prompt(prompt, claim).success)
+        self.assertEqual(self.calls('approve'), [])
+        request = {'id': 'approval', 'choices': ['deny'], 'text': 'Deny only'}
+        with patch('tools.approval.ack_gateway_approval', return_value=True), \
+                patch('tools.approval.resolve_gateway_approval_card') as resolve:
+            await runtime._decision(prompt, claim, request)
+            self.assertEqual(len(self.calls('approve')), 1)
+            resolve.assert_not_called()  # The fixture answered once, which was not offered.
+            runtime.current = self.multi.Binding(binding.client, binding.config, 'replacement', binding.prefix)
+            await runtime._decision(prompt, claim, request)
+            self.assertEqual(len(self.calls('approve')), 1)
+            resolve.assert_not_called()
+        self.assertIsNone(await self.adapter._post_update(chat, rid, 'u', 'progress', 'late', claim=claim))
+        self.assertEqual(self.calls('update'), [])
+        result = await self.adapter.send(chat, 'late', reply_to=rid, metadata={'_rothcold_final': (chat, rid, 'late')})
+        self.assertTrue(result.success)
+        self.assertEqual(self.calls('finish')[0]['delivery'], 'delivery')
+
+    async def test_agent_actor_denied_by_pinned_owner_only_admission(self):
+        gate = GatewayAuthorizationMixin()
+        source = self.adapter.build_source('fixture', user_id='agent-id', message_id='message')
+        owner = self.adapter.build_source('fixture', user_id='owner', message_id='message')
+        with patch.object(gate, '_pairing_store_for', return_value=None):
+            self.assertFalse(gate._is_user_authorized(source, allow_adapter_delegation=False))
+            self.assertTrue(gate._is_user_authorized(owner, allow_adapter_delegation=False))
+
+    async def test_manual_summary_cannot_execute_slash_or_workspace_actions(self):
+        self.jobs += [task('manual', handoff_summary=True, text='/restart'),
+                      task('automated', handoff_summary=True, author='agent', text='/restart')]
+        events = []
+        async def handler(event):
+            events.append(event)
+            return 'summary received'
+        self.adapter.set_message_handler(handler)
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('finish', 2)
+        event, = events
+        self.assertFalse(event.allow_gateway_control)
+        self.assertIsNone(event.get_command())
+        self.assertEqual(event.text, '/restart')
+        self.assertEqual(self.adapter._workspace_turns, {})
+        self.assertEqual([r['delivery'] for r in self.calls('admit')], ['manual'])
+        self.assertEqual({r['delivery']: r['result']['kind'] for r in self.calls('finish')},
+                         {'manual': 'reply', 'automated': 'failed'})
+
+    async def test_scoped_attachment_only_claim(self):
+        self.jobs.append(task('file', text='', attachments=[self.file]))
+        events = []
+        async def handler(event):
+            events.append(event)
+            return 'file received'
+        self.adapter.set_message_handler(handler)
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('finish')
+        event, = events
+        self.assertEqual(event.media_filenames, ['fixture.txt'])
+        self.assertEqual(Path(event.media_urls[0]).read_bytes(), b'data')
+        self.assertEqual(len(self.calls('download')), 1)
+        self.assertEqual(self.calls('hello'), [])
+        self.assertFalse(self.knowledge.available())
+        self.assertEqual(await self.knowledge.call({'operation': 'libraries'}), {'status': 'disabled'})
+
+    async def test_attachment_size_mismatch_fails_before_dispatch(self):
+        self.jobs.append(task('file', attachments=[dict(self.file, size=3)]))
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('finish')
+        self.assertEqual(self.calls('finish')[0]['result'], {'kind': 'failed'})
+        self.assertEqual(len(self.calls('download')), 1)
+
+    async def test_hosted_knowledge_grant_scope_and_revocation(self):
+        await self.hosted()
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('register_key')
+        self.assertTrue(self.knowledge.available())
+        binding = self.adapter._multi.current
+        config = binding.config
+        store = self.knowledge.key_store(config)
+        self.assertNotEqual(store.root, self.knowledge.key_store().root)
+        self.assertEqual(store.private.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(store.known_hosts.read_text(), 'test.example ssh-ed25519 AAAA\n')
+        with patch.dict(os.environ, ROTHCOLD_AGENT_INTEGRATION_TOKEN=secrets.token_urlsafe(32)):
+            self.assertFalse(self.knowledge.available())
+            self.assertEqual(await self.knowledge.call({'operation': 'libraries'}), {'status': 'disabled'})
+        libraries = await self.knowledge.call({'operation': 'libraries'})
+        self.assertIn(str(store.private), libraries['libraries'][0]['clone_command'])
+        self.assertNotIn(TOKEN, str(libraries))
+        result = await self.knowledge.call({'operation': 'attachment', 'library': 'lib',
+                                            'path': 'p', 'id': self.file['id']})
+        self.assertEqual(Path(result['path']).read_bytes(), b'linked')
+        await self.knowledge.call({'operation': 'stage_conflict', 'library': 'lib', 'ref': 'ref', 'base': 'base'})
+        self.assertEqual(len(self.calls('stage_conflict')), 1)
+        events = []
+        async def handler(event):
+            events.append(event)
+            return 'received'
+        self.adapter.set_message_handler(handler)
+        self.jobs.append(task('file', attachments=[self.file]))
+        await self.wait('finish')
+        event, = events
+        self.assertIn(self.knowledge.USAGE_HINT, event.channel_prompt)
+        self.assertNotIn(TOKEN, event.channel_prompt)
+        self.assertEqual(len(self.calls('download')), 1)
+        self.reject_knowledge = True
+        with self.assertRaises(self.multi.ClientError):
+            await self.knowledge.call({'operation': 'read'})
+        self.assertFalse(self.knowledge.available())
+        self.reject_knowledge = False
+        await self.knowledge.refresh_multi(config, binding.connection)
+        self.assertTrue(self.knowledge.available())
+        self.knowledge_enabled = False
+        await self.knowledge.refresh_multi(config, binding.connection)
+        self.assertFalse(self.knowledge.available())
+        self.assertEqual(len({call['public_key'] for call in self.calls('register_key')}), 1)
+
+    async def test_migrated_active_grant_requires_exact_endpoint_no_credential_copy(self):
+        await self.hosted()
+        del os.environ['ROTHCOLD_AGENT_INTEGRATION_TOKEN']
+        store = self.multi.configuration()
+        legacy = store.legacy
+        self.addCleanup(legacy.settings.unlink, missing_ok=True)
+        self.addCleanup(legacy.state.unlink, missing_ok=True)
+        legacy.provision('https://fixture.example', store.origin)
+        legacy._write(legacy.state, {'phase': 'active', 'token': TOKEN})
+        with patch.dict(os.environ, ROTHCOLD_AGENT_INTEGRATION_ENDPOINT='https://other.example'):
+            self.assertIsNone(self.multi.configuration().active_config())
+        self.assertEqual(self.knowledge._credentials(), self.multi.MultiConfig(store.origin, TOKEN))
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('register_key')
+        self.assertFalse(store.state.exists())
+        self.assertEqual(await store.begin_multi('fixture'), (None, None))
+        self.assertFalse(self.calls('start'))
+        await self.adapter.disconnect()
+        store.reject(self.multi.MultiConfig(store.origin, TOKEN))
+        self.assertIsNone(store.active_config())
+        self.assertEqual(store.snapshot(), {})
+        self.assertEqual(legacy.snapshot(), {'phase': 'active', 'token': TOKEN})
+
+    async def test_non_owner_unsupported_modes_and_excess_files_never_enter_gateway(self):
+        self.jobs += [task('a', author='another'), task('b', mode='decide'), task('c', mode='handoff'),
+                      task('d', attachments=[self.file] * 9)]
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('finish', 4)
+        self.assertEqual(self.calls('admit'), [])
+        self.assertEqual(self.calls('history'), [])
+        self.assertTrue(all(body['result'] == {'kind': 'failed'} for body in self.calls('finish')))
+
+    def rehydrate(self, event):
+        source = replace(event.source)
+        vars(source)['_transport_adapter_ref'] = weakref.ref(self.adapter)
+        return replace(event, source=source)
+
+    async def workspace_call(self, event, action, *, actor='owner', cron=''):
+        set_session_vars(turn_event=event, user_id='owner', actor_id=actor, cron_session=cron)
+        try:
+            return json.loads(await asyncio.to_thread(self.workspace.invoke, action))
+        finally:
+            reset_session_vars()
+
+    async def test_workspace_live_owner_claim_and_original_connection_only(self):
+        self.jobs.append(task(workspace=True))
+        started = asyncio.get_running_loop().create_future()
+        finish = asyncio.Event()
+        async def handler(event):
+            started.set_result(self.rehydrate(event))
+            await finish.wait()
+            return 'complete'
+        self.adapter.set_message_handler(handler)
+        self.assertTrue(await self.adapter.connect())
+        event = await asyncio.wait_for(started, 15)
+        action = {'operation': 'create_thread', 'target_id': 'general', 'name': 'Named empty thread'}
+        denied = self.workspace.DENIED
+        try:
+            self.assertEqual(await self.workspace_call(event, {'operation': 'list'}), {'categories': [], 'threads': []})
+            self.assertEqual(await self.workspace_call(event, action), {'id': 'new'})
+            self.assertEqual(self.calls('workspace')[1], {'op': 'workspace', 'delivery': 'delivery',
+                                                          'claim': 'claim-delivery', 'action': action})
+            self.assertEqual(await self.workspace_call(event, action, actor='guest'), denied)
+            self.assertEqual(await self.workspace_call(event, action, cron='1'), denied)
+            self.assertEqual(await self.workspace_call(replace(event, user_id='guest'), action), denied)
+            self.assertEqual(await self.workspace_call(replace(event, source=replace(event.source)), action), denied)
+            self.assertIn('Invalid', (await self.workspace_call(event, dict(action, claim='fake')))['error'])
+            with patch.dict(os.environ, HERMES_SESSION_ACTOR_ID='owner', HERMES_CRON_SESSION=''):
+                self.assertEqual(json.loads(await asyncio.to_thread(self.workspace.invoke, action)), denied)
+            self.assertEqual(len(self.calls('workspace')), 2)
+            self.drop = 'workspace'
+            self.assertEqual(await self.workspace_call(event, action), self.workspace.UNCERTAIN)
+            self.drop = None
+            binding = self.adapter._multi.current
+            self.adapter._multi.current = replace(binding, connection='replacement')
+            self.assertEqual(await self.workspace_call(event, action), denied)
+            self.adapter._multi.current = binding
+        finally:
+            finish.set()
+        await self.wait('finish')
+        self.assertEqual(await self.workspace_call(event, action), denied)
+        self.assertEqual(len(self.calls('workspace')), 3)
+
+    async def test_workspace_requires_true_marker_and_never_summary_or_delegation(self):
+        jobs = [task('dm'), task('disabled', workspace=False), task('integer', workspace=1),
+                task('summary', workspace=True, handoff_summary=True),
+                task('delegated', workspace=True, author='agent')]
+        results = []
+        async def handler(event):
+            results.append(await self.workspace_call(self.rehydrate(event), {'operation': 'list'}))
+            return 'done'
+        self.adapter.set_message_handler(handler)
+        self.assertTrue(await self.adapter.connect())
+        # A single real thread cannot issue a second delivery before the preceding final.
+        for index, job in enumerate(jobs, 1):
+            self.jobs.append(job)
+            await self.wait('finish', index)
+        self.assertEqual(results, [self.workspace.DENIED] * 4)
+        self.assertEqual(self.calls('workspace'), [])
+
+    async def test_workspace_rechecks_bound_actor_after_gateway_admission(self):
+        self.jobs.append(task(workspace=True))
+        entered = asyncio.Event()
+        accepted = asyncio.Event()
+        dispatch = self.adapter.dispatch
+        call = self.workspace.WorkspaceTurn.call
+        async def hold_admission(event):
+            result = await dispatch(event)
+            await accepted.wait()
+            return result
+        async def observed(scope, event, args):
+            entered.set()
+            return await call(scope, event, args)
+        self.enterContext(patch.object(self.adapter, 'dispatch', hold_admission))
+        self.enterContext(patch.object(self.workspace.WorkspaceTurn, 'call', observed))
+        results = []
+        async def handler(event):
+            bound = self.rehydrate(event)
+            request = asyncio.create_task(self.workspace_call(bound, {'operation': 'list'}))
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                bound.absorb_turn_input(replace(event, user_id='guest'))
+            finally:
+                accepted.set()
+            results.append((bound.user_id, await request))
+            return 'done'
+        self.adapter.set_message_handler(handler)
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('finish')
+        self.assertEqual(results, [('', self.workspace.DENIED)])
+        self.assertEqual(self.calls('workspace'), [])
+
+    async def test_lost_admission_never_runs_gateway(self):
+        self.drop = 'admit'
+        self.jobs.append(task(workspace=True))
+        events = []
+        async def handler(event):
+            events.append(event)
+            return 'should not run'
+        self.adapter.set_message_handler(handler)
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('admit')
+        await asyncio.sleep(.1)
+        self.assertEqual(len(self.calls('admit')), 1)
+        self.assertEqual(self.calls('finish'), [])
+        self.assertEqual(events, [])
+
+    async def test_lost_final_no_fallback_or_replay(self):
+        self.drop = 'finish'
+        self.jobs.append(task())
+        events = []
+        async def handler(event):
+            events.append(event)
+            return 'one answer'
+        self.adapter.set_message_handler(handler)
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('finish')
+        await asyncio.sleep(.1)
+        event, = events
+        event._streamed_final_response = 'one answer'
+        await self.adapter.on_processing_complete(event, None)
+        self.assertEqual(len(self.calls('finish')), 1)
+        self.assertEqual(self.calls('push'), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

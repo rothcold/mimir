@@ -55,6 +55,7 @@ struct ConversationView<Feedback: View>: View {
     }
 
     private var thread: DirectoryThread? { workspace.directory?.threads.first { $0.id == chat } }
+    private var agentChat: AgentConversation? { workspace.multiAgent ? workspace.agents.chat(chat) : nil }
     private var presentsModal: Bool { rename != nil || release != nil || composerModal || managesThread }
     private var allowsRead: Bool { foreground && positioned && !presentsModal }
     private var archived: Bool { thread.map { workspace.directory?.isArchived($0) == true } ?? false }
@@ -71,7 +72,9 @@ struct ConversationView<Feedback: View>: View {
             VStack(alignment: .leading, spacing: 8) { feedback }
                 .padding(.horizontal, 12)
             if workspace.threadHistoryLoaded {
-                timeline
+                if workspace.multiAgent {
+                    AgentTimelineView(workspace: workspace, palette: palette, chat: chat, foreground: foreground && !presentsModal)
+                } else { timeline }
             } else {
                 Color.clear.overlay(alignment: .topLeading) {
                     if workspace.busy {
@@ -79,13 +82,17 @@ struct ConversationView<Feedback: View>: View {
                     }
                 }
             }
+            if workspace.multiAgent { AgentWorkBar(workspace: workspace, palette: palette) }
             if archived {
                 Label("Restore this thread and its category before sending a reply.", systemImage: "archivebox")
                     .font(.callout).foregroundStyle(palette.mutedForeground)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(alignment: .top) { palette.border.frame(height: 1) }
-            } else if thread != nil {
+            } else if let agentChat, workspace.agents.active(agentChat.members).isEmpty {
+                Text(agentChat.dm != nil ? "Read-only direct message. This agent is no longer active." : "Read-only thread. Add a member in Manage thread to reply.")
+                    .font(.callout).padding(12)
+            } else if agentChat != nil || thread != nil {
                 MessageComposer(workspace: workspace, palette: palette, scope: .thread(chat),
                                 focusChanged: { editingReply = $0 }, presentationChanged: { composerModal = $0 })
             }
@@ -115,12 +122,27 @@ struct ConversationView<Feedback: View>: View {
                         .lineLimit(1)
                         .accessibilityIdentifier("threadCategory")
                 }
-                Text(thread?.title ?? "Thread")
+                if let dm = workspace.agents.agent(agentChat?.dm) {
+                    InstrumentLabel(text: "Direct Message / \(dm.availability)", palette: palette)
+                }
+                Text(agentChat.map(workspace.agents.title) ?? thread?.title ?? "Thread")
                     .font(.headline).foregroundStyle(palette.foreground).lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("threadHeading")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if let agentChat, agentChat.dm == nil {
+                let agents = workspace.agents.active(agentChat.members)
+                Button { managesThread = true } label: {
+                    HStack(spacing: -4) {
+                        ForEach(agents.prefix(2)) { agent in
+                            AgentLabel(workspace: workspace, palette: palette, agent: agent, compact: true, avatarOnly: true)
+                        }
+                        if agents.isEmpty { MeridianIcon(systemName: "person.badge.plus") }
+                        if agents.count > 2 { Text("+\(agents.count - 2)").font(.caption.bold()).padding(.leading, 6) }
+                    }.frame(minWidth: 44, minHeight: 44)
+                }.accessibilityLabel("Members: " + agents.map(\.label).joined(separator: ", "))
+            }
             if workspace.entryUnread?.isEmpty == false {
                 Button("First unread") { Task { await workspace.jumpToFirstUnread() } }
                     .buttonStyle(ActionStyle(palette: palette, variant: .ghost, compact: true, fillsWidth: false))
@@ -156,6 +178,17 @@ struct ConversationView<Feedback: View>: View {
                         managesThread = false
                         Task { await workspace.refresh() }
                     }
+                    if let agentChat {
+                        if agentChat.dm != nil {
+                            DMOptions(workspace: workspace, chat: agentChat) { managesThread = false }
+                        } else {
+                            AgentMembership(workspace: workspace, palette: palette, chat: agentChat) { managesThread = false }
+                        }
+                        Button("Mark whole thread read", systemImage: "checkmark.circle") {
+                            managesThread = false
+                            Task { await workspace.agentMutation(.readThread(chat)) }
+                        }
+                    }
                     if let thread { threadActions(thread) }
                 }
             }
@@ -184,9 +217,11 @@ struct ConversationView<Feedback: View>: View {
             managesThread = false
             Task { await workspace.mutate(.archiveThread(id: chat, archived: !thread.archived), .archived) }
         }
-        Button("Mark whole thread read", systemImage: "checkmark.circle") {
-            managesThread = false
-            Task { await workspace.mutate(.readThread(chat: chat), .ok) }
+        if !workspace.multiAgent {
+            Button("Mark whole thread read", systemImage: "checkmark.circle") {
+                managesThread = false
+                Task { await workspace.mutate(.readThread(chat: chat), .ok) }
+            }
         }
     }
 

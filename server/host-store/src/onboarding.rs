@@ -141,7 +141,7 @@ impl Store {
             || versions(
                 &mut tx,
                 "SELECT version FROM rothcold_host.schema_version ORDER BY version",
-            )? != [7, 8, 9, 10, 11]
+            )? != [7, 8, 9, 10, 11, 12]
         {
             return Err(Error::Conflict(
                 "Registration requires isolated Hosted schema v11",

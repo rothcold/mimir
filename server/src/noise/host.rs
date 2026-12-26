@@ -62,10 +62,20 @@ pub(super) async fn serve(
                     Capability::SetPasswordV1,
                     Capability::HostedAccountMetadataV1,
                 ];
+                let multi = rothcold_host_store::multi::enabled();
+                if multi {
+                    capabilities.retain(|c| {
+                        !matches!(
+                            c,
+                            Capability::HermesIntegrationV1 | Capability::HistoryWindowV1
+                        )
+                    });
+                    capabilities.push(Capability::MultiAgentV1);
+                }
                 if host.account_deletion() {
                     capabilities.push(Capability::DeleteAccountV1);
                 }
-                if host.pairing_origin().is_some() {
+                if !multi && host.pairing_origin().is_some() {
                     capabilities.push(Capability::AgentPairingV1);
                 }
                 if host.knowledge().is_some() {
@@ -127,6 +137,10 @@ pub(super) async fn serve(
                     link.error(UNAUTHORIZED).await?;
                     continue;
                 };
+                if let Err(error) = super::multi::check(&request) {
+                    link.error(error.into()).await?;
+                    continue;
+                }
                 let is_logout = matches!(request, Request::Logout);
                 let outcome = match request {
                     Request::AccountEmail => {
@@ -396,6 +410,7 @@ fn execute(
     let scope = &session.scope;
     let store = host.store();
     let outcome = match request {
+        Request::MultiAgent { command } => super::multi::hosted(store, scope, *command)?,
         Request::Me => Outcome::Device {
             device: store.check_device(scope)?,
         },

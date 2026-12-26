@@ -36,7 +36,7 @@ export function DeviceSettings({
 }) {
 	const [devices, setDevices] = useState<Devices>();
 	const { busy, submit } = useSubmit(report);
-	const pairingOrigin = server.pairingOrigin;
+	const pairingOrigin = !server.multiAgent && server.pairingOrigin;
 	const hasPassword =
 		!server.supportsAccountMetadata || account?.has_password === true;
 	const passwordChange =

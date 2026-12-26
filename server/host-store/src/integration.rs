@@ -234,6 +234,9 @@ impl Store {
                 self.transaction(account, |tx| {
                     tx.execute("UPDATE host_integration SET connection=NULL,epoch=epoch+1,consumer_seen=NULL WHERE singleton", &[])?;
                     tx.execute("DELETE FROM host_push_handles", &[])?;
+                    if crate::multi::postgres::enabled(tx)? {
+                        crate::multi::recover(&mut crate::multi::postgres::Workspace::new(tx, None))?;
+                    }
                     crate::interrupt(tx)
                 })?;
                 after = Some(account);

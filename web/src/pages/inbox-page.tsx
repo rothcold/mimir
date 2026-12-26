@@ -51,6 +51,13 @@ export function InboxPage({
 					{latest?.map((event) => {
 						const chat = chats.get(event.chat);
 						const count = unread.get(event.chat) ?? 0;
+						const dm = directory.conversations?.find(
+							(c) => c.id === event.chat,
+						)?.dm;
+						const peer = directory.roster?.items.find((a) => a.id === dm);
+						const responder = directory.roster?.items.find(
+							(a) => a.id === event.agent,
+						);
 						return (
 							<li key={event.chat}>
 								<a href={`#${event.chat}`} data-unread={count > 0}>
@@ -58,11 +65,15 @@ export function InboxPage({
 										{count ? `${count} unread` : "Read"}
 									</small>
 									<span className="eyebrow inbox-category">
-										{channels.get(chat?.channel ?? event.channel)}
+										{dm
+											? "Direct messages"
+											: channels.get(chat?.channel ?? event.channel)}
 									</span>
 									<span className="inbox-copy">
 										<span className="inbox-thread-title">
-											{chat?.title ?? event.title}
+											{peer?.display_name ?? chat?.title ?? event.title}
+											{responder &&
+												` · ${responder.display_name} @${responder.username}${responder.status === "deleted" ? " · Deleted agent" : ""}`}
 										</span>
 										{event.preview && (
 											<span className="inbox-preview">{event.preview}</span>

@@ -4,6 +4,7 @@ mod host;
 mod host_transfer;
 pub mod identity;
 mod knowledge;
+mod multi;
 mod transfer;
 mod workspace;
 
@@ -310,7 +311,11 @@ impl Service {
                 (_, Request::Status) => Ok(v1::Outcome::Status {
                     service: "rothcold-agent".into(),
                     version: v1::VERSION,
-                    capabilities: vec![],
+                    capabilities: if rothcold_host_store::multi::enabled() {
+                        vec![v1::Capability::MultiAgentV1]
+                    } else {
+                        vec![]
+                    },
                 }),
                 (false, Request::LoginNative { owner_token, name }) if authorized.is_none() => {
                     establish(

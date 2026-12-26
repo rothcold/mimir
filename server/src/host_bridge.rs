@@ -1,6 +1,8 @@
 //! Dedicated HTTP ingress for the outbound Hermes connector. Client business traffic uses Noise.
 mod files;
 mod knowledge;
+pub mod multi_agent;
+pub mod multi_files;
 mod pairing;
 
 use crate::host_state::{ApprovalCard, DeliveryPoll, HostedError, HostedState, HostedStore};
@@ -54,6 +56,22 @@ pub fn router(host: HostedState, authority: Authority, trusted_peer_header: bool
         downloads: Arc::new(Semaphore::new(4)),
     };
     let router = Router::new();
+    let router = if rothcold_host_store::multi::enabled() {
+        let router = multi_agent::routes(router, bridge.host.pairing_origin().is_some());
+        if bridge.host.knowledge().is_some() {
+            knowledge::multi_routes(router)
+        } else {
+            router
+        }
+    } else {
+        legacy_routes(router, &bridge)
+    };
+    router
+        .layer(middleware::from_fn_with_state(bridge.clone(), ingress))
+        .with_state(bridge)
+}
+
+fn legacy_routes(router: Router<Bridge>, bridge: &Bridge) -> Router<Bridge> {
     let router = if bridge.host.pairing_origin().is_some() {
         pairing::routes(router)
     } else {
@@ -78,8 +96,6 @@ pub fn router(host: HostedState, authority: Authority, trusted_peer_header: bool
         )
         .route("/integration/v1/avatar", post(files::avatar))
         .route("/integration/v1/attachments/{id}", get(files::attachment))
-        .layer(middleware::from_fn_with_state(bridge.clone(), ingress))
-        .with_state(bridge)
 }
 
 async fn ingress(State(state): State<Bridge>, req: Request, next: Next) -> Response {
@@ -99,8 +115,15 @@ async fn ingress(State(state): State<Bridge>, req: Request, next: Next) -> Respo
 }
 
 fn accepted_ingress(authority: &Authority, req: &Request) -> bool {
-    one(req.headers(), &header::HOST) == Some(authority.as_str())
-        && !req.headers().contains_key(header::ORIGIN)
+    accepted_headers(authority.as_str(), None, req)
+}
+
+pub fn accepted_headers(host: &str, origin: Option<&str>, req: &Request) -> bool {
+    one(req.headers(), &header::HOST) == Some(host)
+        && match origin {
+            Some(expected) => one(req.headers(), &header::ORIGIN) == Some(expected),
+            None => !req.headers().contains_key(header::ORIGIN),
+        }
         && req.uri().authority().is_none()
         && req.uri().query().is_none()
 }
@@ -147,7 +170,7 @@ impl Credentials {
     }
 }
 
-struct Failure(StatusCode);
+pub struct Failure(StatusCode);
 impl From<HostedError> for Failure {
     fn from(err: HostedError) -> Self {
         Self(match err {

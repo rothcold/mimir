@@ -11,6 +11,12 @@ use uuid::Uuid;
 
 mod host_pg_schema;
 
+#[path = "host_store_multi_agent.rs"]
+mod multi_agent;
+
+#[path = "host_store_multi_runtime.rs"]
+mod multi_runtime;
+
 #[path = "host_store_activity.rs"]
 mod activity;
 
@@ -1386,7 +1392,7 @@ fn message_times_migrate_v5_and_project_distinct_idempotent_commits() -> TestRes
     assert_eq!(
         db.query_one("SELECT max(version) FROM rothcold_host.schema_version", &[])?
             .try_get::<_, i32>(0)?,
-        11
+        12
     );
     store.reset_password(PASSWORD)?;
     let scope = store.login_native(&PIN, USER, PASSWORD, "observer")?.scope;

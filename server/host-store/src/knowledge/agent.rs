@@ -88,6 +88,7 @@ pub(crate) fn record_pair_choice(
     pair: Uuid,
     choice: &KnowledgePairChoice,
 ) -> Result<()> {
+    super::multi::require_legacy(tx)?;
     let library = match choice {
         KnowledgePairChoice::New => None,
         KnowledgePairChoice::Existing { id, replace } => {
@@ -121,6 +122,9 @@ pub(crate) fn grant_changed(
     account: AccountId,
     keys: bool,
 ) -> Result<()> {
+    if super::multi::active(tx)? {
+        return Ok(());
+    }
     tx.execute("UPDATE host_knowledge_libraries SET binding=NULL,bound_generation=NULL WHERE binding IS NOT NULL", &[])?;
     tx.execute(
         "UPDATE host_knowledge_agent SET key_request=NULL,key_reason=NULL,key_generation=NULL,key_state='none',key_sent_at=NULL,key_updated_at=$1,declared_epoch=NULL WHERE singleton",
@@ -146,6 +150,7 @@ pub(crate) fn apply_pair_choice(
     instance: &str,
     knowledge: bool,
 ) -> Result<()> {
+    super::multi::require_legacy(tx)?;
     let choice = tx
         .query_opt(
             "DELETE FROM host_knowledge_pair_choices WHERE pair=$1 RETURNING library",
@@ -189,6 +194,7 @@ pub(crate) fn apply_pair_choice(
 /// has no library choice, so it gets a new empty Agent library and a first key request at
 /// once, as a pairing does. Nothing waits for the next start.
 pub(crate) fn bind_manual_grant(tx: &mut Transaction<'_>) -> Result<()> {
+    super::multi::require_legacy(tx)?;
     let (generation, active) = generation(tx)?;
     if !active || bound(tx, generation)?.is_some() {
         return Ok(());
@@ -242,6 +248,7 @@ impl Store {
     pub fn knowledge_pair_libraries(&mut self, scope: &DeviceScope) -> Result<Vec<Library>> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {
+            super::multi::require_legacy(tx)?;
             Ok(libraries(tx, None)?
                 .into_iter()
                 .filter(|l| l.kind == LibraryKind::Agent)
@@ -252,6 +259,7 @@ impl Store {
     pub fn knowledge_agent(&mut self, scope: &DeviceScope) -> Result<AgentState> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {
+            super::multi::require_legacy(tx)?;
             let (generation, active) = generation(tx)?;
             let row = tx.query_one(
                 "SELECT access,key_state,key_updated_at FROM host_knowledge_agent WHERE singleton",
@@ -285,6 +293,7 @@ impl Store {
     ) -> Result<()> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {
+            super::multi::require_legacy(tx)?;
             if management_generation(scope, generation(tx)?.0) != expected {
                 return Err(CHANGED);
             }
@@ -298,6 +307,7 @@ impl Store {
     pub fn regenerate_agent_key(&mut self, scope: &DeviceScope, expected: &str) -> Result<()> {
         self.knowledge_enabled()?;
         self.with_device(scope, |tx| {
+            super::multi::require_legacy(tx)?;
             let (current, active) = generation(tx)?;
             if !active || management_generation(scope, current) != expected {
                 return Err(CHANGED);
@@ -327,6 +337,17 @@ impl Store {
             };
             for account in page {
                 let library = self.transaction(account, |tx| {
+                    if super::multi::active(tx)? {
+                        // The optional feature is installed after MA cutover. Reconcile
+                        // all retained Agents now, including offline and archived ones.
+                        for row in tx.query("SELECT id FROM ma_agents WHERE username_key IS NOT NULL", &[])? {
+                            super::multi::sync(tx, row.get(0), true)?;
+                        }
+                        for row in tx.query("SELECT library FROM ma_knowledge", &[])? {
+                            created.push((account, row.get(0)));
+                        }
+                        return Ok(None);
+                    }
                     let (generation, active) = generation(tx)?;
                     if !active {
                         return Ok(None);
@@ -380,6 +401,9 @@ impl Store {
             };
             for account in page {
                 if self.transaction(account, |tx| {
+                    if super::multi::active(tx)? {
+                        return Ok(false);
+                    }
                     let (generation, active) = generation(tx)?;
                     if !active || bound(tx, generation)?.is_none() {
                         return Ok(false);
@@ -411,6 +435,7 @@ impl Store {
         self.knowledge_enabled()?;
         let token = verifier(b"integration-token", token)?;
         self.grant_transaction(&token, |tx, account| {
+            super::multi::require_legacy(tx)?;
             let (generation, _, _) = grant(tx, &token)?;
             f(tx, account, generation)
         })
@@ -508,51 +533,21 @@ impl Store {
         candidate: &str,
     ) -> Result<Uuid> {
         self.agent_transaction(token, |tx, _, generation| {
-            let ctx_access: bool = tx.query_one("SELECT access FROM host_knowledge_agent WHERE singleton", &[])?.get(0);
-            let Some((_, binding)) = bound(tx, generation)? else { return Err(Error::Unauthorized) };
+            let ctx_access: bool = tx
+                .query_one(
+                    "SELECT access FROM host_knowledge_agent WHERE singleton",
+                    &[],
+                )?
+                .get(0);
+            let Some((_, binding)) = bound(tx, generation)? else {
+                return Err(Error::Unauthorized);
+            };
             if !ctx_access {
                 return Err(Error::Unauthorized);
             }
-            if let Some(row) = tx.query_opt("SELECT pending FROM host_knowledge_requests WHERE request=$1", &[&request])? {
-                return row.get::<_, Option<Uuid>>(0).ok_or(Error::Conflict("This request ID was already used"));
-            }
-            // The same ref and candidate staged again (for example a retried tool call with a
-            // new request ID) is the same item.
-            if let Some(row) = tx.query_opt(
-                "SELECT id FROM host_knowledge_pending WHERE library=$1 AND kind='conflict' AND reference=$2 AND candidate=$3 AND state IN ('open','draft')",
-                &[&library, &reference, &candidate],
-            )? {
-                let existing: Uuid = row.get(0);
-                let input = hash(b"stage-conflict", &[library.as_bytes(), reference.as_bytes(), base.as_bytes(), candidate.as_bytes()]);
-                tx.execute(
-                    "INSERT INTO host_knowledge_requests (request,library,input,pending,created_at) VALUES ($1,$2,$3,$4,$5)",
-                    &[&request, &library, &&input[..], &existing, &now()],
-                )?;
-                return Ok(existing);
-            }
-            let open: i64 = tx
-                .query_one("SELECT count(*) FROM host_knowledge_pending WHERE library=$1 AND kind='conflict' AND state IN ('open','draft')", &[&library])?
-                .get(0);
-            if open >= MAX_OPEN_CONFLICTS {
-                return Err(Error::Limit);
-            }
-            let time = now();
-            // In the global library the staged conflict replaces the open proposal for the same
-            // candidate; the owner resolves it in the conflict flow.
-            tx.execute(
-                "UPDATE host_knowledge_pending SET state='stale',updated_at=$4 WHERE library=$1 AND kind='proposal' AND reference=$2 AND candidate=$3 AND state IN ('open','draft')",
-                &[&library, &reference, &candidate, &time],
-            )?;
-            tx.execute(
-                "INSERT INTO host_knowledge_pending (id,library,kind,origin,binding,reference,base,candidate,created_at,updated_at) VALUES ($1,$2,'conflict','agent',$3,$4,$5,$6,$7,$7)",
-                &[&id, &library, &binding, &reference, &base, &candidate, &time],
-            )?;
-            let input = hash(b"stage-conflict", &[library.as_bytes(), reference.as_bytes(), base.as_bytes(), candidate.as_bytes()]);
-            tx.execute(
-                "INSERT INTO host_knowledge_requests (request,library,input,pending,created_at) VALUES ($1,$2,$3,$4,$5)",
-                &[&request, &library, &&input[..], &id, &time],
-            )?;
-            Ok(id)
+            stage_conflict(
+                tx, binding, request, id, library, reference, base, candidate,
+            )
         })
     }
 
@@ -563,6 +558,9 @@ impl Store {
         epoch: i64,
         generation: i64,
     ) -> Result<Option<KeyRequest>> {
+        if super::multi::active(tx)? {
+            return Ok(None);
+        }
         let time = now();
         let Some(row) = tx.query_opt(
             "UPDATE host_knowledge_agent SET key_sent_at=$1 WHERE singleton AND key_state='waiting' AND key_request IS NOT NULL AND key_generation=$2 AND declared_epoch=$3 AND (key_sent_at IS NULL OR key_sent_at<=$4) RETURNING key_request,key_reason",
@@ -623,6 +621,73 @@ impl Store {
             Ok(())
         })
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_conflict(
+    tx: &mut Transaction<'_>,
+    binding: Uuid,
+    request: Uuid,
+    id: Uuid,
+    library: Uuid,
+    reference: &str,
+    base: &str,
+    candidate: &str,
+) -> Result<Uuid> {
+    let input = hash(
+        b"stage-conflict",
+        &[
+            library.as_bytes(),
+            reference.as_bytes(),
+            base.as_bytes(),
+            candidate.as_bytes(),
+        ],
+    );
+    if let Some(row) = tx.query_opt(
+        "SELECT r.input,p.binding,p.id FROM host_knowledge_requests r
+         LEFT JOIN host_knowledge_pending p ON p.id=r.pending WHERE r.request=$1",
+        &[&request],
+    )? {
+        if row.get::<_, &[u8]>(0) != input || row.get::<_, Option<Uuid>>(1) != Some(binding) {
+            return Err(Error::Conflict("This request ID was already used"));
+        }
+        return Ok(row.get(2));
+    }
+    // The same ref and candidate staged again (for example a retried tool call with a
+    // new request ID) is the same item.
+    if let Some(row) = tx.query_opt(
+        "SELECT id FROM host_knowledge_pending WHERE library=$1 AND kind='conflict' AND reference=$2 AND candidate=$3 AND binding=$4 AND state IN ('open','draft')",
+        &[&library, &reference, &candidate, &binding],
+    )? {
+        let existing: Uuid = row.get(0);
+        tx.execute(
+            "INSERT INTO host_knowledge_requests (request,library,input,pending,created_at) VALUES ($1,$2,$3,$4,$5)",
+            &[&request, &library, &&input[..], &existing, &now()],
+        )?;
+        return Ok(existing);
+    }
+    let open: i64 = tx
+        .query_one("SELECT count(*) FROM host_knowledge_pending WHERE library=$1 AND kind='conflict' AND state IN ('open','draft')", &[&library])?
+        .get(0);
+    if open >= MAX_OPEN_CONFLICTS {
+        return Err(Error::Limit);
+    }
+    let time = now();
+    // In the global library the staged conflict replaces the open proposal for the same
+    // candidate; the owner resolves it in the conflict flow.
+    tx.execute(
+        "UPDATE host_knowledge_pending SET state='stale',updated_at=$4 WHERE library=$1 AND kind='proposal' AND reference=$2 AND candidate=$3 AND state IN ('open','draft')",
+        &[&library, &reference, &candidate, &time],
+    )?;
+    tx.execute(
+        "INSERT INTO host_knowledge_pending (id,library,kind,origin,binding,reference,base,candidate,created_at,updated_at) VALUES ($1,$2,'conflict','agent',$3,$4,$5,$6,$7,$7)",
+        &[&id, &library, &binding, &reference, &base, &candidate, &time],
+    )?;
+    tx.execute(
+        "INSERT INTO host_knowledge_requests (request,library,input,pending,created_at) VALUES ($1,$2,$3,$4,$5)",
+        &[&request, &library, &&input[..], &id, &time],
+    )?;
+    Ok(id)
 }
 
 fn check_proposal_capacity(

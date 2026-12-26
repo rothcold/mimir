@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 pub(crate) mod archive;
 pub(crate) mod inbox;
+pub(crate) mod multi_agent;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +45,7 @@ fn json_row(row: &rusqlite::Row<'_>) -> SqlResult<Value> {
     Ok(Value::Object(obj))
 }
 
+const EXPIRED_APPROVAL_REPLY: &str = "Expired approval reply. Not sent to Hermes.";
 const INTERRUPT: &str = "UPDATE turns SET state='unknown' WHERE state IN ('reserved','accepted')";
 pub fn init(db: &mut Connection) -> Result<()> {
     db.execute_batch("PRAGMA foreign_keys=ON")?;
@@ -63,7 +65,7 @@ pub fn init(db: &mut Connection) -> Result<()> {
         0 | 1 => {
             tx.execute(INTERRUPT, [])?;
         }
-        2..=9 => (),
+        2..=10 => (),
         _ => return Err(Error::Conflict("Unsupported history database version")),
     }
     if version < 3 {
@@ -105,14 +107,28 @@ pub fn init(db: &mut Connection) -> Result<()> {
         tx.execute_batch(include_str!("store/thread_activity.sql"))?;
         tx.pragma_update(None, "user_version", 9)?;
     }
-    // Old clients queued slash replies without the prompt ID. Never deliver those after an upgrade.
-    for row in rows(&tx, "SELECT id,text FROM turns WHERE state='queued'", [])? {
-        if super::approvals::is_control(row["text"].as_str().ok_or(rusqlite::Error::InvalidQuery)?)
-        {
-            tx.execute("UPDATE turns SET state='answered',answer='Expired approval reply. Not sent to Hermes.' WHERE id=?", [row["id"].as_str()])?;
-        }
+    if version < 10 {
+        multi_agent::migrate(&tx)?;
+        tx.pragma_update(None, "user_version", 10)?;
+    }
+    if !multi_agent::active(&tx)? {
+        expire_legacy_approvals(&tx)?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+fn expire_legacy_approvals(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    // Old clients queued slash replies without the prompt ID. Never deliver those after an upgrade.
+    for row in rows(tx, "SELECT id,text FROM turns WHERE state='queued'", [])? {
+        if super::approvals::is_control(row["text"].as_str().ok_or(rusqlite::Error::InvalidQuery)?)
+        {
+            tx.execute(
+                "UPDATE turns SET state='answered',answer=? WHERE id=?",
+                params![EXPIRED_APPROVAL_REPLY, row["id"].as_str()],
+            )?;
+        }
+    }
     Ok(())
 }
 pub fn interrupt(db: &Connection) -> Result<()> {
@@ -293,6 +309,7 @@ pub fn rename(db: &mut Connection, chat: &str, title: &str) -> Result<()> {
         return Err(Error::Missing);
     }
     super::thread_titles::cancel(&tx, chat)?;
+    tx.execute("DELETE FROM ma_title_jobs WHERE chat=?", [chat])?;
     tx.commit()?;
     Ok(())
 }
@@ -306,7 +323,12 @@ pub fn move_thread(db: &Connection, chat: &str, channel: &str) -> Result<()> {
 }
 pub fn category(db: &mut Connection, name: &str) -> Result<Value> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if count(&tx, "SELECT count(*) FROM channels", [])? >= 128 {
+    let id = insert_category(&tx, name)?;
+    tx.commit()?;
+    Ok(json!({"id":id}))
+}
+fn insert_category(tx: &rusqlite::Transaction<'_>, name: &str) -> Result<String> {
+    if count(tx, "SELECT count(*) FROM channels", [])? >= 128 {
         return Err(Error::Conflict("Category limit reached"));
     }
     let id = Uuid::new_v4().to_string();
@@ -317,8 +339,7 @@ pub fn category(db: &mut Connection, name: &str) -> Result<Value> {
     {
         return Err(Error::Conflict("Category name already exists"));
     }
-    tx.commit()?;
-    Ok(json!({"id":id}))
+    Ok(id)
 }
 fn check_new_thread(db: &Connection, chat: &str, cat: &str) -> Result<()> {
     if count(db, "SELECT count(*) FROM chats WHERE id=?", [chat])? > 0 {

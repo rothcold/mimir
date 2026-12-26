@@ -3,7 +3,7 @@ import Foundation
 extension Workspace {
     func draft(_ scope: DraftScope) -> Draft { drafts[scope] ?? Draft() }
     func awaitingReceipt(_ scope: DraftScope) -> Bool { pending[scope] != nil }
-    func discardPending(_ scope: DraftScope) { if !busy { pending[scope] = nil } }
+    func discardPending(_ scope: DraftScope) { if !busy { pending[scope] = nil; agents.pending[scope] = nil } }
 
     func setText(_ text: String, scope: DraftScope) {
         guard pending[scope] == nil else { return }
@@ -38,6 +38,7 @@ extension Workspace {
     func send(_ scope: DraftScope) async {
         let draft = draft(scope)
         guard draft.hasContent else { return }
+        if multiAgent { await sendAgentMessage(scope); return }
         if let choice = approvalCommand(draft.text) {
             guard case .thread(let chat) = scope, let id = draft.approval, draft.attachments.isEmpty,
                   updates.values.flatMap({ $0 }).contains(where: { $0.id == id && $0.choices.contains(choice) }) else {

@@ -11,6 +11,7 @@ struct MessageComposer: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var picker = false
     @State private var commands = false
+    @State private var agentPrompt: Workspace.AgentPrompt?
     @State private var unlock = false
     @State private var editorContentHeight: CGFloat = 0
     @FocusState private var focused: Bool
@@ -30,6 +31,9 @@ struct MessageComposer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
                     .padding(.top, 6)
+            }
+            if workspace.multiAgent {
+                AgentAddressBar(workspace: workspace, palette: palette, scope: scope, prompt: $agentPrompt)
             }
             editor
             if pending {
@@ -131,7 +135,10 @@ struct MessageComposer: View {
             Button { focused = false; picker = true } label: { MeridianIcon(systemName: "paperclip") }
                 .accessibilityLabel("Attach files")
                 .disabled(!editable || draft.attachments.count >= 8)
-            Button { focused = false; commands = true } label: { MeridianIcon(systemName: "command") }
+            Button {
+                if workspace.multiAgent { agentPrompt = agentPrompt == .commands ? nil : .commands }
+                else { focused = false; commands = true }
+            } label: { MeridianIcon(systemName: "command") }
                 .accessibilityLabel("Slash commands")
                 .disabled(!editable)
             if scenePhase == .active && !draft.attachments.isEmpty { attachmentMenu }
@@ -240,6 +247,8 @@ struct MessageComposer: View {
     }
 
     private func send() {
+        if workspace.multiAgent, let prompt = workspace.routingPrompt(scope) { agentPrompt = prompt; return }
+        agentPrompt = nil
         focused = false
         Task { await workspace.send(scope) }
     }

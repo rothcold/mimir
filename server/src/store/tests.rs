@@ -7,6 +7,7 @@ fn empty() -> Result<Connection> {
 }
 
 fn drop_message_times(db: &Connection) -> SqlResult<()> {
+    multi_agent::restore_v9(db)?;
     db.execute_batch(
         "ALTER TABLE chats DROP COLUMN activity_seq;
          ALTER TABLE turns DROP COLUMN sent_at;
@@ -357,7 +358,7 @@ fn version_three_adds_device_sessions_without_touching_workspace() -> Result<()>
          INSERT INTO notifications VALUES ('turn',0);",
     )?;
     init(&mut db)?;
-    assert_eq!(count(&db, "PRAGMA user_version", [])?, 9);
+    assert_eq!(count(&db, "PRAGMA user_version", [])?, 10);
     assert_eq!(count(&db, "SELECT count(*) FROM device_sessions", [])?, 0);
     assert_eq!(
         count(
@@ -400,7 +401,7 @@ fn version_four_migrates_move_and_preserves_original_enqueue_receipt_and_notific
     restore_v4_shape(&db)?;
     init(&mut db)?;
     init(&mut db)?;
-    assert_eq!(count(&db, "PRAGMA user_version", [])?, 9);
+    assert_eq!(count(&db, "PRAGMA user_version", [])?, 10);
     assert!(matches!(
         move_thread(&db, "missing", &to),
         Err(Error::Missing)
@@ -531,7 +532,7 @@ fn version_six_adds_independent_archive_flags_and_previews_without_creating_noti
     )?;
 
     init(&mut db)?;
-    assert_eq!(count(&db, "PRAGMA user_version", [])?, 9);
+    assert_eq!(count(&db, "PRAGMA user_version", [])?, 10);
     assert_eq!(history(&db, "chat")?, before);
     let directory = archive::directory(&db)?;
     assert_eq!(
@@ -562,6 +563,7 @@ fn version_six_adds_independent_archive_flags_and_previews_without_creating_noti
 #[test]
 fn thread_activity_upgrades_v8_and_moves_only_on_new_messages() -> Result<()> {
     let mut db = empty()?;
+    multi_agent::restore_v9(&db)?;
     db.execute_batch(
         "ALTER TABLE chats DROP COLUMN activity_seq;
          PRAGMA user_version=8;
@@ -576,7 +578,7 @@ fn thread_activity_upgrades_v8_and_moves_only_on_new_messages() -> Result<()> {
     let order = |db: &Connection| rows(db, "SELECT id FROM chats ORDER BY activity_seq DESC", []);
     for _ in 0..2 {
         init(&mut db)?;
-        assert_eq!(count(&db, "PRAGMA user_version", [])?, 9);
+        assert_eq!(count(&db, "PRAGMA user_version", [])?, 10);
         assert_eq!(
             json!(order(&db)?),
             json!([{"id":"c"},{"id":"e"},{"id":"d"},{"id":"a"},{"id":"b"}])

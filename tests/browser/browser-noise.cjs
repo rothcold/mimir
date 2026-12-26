@@ -311,6 +311,7 @@ async function checkOfficialBootstrapDenials(context, origin, pin) {
 }
 
 async function main() {
+	const multi = process.argv.includes("--multi-agent");
 	const dir = await mkdtemp(path.join(os.tmpdir(), "rothcold-browser-noise-"));
 	const children = [];
 	let browser;
@@ -329,6 +330,7 @@ async function main() {
 		const adapterToken = token();
 		const binary = process.env.ROTHCOLD_BROWSER_SERVER || path.join(root, "server/target/debug/rothcold-agent");
 		const env = { ROTHCOLD_DATA_DIR: path.join(dir, "workspace"), ROTHCOLD_NOISE_NATIVE_BIND: "127.0.0.1:0", ROTHCOLD_NOISE_WS_BIND: `127.0.0.1:${wsPort}`, ROTHCOLD_NOISE_WS_HOST: `127.0.0.1:${wsPort}`, ROTHCOLD_NOISE_WS_ORIGIN: origin, ROTHCOLD_AGENT_OWNER_TOKEN: owner, ROTHCOLD_AGENT_ADAPTER_TOKEN: adapterToken };
+		if (multi) Object.assign(env, { ROTHCOLD_MULTI_AGENT: "1", ROTHCOLD_MULTI_AGENT_BACKENDS: "hermes" });
 		const pin = execFileSync(binary, ["noise-pin"], { env, encoding: "utf8" }).trim();
 		assert.match(pin, /^[0-9a-f]{64}$/);
 		const server = spawn(binary, [], { env, stdio: ["ignore", "pipe", "inherit"] });
@@ -371,7 +373,7 @@ async function main() {
 		if (process.env.SHOTS) await mkdir(process.env.SHOTS, { recursive: true });
 		browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: [`--ignore-certificate-errors-spki-list=${spki}`] });
 		const primary = await browser.newContext({ viewport: { width: 1100, height: 820 }, colorScheme: "dark" });
-		await checkOfficialBootstrapDenials(primary, origin, pin);
+		if (!multi) await checkOfficialBootstrapDenials(primary, origin, pin);
 		const page = await primary.newPage();
 		await page.addInitScript(() => {
 			const revoke = URL.revokeObjectURL;
@@ -407,6 +409,12 @@ async function main() {
 		await page.getByLabel("Owner token").waitFor();
 		await screenshots(page, "noise-login");
 		await signIn(page, owner, "Primary Noise browser");
+		if (multi) {
+			await require("./noise-multi-agent.cjs")(page, adapter, screenshots);
+			assert.deepEqual(exceptions, []);
+			assert.deepEqual(violations, []);
+			return;
+		}
 		await page.getByRole("link", { name: "Settings", exact: true }).click();
 		await page.getByText("Primary Noise browser (this device)").waitFor();
 		await screenshots(page, "noise-settings");

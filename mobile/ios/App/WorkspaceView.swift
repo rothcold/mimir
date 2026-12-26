@@ -104,6 +104,7 @@ struct WorkspaceView: View {
                 .disabled(workspace.busy)
                 Spacer(minLength: 0)
                 if workspace.busy && !workspace.transferring { ProgressView().accessibilityLabel("Working") }
+                if workspace.multiAgent { AgentDirectoryButton(workspace: workspace, palette: palette, iconOnly: true) }
                 if workspace.knowledgeAvailable { topButton("Knowledge", icon: "books.vertical", panel: .knowledge) }
                 topButton("Inbox", icon: "tray", panel: .inbox)
                 topButton("Settings", icon: "gearshape", panel: .settings)

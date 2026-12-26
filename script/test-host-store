@@ -26,7 +26,9 @@ for attempt in $(seq 1 60); do
     if [ "$attempt" -eq 60 ]; then echo 'Disposable PostgreSQL did not start' >&2; exit 1; fi
     sleep 1
 done
-ROTHCOLD_HOST_TEST_PG_SOCKET="$scratch/socket" \
-    cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --test host-store-pg
-ROTHCOLD_HOST_TEST_PG_SOCKET="$scratch/socket" \
-    cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --lib
+export ROTHCOLD_HOST_TEST_PG_SOCKET="$scratch/socket"
+cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --test host-store-pg
+cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --lib
+export ROTHCOLD_MULTI_AGENT=1 ROTHCOLD_MULTI_AGENT_BACKENDS=hermes,open_claw,acp,open_ai_compatible
+cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --test host-store-pg multi_runtime:: -- --ignored
+cargo test --locked --manifest-path server/Cargo.toml -p rothcold-host-store --lib multi -- --ignored

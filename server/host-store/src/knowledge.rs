@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub mod agent;
 pub mod backup;
 mod git_names;
+pub mod multi;
 pub use git_names::GitTarget;
 pub(crate) use git_names::migrate_git_names;
 
@@ -606,6 +607,7 @@ impl Store {
         let token = crate::integration::verifier(b"integration-token", token)?;
         self.knowledge_enabled()?;
         self.grant_transaction(&token, |tx, account| {
+            multi::require_legacy(tx)?;
             let (generation, _, _) = crate::integration::grant(tx, &token)?;
             let access: bool = tx.query_one("SELECT access FROM host_knowledge_agent WHERE singleton", &[])?.get(0);
             let readable = tx
@@ -614,28 +616,7 @@ impl Store {
             if !access || !readable {
                 return Ok(AgentAttachment::Forbidden);
             }
-            let Some(mut files) = linked(tx, library, commit, path, Some(id))? else {
-                return Ok(AgentAttachment::NotIndexed);
-            };
-            let Some(file) = files.pop() else {
-                return Ok(AgentAttachment::Forbidden);
-            };
-            // Reserve once per authorized transfer, never for metadata shown in a document.
-            if usage == AttachmentAccess::Download {
-                if file.size > AGENT_FILE {
-                    return Err(Error::Limit);
-                }
-                let charged = tx.execute(
-                    "INSERT INTO rothcold_host.knowledge_downloads AS d (account,utc_day,bytes) VALUES ($1,$2,$3)
-                     ON CONFLICT (account) DO UPDATE SET utc_day=$2,bytes=CASE WHEN d.utc_day=$2 THEN d.bytes+$3 ELSE $3 END
-                     WHERE d.utc_day<$2 OR (d.utc_day=$2 AND d.bytes+$3 <= $4)",
-                    &[&account.as_uuid(), &(now() / 86400), &(file.size as i64), &AGENT_DAILY_BYTES],
-                )?;
-                if charged == 0 {
-                    return Err(Error::Limit);
-                }
-            }
-            Ok(AgentAttachment::Linked(file))
+            agent_attachment(tx, account, library, commit, path, id, usage)
         })
     }
 
@@ -768,12 +749,16 @@ impl Store {
     pub fn git_key(&mut self, key: &PublicKey) -> Result<Option<Uuid>> {
         self.knowledge_enabled()?;
         self.control(|tx| {
-            Ok(tx
-                .query_opt(
-                    "SELECT id FROM rothcold_host.knowledge_keys WHERE fingerprint=$1 AND algorithm=$2 AND blob=$3 AND revoked_at IS NULL",
-                    &[&&key.fingerprint[..], &key.algorithm, &key.blob],
-                )?
-                .map(|row| row.get(0)))
+            let Some(row) = tx.query_opt(
+                "SELECT id,account,owner FROM rothcold_host.knowledge_keys WHERE fingerprint=$1 AND algorithm=$2 AND blob=$3 AND revoked_at IS NULL",
+                &[&&key.fingerprint[..], &key.algorithm, &key.blob],
+            )? else { return Ok(None); };
+            let id = row.get(0);
+            if row.get::<_, &str>(2) == "agent" {
+                crate::workspaces::lock_workspace(tx, AccountId::from_database(row.get(1)))?;
+                if multi::active(tx)? && !multi::may_use_git(tx, id)? { return Ok(None); }
+            }
+            Ok(Some(id))
         })
     }
 
@@ -820,7 +805,7 @@ impl Store {
                     let Some(binding) = binding else {
                         return Ok(None);
                     };
-                    if !agent_may_use_git(tx, generation, binding)? {
+                    if !agent_may_use_git(tx, key, generation, binding)? {
                         return Ok(None);
                     }
                     if found.kind == LibraryKind::Agent && found.binding != Some(binding) {
@@ -891,6 +876,39 @@ fn pending(row: &postgres::Row) -> Result<Pending> {
     })
 }
 
+fn agent_attachment(
+    tx: &mut Transaction<'_>,
+    account: AccountId,
+    library: Uuid,
+    commit: &str,
+    path: &str,
+    id: Uuid,
+    usage: AttachmentAccess,
+) -> Result<AgentAttachment> {
+    let Some(mut files) = linked(tx, library, commit, path, Some(id))? else {
+        return Ok(AgentAttachment::NotIndexed);
+    };
+    let Some(file) = files.pop() else {
+        return Ok(AgentAttachment::Forbidden);
+    };
+    // Reserve once per authorized transfer, never for metadata shown in a document.
+    if usage == AttachmentAccess::Download {
+        if file.size > AGENT_FILE {
+            return Err(Error::Limit);
+        }
+        let charged = tx.execute(
+            "INSERT INTO rothcold_host.knowledge_downloads AS d (account,utc_day,bytes) VALUES ($1,$2,$3)
+             ON CONFLICT (account) DO UPDATE SET utc_day=$2,bytes=CASE WHEN d.utc_day=$2 THEN d.bytes+$3 ELSE $3 END
+             WHERE d.utc_day<$2 OR (d.utc_day=$2 AND d.bytes+$3 <= $4)",
+            &[&account.as_uuid(), &(now() / 86400), &(file.size as i64), &AGENT_DAILY_BYTES],
+        )?;
+        if charged == 0 {
+            return Err(Error::Limit);
+        }
+    }
+    Ok(AgentAttachment::Linked(file))
+}
+
 fn linked(
     tx: &mut Transaction<'_>,
     library: Uuid,
@@ -948,9 +966,13 @@ fn record_push(
 /// The Agent's knowledge access is enabled and its key belongs to the current grant.
 fn agent_may_use_git(
     tx: &mut Transaction<'_>,
+    key: Uuid,
     generation: Option<i64>,
     binding: Uuid,
 ) -> Result<bool> {
+    if multi::active(tx)? {
+        return multi::may_use_git(tx, key);
+    }
     Ok(tx
         .query_opt(
             "SELECT 1 FROM host_integration i, host_knowledge_agent a WHERE i.singleton AND a.singleton AND i.verifier IS NOT NULL AND i.generation=$1 AND a.access AND EXISTS (SELECT 1 FROM host_knowledge_libraries l WHERE l.binding=$2 AND l.bound_generation=i.generation)",
@@ -977,9 +999,10 @@ pub(crate) fn ensure_global(tx: &mut Transaction<'_>) -> Result<Uuid> {
 fn libraries(tx: &mut Transaction<'_>, only: Option<Uuid>) -> Result<Vec<Library>> {
     Ok(tx
         .query(
-            "SELECT l.id,l.kind,l.name,l.created_at,CASE WHEN i.verifier IS NOT NULL AND l.bound_generation=i.generation THEN l.binding END AS binding,
+            "SELECT l.id,l.kind,l.name,l.created_at,CASE WHEN (SELECT enabled=1 FROM ma_state WHERE singleton=1) THEN k.binding
+                         WHEN i.verifier IS NOT NULL AND l.bound_generation=i.generation THEN l.binding END AS binding,
                     a.username,l.git_name
-               FROM host_knowledge_libraries l, host_integration i, host_account a
+               FROM host_knowledge_libraries l LEFT JOIN ma_knowledge k ON k.library=l.id, host_integration i, host_account a
               WHERE i.singleton AND a.singleton AND ($1::uuid IS NULL OR l.id=$1)
               ORDER BY l.kind='agent', l.created_at, l.id",
             &[&only],

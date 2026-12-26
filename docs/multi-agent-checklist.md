@@ -1,6 +1,6 @@
 # Mimir v0.6.0 开发与验收清单
 
-依据 [PRD](multi-agent-prd.md)、[技术设计](multi-agent-design.md)、[Web](../designs/web.pen) 和 [iPhone](../designs/mobile.pen) 设计稿。以下全部是待交付项。设计文件、协议草案和示例数据不算功能通过。每项勾选时附提交、平台与版本、复现步骤、预期和实测结果、脱敏证据路径。失败写明阻塞项和复测结果。未覆盖与通过分开记录。
+依据 [PRD](multi-agent-prd.md)、[技术设计](multi-agent-design.md)、[Web](../designs/web.pen) 和 [iPhone](../designs/mobile.pen) 设计稿。开发验证记录见[运行手册](multi-agent-runbook.md)。未勾选表示该项尚未完成全部验收。设计文件、协议草案和示例数据不算功能通过。每项勾选时附提交、平台与版本、复现步骤、预期和实测结果、脱敏证据路径。失败写明阻塞项和复测结果。未覆盖与通过分开记录。
 
 ## 0. 先冻结契约
 

@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+sdk="$PWD/.tools/ma-dev/openclaw"
+if [[ ! -f "$sdk/node_modules/openclaw/openclaw.mjs" ]]; then
+  echo 'Install the pinned local SDK first (see openclaw-adapter/README.md).' >&2
+  exit 1
+fi
+node -e 'if (require(process.argv[1]).version !== "2026.12.21") throw Error("Unexpected OpenClaw version")' "$sdk/node_modules/openclaw/package.json"
+umask 077
+home=$(mktemp -d "$sdk/test.XXXXXXXX")
+tmp=$(mktemp -d /tmp/mimir-openclaw.XXXXXXXX)
+trap 'rm -rf "$home" "$tmp"' EXIT
+cp -R openclaw-adapter "$home/plugin"
+cp tests/openclaw/*.mjs "$home/"
+cd "$home"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+  -addext subjectAltName=IP:127.0.0.1 -keyout key.pem -out cert.pem 2>openssl.log
+env -i PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" HOME="$home" TMPDIR="$tmp" \
+  NODE_EXTRA_CA_CERTS="$home/cert.pem" OPENCLAW_STATE_DIR="$home/state" \
+  OPENCLAW_CONFIG_PATH="$home/config.json" OPENCLAW_NO_RESPAWN=1 OPENCLAW_DISABLE_BONJOUR=1 \
+  OPENCLAW_SKIP_UPDATE_CHECK=1 npm_config_offline=true node --test --test-concurrency=1 ./*.test.mjs

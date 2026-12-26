@@ -5,7 +5,10 @@ mod host_pg_schema;
 #[cfg(target_os = "linux")]
 #[path = "../host/host_runtime.rs"]
 mod host_runtime;
+mod multi_agent;
 mod noise_fixture_client;
+
+static LOCAL_ADAPTER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use futures_util::{SinkExt, StreamExt};
 use noise_fixture_client::{Client, parse_pin, send_raw};
@@ -59,8 +62,13 @@ fn pin(dir: &Path) -> Key {
 }
 
 fn server(dir: &Path) -> (Server, SocketAddr, SocketAddr) {
+    configured_server(dir, &[])
+}
+
+fn configured_server(dir: &Path, flags: &[(&str, &str)]) -> (Server, SocketAddr, SocketAddr) {
     let child = Command::new(BINARY)
         .env_clear()
+        .envs(flags.iter().copied())
         .env("ROTHCOLD_DATA_DIR", dir)
         .env("ROTHCOLD_AGENT_OWNER_TOKEN", OWNER)
         .env("ROTHCOLD_AGENT_ADAPTER_TOKEN", ADAPTER)
@@ -436,6 +444,7 @@ fn fixture_transfer_slots(addr: SocketAddr, pin: Key, credential: Key, dir: &Pat
 
 #[test]
 fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
+    let _port = LOCAL_ADAPTER.lock().expect("exclusive adapter port");
     let scratch = tempfile::tempdir().unwrap();
     let dir = scratch.path().join("workspace");
     let server_pin = pin(&dir);
@@ -910,7 +919,7 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
             .status
             .success()
     );
-    // Start a normal binary on the unchanged v2 fixture, not a hand-built v7 DB.
+    // Start a normal binary on the unchanged v2 fixture, not a hand-built v10 DB.
     drop(_restarted);
     let legacy = scratch.path().join("legacy");
     let legacy_pin = pin(&legacy);
@@ -932,5 +941,5 @@ fn normal_binary_serves_typed_noise_and_keeps_only_adapter_http() {
     let version: u32 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
 }

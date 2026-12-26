@@ -35,7 +35,7 @@ from gateway.session_context import (
 )
 from hermes_constants import get_hermes_home
 
-from . import knowledge
+from . import knowledge, multi_agent
 from .knowledge import USAGE_HINT as _KNOWLEDGE_HINT
 from .integration import FILE_LIMIT, HostedTransport, hosted_config
 from .pairing import PairStore, has_manual_config
@@ -79,6 +79,8 @@ class HostedClaim:
     connection: str
     final_attempted: bool = False
     processing_finished: bool = False
+    delivery: multi_agent.Delivery | None = None
+    session_key: str | None = None
 
 
 # The Gateway processing task and its callbacks inherit the actual admission's context.
@@ -147,7 +149,9 @@ def _paired_store():
 
 def ready():
     try:
-        if _paired_store() is None:
+        if multi_agent.enabled():
+            multi_agent.configuration()
+        elif _paired_store() is None:
             _connection_config()
     except (OSError, TypeError, ValueError):
         return False
@@ -156,6 +160,9 @@ def ready():
 
 def env_enablement():
     try:
+        if multi_agent.enabled():
+            multi_agent.configuration()
+            return {'local_owner': True, 'allowed_users': ['owner']}
         paired = _paired_store() is not None
         if not paired:
             _connection_config()
@@ -169,6 +176,18 @@ def env_enablement():
 
 async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None,
                           force_document=False, **kwargs):
+    if multi_agent.enabled():
+        if (thread_id or not isinstance(chat_id, str) or not multi_agent.SCOPED_CHAT.fullmatch(chat_id)
+                or not isinstance(message, str) or not 0 < len(message) <= RothcoldAgent.MAX_MESSAGE_LENGTH):
+            return {'error': 'Invalid scoped chat_id, nested thread or message length for Mimir'}
+        pid = str(uuid4())
+        try:
+            await multi_agent.standalone_push(chat_id, message, pid)
+        except (ClientError, TimeoutError):
+            return {'error': 'Mimir platform did not confirm delivery'}
+        except (OSError, TypeError, ValueError):
+            return {'error': 'Mimir adapter credentials are not configured'}
+        return {'success': True, 'platform': 'mimir', 'chat_id': chat_id, 'message_id': f'push:{pid}'}
     try:
         paired = _paired_store()
         if paired is None:
@@ -211,13 +230,14 @@ class RothcoldAgent(BasePlatformAdapter):
 
     @property
     def send_path_degraded(self):
-        return self._pairing is not None and not self._paired_confirmed
+        return (self._pairing is not None or self._multi is not None) and not self._paired_confirmed
 
     def __init__(self, config):
         super().__init__(config, Platform('mimir'))
         logging.getLogger('agent.turn_context').addFilter(_hide_mimir_preview)
         self.client = None
         self._hosted: HostedTransport | None = None
+        self._multi: multi_agent.MultiRuntime | None = None
         self._pairing: PairStore | None = None
         self._paired_confirmed = False
         self._connection: str | None = None
@@ -231,6 +251,13 @@ class RothcoldAgent(BasePlatformAdapter):
 
     async def connect(self, *, is_reconnect=False):
         try:
+            if multi_agent.enabled():
+                self._multi = multi_agent.MultiRuntime(self, multi_agent.configuration())
+                self.client = self._multi.client
+                self._workspace_loop = asyncio.get_running_loop()
+                self.worker = asyncio.create_task(self._multi.receive())
+                self._mark_connected()
+                return True
             self._pairing = _paired_store()
             if self._pairing is None:
                 hosted, token = _connection_config()
@@ -266,6 +293,7 @@ class RothcoldAgent(BasePlatformAdapter):
         self._hosted_claims.clear()
         self._connection = None
         self._hosted = None
+        self._multi = None
         self._pairing = None
         self._paired_confirmed = False
         self._workspace_turns.clear()
@@ -274,7 +302,7 @@ class RothcoldAgent(BasePlatformAdapter):
 
     async def post(self, route, data):
         client = self.client
-        if client is None:
+        if client is None or self._multi is not None:
             raise ClientError('Adapter disconnected')
         if self._hosted is not None:
             return await self._hosted.post(route, data, self._connection)
@@ -283,7 +311,7 @@ class RothcoldAgent(BasePlatformAdapter):
             return await response.json()
 
     def _live_hosted_claim(self, chat, turn=None, *, claim=None):
-        if self._hosted is None:
+        if self._hosted is None and self._multi is None:
             return None
         claim = claim or _hosted_delivery.get()
         if claim is None:
@@ -292,7 +320,8 @@ class RothcoldAgent(BasePlatformAdapter):
                 claim = self._hosted_claims.get(event.message_id)
         if (claim is None or claim.chat != str(chat) or (turn is not None and claim.turn != str(turn))
                 or self._hosted_claims.get(claim.turn) is not claim or claim.processing_finished
-                or claim.final_attempted):
+                or claim.final_attempted
+                or (claim.delivery and (not self._multi or self._multi.current is not claim.delivery.binding))):
             return None
         return claim
 
@@ -301,6 +330,21 @@ class RothcoldAgent(BasePlatformAdapter):
         return claim if claim is not None and claim.chat == str(chat) else None
 
     async def _claim_post(self, route, data, *, claim):
+        if self._multi is not None:
+            if (not claim or not claim.delivery or self._hosted_claims.get(claim.turn) is not claim
+                    or claim.chat != data['chat'] or claim.final_attempted):
+                raise ClientError('Mimir multi claim expired')
+            if route == 'update' and self._live_hosted_claim(claim.chat, claim=claim) is claim:
+                return await claim.delivery.call('update', id=data['id'], text=data['text'])
+            if route != 'final' or claim.turn != data['id']:
+                raise ClientError('Invalid Mimir multi delivery')
+            claim.final_attempted = True
+            try:
+                return await claim.delivery.call('finish', expect=('finished',),
+                                                 result={'kind': 'reply', 'text': data['text'], 'delegation': None})
+            finally:
+                if claim.processing_finished and self._hosted_claims.get(claim.turn) is claim:
+                    self._hosted_claims.pop(claim.turn)
         if self._hosted is None:
             if claim is not None or _hosted_delivery.get() is not None:
                 raise ClientError('Mimir integration claim expired')
@@ -330,7 +374,7 @@ class RothcoldAgent(BasePlatformAdapter):
         if self._avatar is not None and self._avatar[0] == key:
             return self._avatar[1]
         client = self.client
-        if client is None:
+        if client is None or self._multi is not None:
             raise ClientError('Adapter disconnected')
         headers = {'X-Rothcold-Filename': quote(filename), 'Content-Type': mime}
         request = (self._hosted.request('POST', 'avatar', data=data, headers=headers, connection=self._connection)
@@ -369,6 +413,12 @@ class RothcoldAgent(BasePlatformAdapter):
             log.warning('Mimir did not confirm Hermes profile sync')
 
     async def _download_attachment(self, attachment_id, size):
+        if self._multi is not None:
+            claim = _hosted_delivery.get()
+            if (claim is None or claim.delivery is None
+                    or self._live_hosted_claim(claim.chat, claim=claim) is not claim):
+                raise ClientError('Missing live Mimir attachment claim')
+            return await claim.delivery.attachment(attachment_id, size)
         client = self.client
         if client is None:
             raise ClientError('Adapter disconnected')
@@ -510,6 +560,49 @@ class RothcoldAgent(BasePlatformAdapter):
                     await asyncio.sleep(4)
                 await asyncio.sleep(1)
 
+    async def dispatch_multi(self, delivery, text, context, attachments, summary, *, workspace_allowed):
+        binding = delivery.binding
+        chat = binding.prefix + delivery.chat
+        rid = binding.prefix + delivery.delivery
+        if rid in self._hosted_claims:
+            return
+        event = self.claim_event(chat, rid, text, 'Mimir')
+        if binding.config.origin.scheme == 'https' and knowledge.key_store(binding.config).is_enabled():
+            context = _KNOWLEDGE_HINT + ('\n' + context if context else '')
+        event.channel_prompt = context
+        event.allow_gateway_control = not summary and text.lstrip().startswith('/')
+        key = self._event_session_key(event)
+        claim = self._hosted_claims[rid] = HostedClaim(chat, rid, binding.connection,
+                                                      delivery=delivery, session_key=key)
+        token = _hosted_delivery.set(claim)
+        workspace = task = None
+        try:
+            try:
+                await self._stage_media(attachments, event)
+            except (ClientError, TimeoutError, ValueError, OSError, KeyError, TypeError):
+                # No Gateway input has run. Do not silently submit an incomplete message.
+                claim.final_attempted = True
+                await delivery.call('finish', result={'kind': 'failed'}, expect=('finished',))
+                return
+            # Server admission has succeeded. Tools must also wait for Gateway acceptance.
+            if workspace_allowed:
+                workspace = self._workspace_turns[rid] = WorkspaceTurn(self, event, None, claim=claim)
+            if await self.dispatch(event) is True:
+                task = self._session_tasks.get(key)
+                if task is not None:
+                    if workspace is not None:
+                        workspace.task = task
+                    task.add_done_callback(lambda _: self._forget_turn(rid, claim, workspace))
+            elif not claim.final_attempted:
+                claim.final_attempted = True
+                await delivery.call('finish', result={'kind': 'failed'}, expect=('finished',))
+        finally:
+            if workspace is not None:
+                workspace.admitted.set_result(task is not None)
+            _hosted_delivery.reset(token)
+            if task is None:
+                self._forget_turn(rid, claim, workspace)
+
     async def admit(self, row, connection=None):
         chat, rid = row['chat'], row['id']
         claim = None
@@ -626,7 +719,8 @@ class RothcoldAgent(BasePlatformAdapter):
         if previous is not None:
             await asyncio.wait({previous})
         claim = _hosted_delivery.get()
-        if claim is not None and claim.connection != self._connection:
+        if claim is not None and ((claim.delivery and self._live_hosted_claim(claim.chat, claim=claim) is not claim)
+                                  or (not claim.delivery and claim.connection != self._connection)):
             raise ClientError('Mimir integration claim expired before delivery')
         await self.handle_message(event)
         return getattr(event, '_gateway_accepted', False)
@@ -634,6 +728,8 @@ class RothcoldAgent(BasePlatformAdapter):
     async def _send_exec_approval_prompt(self, prompt):
         if not prompt.request_id or not prompt.session_key or (prompt.metadata or {}).get('thread_id'):
             return SendResult(success=False, error='Missing scoped approval request')
+        if self._multi is not None:
+            return self._multi.prompt(prompt, self._live_hosted_claim(prompt.chat_id))
         key = str(uuid4())
         commands = {'once': '/approve', 'session': '/approve session', 'deny': '/deny'}
         offered = [commands[c] for c in prompt.choices if c in commands]
@@ -699,15 +795,17 @@ class RothcoldAgent(BasePlatformAdapter):
 
     def _unconfirmed_send(self, operation):
         error = f'Mimir platform did not confirm {operation}'
-        if self._hosted is not None:
+        if self._hosted is not None or self._multi is not None:
             # The pinned Gateway treats a lost/timed-out receipt as terminal,
             # unlike generic failures that trigger a second, plain-text send.
             error += ' (receipt timed out or was not received)'
         return SendResult(success=False, error=error)
 
     async def _post_update(self, chat_id, turn_id, update_id, kind, content, *, claim=None):
+        if self._multi is not None and (len(content) > 4000 or '\0' in content):
+            return SendResult(success=False, error='Unsupported Mimir activity')
         payload = {'chat': str(chat_id), 'id': update_id, 'kind': kind, 'text': content}
-        if self._hosted is not None:
+        if self._hosted is not None or self._multi is not None:
             claim = self._live_hosted_claim(chat_id, turn_id, claim=claim)
             if claim is None:
                 return None
@@ -728,7 +826,9 @@ class RothcoldAgent(BasePlatformAdapter):
         meta = metadata or {}
         if (self.client and message_id and not meta.get('thread_id')
                 and isinstance(content, str) and 0 < len(content) <= self.MAX_MESSAGE_LENGTH):
-            result = await self._post_update(chat_id, None, str(message_id), 'progress', content)
+            # v2 activity IDs are immutable; a progress edit appends a new step.
+            update_id = str(uuid4()) if self._multi is not None else str(message_id)
+            result = await self._post_update(chat_id, None, update_id, 'progress', content)
             if result is not None:
                 return result
         return SendResult(success=False, error='Unsupported progress edit')
@@ -750,9 +850,12 @@ class RothcoldAgent(BasePlatformAdapter):
         try:
             claim = _hosted_delivery.get()
             if claim is not None and (self._live_hosted_claim(claim.chat, claim=claim) is not claim
-                                      or claim.connection != self._connection):
+                                      or (not claim.delivery and claim.connection != self._connection)):
                 raise ClientError('Mimir integration claim expired')
-            await self.post('push', {'chat': str(chat_id), 'id': pid, 'text': content})
+            if self._multi is not None:
+                await self._multi.push(str(chat_id), content, pid)
+            else:
+                await self.post('push', {'chat': str(chat_id), 'id': pid, 'text': content})
         except (ClientError, TimeoutError):
             return self._unconfirmed_send('delivery')
         return SendResult(success=True, message_id=f'push:{pid}')
@@ -779,7 +882,7 @@ class RothcoldAgent(BasePlatformAdapter):
             result = await self._post_update(chat_id, None, str(uuid4()), 'progress', content)
             if result is not None:
                 return result
-            if self._hosted is None:
+            if self._hosted is None and self._multi is None:
                 return await self._post_push(chat_id, content)
             # The pinned Gateway recovers deferred finals as unmarked sends,
             # indistinguishable from a bare home-channel message. Never relabel these as pushes.

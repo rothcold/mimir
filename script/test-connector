@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+python=${MIMIR_CONNECTOR_PYTHON:-python3.14}
+"$python" -I -B -S -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 14) else "Use Python 3.14")'
+exec "$python" -I -B -S -m unittest discover -s tests/connector -v

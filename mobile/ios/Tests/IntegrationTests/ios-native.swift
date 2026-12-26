@@ -6,12 +6,17 @@ struct CheckFailed: Error, CustomStringConvertible { let description: String }
 
 @main struct IOSNoiseHarness {
     static func main() async throws {
+        if CommandLine.arguments.dropFirst() == ["--multi-agent"] {
+            try multiAgentVectors()
+            return
+        }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--onboarding" {
             try await runOnboarding(root: URL(filePath: CommandLine.arguments[2]))
             return
         }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--hosted" {
             try onboardingVectors()
+            try multiAgentVectors()
             try await knowledgeUnitTests()
             try await runHosted(executable: CommandLine.arguments[2])
             return

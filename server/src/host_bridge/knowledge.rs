@@ -1,6 +1,12 @@
-//! `/integration/v1/knowledge` (contract D6): the Agent reads with its integration token only.
-//! No connection or claim is required, so background workers can read; revoking knowledge
-//! access returns `disabled` and a rotated or disconnected grant is 401.
+//! Hosted Knowledge (D6). POST JSON to `/integration/v2/knowledge` or
+//! `/integration/v2/knowledge/attachment` on the dedicated HTTPS ingress.
+//! Require exact Host, no Origin/query, `Content-Type: application/json`, and
+//! `Authorization: Bearer <current v2 integration token>`. No claim, device,
+//! connection-only authority or v1 fallback. Background reads and staging need
+//! only the token. `hello` advertising `knowledge_v1` also needs the current
+//! `X-Rothcold-Connection` to obtain `request_id`; `register_key` requires it.
+//! Both the approved and currently negotiated Knowledge capability and a live
+//! user grant are required. A disconnected or replaced token is unauthorized.
 use super::{Bridge, CONNECTION, Failure, one, read_body, secret, token};
 use crate::{
     host_state::HostedError,
@@ -11,9 +17,10 @@ use crate::{
     },
 };
 use axum::{
-    Json,
+    Json, Router,
     extract::{Request, State},
     http::{StatusCode, header},
+    routing::post,
 };
 use rothcold_host_store::knowledge::{
     AgentAttachment, AttachmentAccess, KeyOwner, agent::AgentContext, agent::Registered,
@@ -23,6 +30,35 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Api {
+    Legacy,
+    Multi,
+}
+
+pub(super) fn multi_routes(router: Router<Bridge>) -> Router<Bridge> {
+    router
+        .route(
+            "/integration/v2/knowledge",
+            post(|State(state), req| command(state, req, Api::Multi)),
+        )
+        .route(
+            "/integration/v2/knowledge/attachment",
+            post(|State(state), req| download(state, req, Api::Multi)),
+        )
+}
+
+fn require_json(req: &Request) -> Result<(), Failure> {
+    if one(req.headers(), &header::CONTENT_TYPE)
+        .and_then(|s| s.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
+    {
+        Ok(())
+    } else {
+        Err(Failure(StatusCode::UNSUPPORTED_MEDIA_TYPE))
+    }
+}
 
 const REQUEST_LIMIT: usize = 64 * 1024;
 const PAGE: usize = 200;
@@ -85,8 +121,19 @@ pub(super) async fn attachment(
     State(state): State<Bridge>,
     req: Request,
 ) -> Result<axum::response::Response, Failure> {
+    download(state, req, Api::Legacy).await
+}
+
+async fn download(
+    state: Bridge,
+    req: Request,
+    api: Api,
+) -> Result<axum::response::Response, Failure> {
     use axum::response::IntoResponse;
     let token = token(req.headers())?;
+    if api == Api::Multi {
+        require_json(&req)?;
+    }
     let _permit = state
         .downloads
         .try_acquire()
@@ -100,25 +147,32 @@ pub(super) async fn attachment(
     };
     let input: AttachmentRequest = serde_json::from_slice(&body)
         .map_err(|_| HostedError::Invalid("Invalid knowledge request"))?;
-    let ctx = {
-        let token = token.clone();
-        state
-            .host
-            .run(move |host| host.store().knowledge_agent_context(&token))
-            .await?
+    let agent = Agent {
+        state: &state,
+        knowledge,
+        token,
+        api,
     };
-    if !ctx.access {
+    let Some(ctx) = agent.context().await? else {
         return deny(StatusCode::FORBIDDEN, "disabled");
-    }
-    let repo = knowledge.repo(ctx.account.as_uuid(), input.library);
+    };
+    let Some(Readable { repo, .. }) = agent.readable(&ctx, &input.library.to_string()) else {
+        return deny(StatusCode::FORBIDDEN, "forbidden");
+    };
     let Ok(Some(head)) = repo.head().await else {
         return deny(StatusCode::FORBIDDEN, "forbidden");
     };
     let (library, path, id, commit) = (input.library, input.path, input.id, head.to_string());
+    let token = agent.token.clone();
     let download = state
         .host
         .run(move |host| {
-            let link = host.store().knowledge_agent_attachment(
+            let attachment = match api {
+                Api::Legacy => rothcold_host_store::Store::knowledge_agent_attachment,
+                Api::Multi => rothcold_host_store::Store::multi_knowledge_attachment,
+            };
+            let link = attachment(
+                host.store(),
                 &token,
                 library,
                 &commit,
@@ -144,6 +198,7 @@ pub(super) async fn attachment(
     if bytes.len() as u64 != attachment.size {
         return Err(HostedError::Storage.into());
     }
+    agent.recheck(&ctx).await?;
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
     let content_type = attachment.mime.parse().map_err(|_| HostedError::Storage)?;
@@ -170,16 +225,15 @@ pub(super) async fn knowledge(
     State(state): State<Bridge>,
     req: Request,
 ) -> Result<Json<Value>, Failure> {
+    command(state, req, Api::Legacy).await
+}
+
+async fn command(state: Bridge, req: Request, api: Api) -> Result<Json<Value>, Failure> {
     let token = token(req.headers())?;
     let connection = one(req.headers(), &CONNECTION)
         .filter(|c| secret(c))
         .map(str::to_owned);
-    let json = one(req.headers(), &header::CONTENT_TYPE)
-        .and_then(|s| s.split(';').next())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
-    if !json {
-        return Err(Failure(StatusCode::UNSUPPORTED_MEDIA_TYPE));
-    }
+    require_json(&req)?;
     let _permit = state
         .bodies
         .try_acquire()
@@ -194,8 +248,11 @@ pub(super) async fn knowledge(
         state: &state,
         knowledge,
         token,
+        api,
     };
-    if let Op::Hello { features } = op {
+    if api == Api::Legacy
+        && let Op::Hello { features } = &op
+    {
         let declared = features.iter().any(|f| f == "knowledge_v1");
         let connection = connection.filter(|_| declared);
         let token = agent.token.clone();
@@ -205,12 +262,29 @@ pub(super) async fn knowledge(
             .await?;
         return Ok(Json(agent.hello(&ctx)));
     }
-    let ctx = agent.context().await?;
-    if !ctx.access {
+    let Some(ctx) = agent.context().await? else {
         return Ok(status("disabled"));
-    }
-    Ok(Json(match op {
-        Op::Hello { .. } => return Err(HostedError::Storage.into()),
+    };
+    let answer = match op {
+        Op::Hello { features } => {
+            let mut result = agent.hello(&ctx);
+            if let Some(connection) =
+                connection.filter(|_| features.iter().any(|f| f == "knowledge_v1"))
+            {
+                let token = agent.token.clone();
+                if let Some(request) = state
+                    .host
+                    .run(move |host| {
+                        host.store()
+                            .multi_knowledge_key_request(&token, &connection)
+                    })
+                    .await?
+                {
+                    result["request_id"] = json!(request);
+                }
+            }
+            result
+        }
         Op::Libraries {} => agent.libraries(&ctx).await?,
         Op::List {
             library,
@@ -239,7 +313,7 @@ pub(super) async fn knowledge(
         Op::RegisterKey {
             request_id,
             public_key,
-        } => agent.register(request_id, &public_key).await?,
+        } => agent.register(request_id, &public_key, connection).await?,
         Op::StageConflict {
             request_id,
             library,
@@ -250,13 +324,16 @@ pub(super) async fn knowledge(
                 .stage(&ctx, request_id, &library, &reference, &base)
                 .await?
         }
-    }))
+    };
+    agent.recheck(&ctx).await?;
+    Ok(Json(answer))
 }
 
 struct Agent<'a> {
     state: &'a Bridge,
     knowledge: Arc<Knowledge>,
     token: String,
+    api: Api,
 }
 
 /// A library this Agent may read, or `None` (reported as `forbidden`).
@@ -267,12 +344,43 @@ struct Readable {
 }
 
 impl Agent<'_> {
-    async fn context(&self) -> Result<AgentContext, HostedError> {
+    async fn context(&self) -> Result<Option<AgentContext>, HostedError> {
         let token = self.token.clone();
+        let api = self.api;
         self.state
             .host
-            .run(move |host| host.store().knowledge_agent_context(&token))
+            .run(move |host| {
+                let store = host.store();
+                let ctx = match api {
+                    Api::Legacy => store.knowledge_agent_context(&token)?,
+                    Api::Multi => match store.multi_knowledge_context(&token) {
+                        Err(HostedError::Unauthorized) => {
+                            // Only a valid current token can distinguish disabled access.
+                            store.multi_scope(&token)?;
+                            return Ok(None);
+                        }
+                        other => other?,
+                    },
+                };
+                Ok(ctx.access.then_some(ctx))
+            })
             .await
+    }
+
+    // Repository work runs outside the workspace lock. Do not release the result
+    // if the grant changed while reading Git or loading a linked file.
+    async fn recheck(&self, ctx: &AgentContext) -> Result<(), HostedError> {
+        if self.api == Api::Multi
+            && !self.context().await?.is_some_and(|current| {
+                current.account == ctx.account
+                    && current.generation == ctx.generation
+                    && current.access_epoch == ctx.access_epoch
+                    && current.library == ctx.library
+            })
+        {
+            return Err(HostedError::Unauthorized);
+        }
+        Ok(())
     }
 
     fn hello(&self, ctx: &AgentContext) -> Value {
@@ -587,11 +695,17 @@ impl Agent<'_> {
             let token = self.token.clone();
             let (library_id, commit_id, file_path) =
                 (library.id, commit.to_string(), path.to_owned());
+            let api = self.api;
             let linked = self
                 .state
                 .host
                 .run(move |host| {
-                    host.store().knowledge_agent_attachment(
+                    let attachment = match api {
+                        Api::Legacy => rothcold_host_store::Store::knowledge_agent_attachment,
+                        Api::Multi => rothcold_host_store::Store::multi_knowledge_attachment,
+                    };
+                    attachment(
+                        host.store(),
                         &token,
                         library_id,
                         &commit_id,
@@ -627,17 +741,31 @@ impl Agent<'_> {
         )
     }
 
-    async fn register(&self, request: Uuid, public_key: &str) -> Result<Value, HostedError> {
+    async fn register(
+        &self,
+        request: Uuid,
+        public_key: &str,
+        connection: Option<String>,
+    ) -> Result<Value, HostedError> {
         let key = match parse_public_key(public_key, KeyOwner::Agent) {
             Ok(key) => key,
             Err(_) => return Ok(json!({"status": "limit", "rule": "ssh-ed25519 public key only"})),
         };
         let token = self.token.clone();
         let display = key.display_fingerprint();
+        let api = self.api;
         match self
             .state
             .host
-            .run(move |host| host.store().register_agent_key(&token, request, &key))
+            .run(move |host| match api {
+                Api::Legacy => host.store().register_agent_key(&token, request, &key),
+                Api::Multi => host.store().multi_register_agent_key(
+                    &token,
+                    connection.as_deref().ok_or(HostedError::Unauthorized)?,
+                    request,
+                    &key,
+                ),
+            })
             .await?
         {
             Registered::Fingerprint(_) => Ok(json!({"status": "ok", "fingerprint": display})),
@@ -681,7 +809,7 @@ impl Agent<'_> {
             .map_err(|_| HostedError::Storage)?;
         let Some(candidate) = library
             .repo
-            .resolve(reference)
+            .resolve_branch(reference)
             .await
             .map_err(|_| HostedError::Storage)?
         else {
@@ -724,13 +852,18 @@ impl Agent<'_> {
             base.to_string(),
             candidate.to_string(),
         );
+        let api = self.api;
+        let epoch = ctx.access_epoch;
         let stored = self
             .state
             .host
-            .run(move |host| {
-                host.store().stage_agent_conflict(
+            .run(move |host| match api {
+                Api::Legacy => host.store().stage_agent_conflict(
                     &token, request, pending, library_id, &reference, &base, &candidate,
-                )
+                ),
+                Api::Multi => host.store().multi_stage_agent_conflict(
+                    &token, epoch, request, pending, library_id, &reference, &base, &candidate,
+                ),
             })
             .await;
         if !matches!(stored, Ok(id) if id == pending) {
@@ -747,3 +880,6 @@ impl Agent<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

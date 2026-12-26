@@ -136,6 +136,7 @@ extension Workspace {
             await use(quiet: true) { try await sendSeen($0) }
         }
         guard lastRefresh.duration(to: .now) >= .seconds(5) else { return }
+        if multiAgent { await use(quiet: true) { try await refreshWorkspace($0) }; return }
         switch panel {
         case .thread, .inbox:
             await use(quiet: true) { try await refreshWorkspace($0) }
@@ -171,13 +172,17 @@ extension Workspace {
     private func sendSeen(_ api: NativeAPI) async throws {
         guard case .thread(let chat) = panel else { return }
         for id in Array(seen) where seen.contains(id) {
-            try await api.perform(.readReply(chat: chat, id: id))
+            if multiAgent {
+                guard historyVerified, !historySuspended, agents.timeline.entries.contains(where: { $0.notifiable && $0.id == id }) else { continue }
+                try await api.agentPerform(.read(chat: chat, delivery: id))
+            } else { try await api.perform(.readReply(chat: chat, id: id)) }
             marked.insert(id)
             seen.remove(id)
         }
     }
 
     func refreshWorkspace(_ api: NativeAPI) async throws {
+        if multiAgent { try await refreshPanel(api); return }
         if usesHistoryWindow, case .thread = panel {
             try await refreshPanel(api)
             directory = try await api.directory()
@@ -189,6 +194,16 @@ extension Workspace {
 
     private func refreshPanel(_ api: NativeAPI) async throws {
         defer { lastRefresh = .now }
+        if multiAgent {
+            try await refreshAgents(api)
+            switch panel {
+            case .thread, .inbox: try await refreshAgentPanel(api); return
+            case .directory, .category:
+                try await loadProfileAvatars(api)
+                return
+            default: break
+            }
+        }
         switch panel {
         case .thread(let chat):
             let generation = historyGeneration
@@ -209,7 +224,7 @@ extension Workspace {
             inbox = fetched
         case .settings:
             try await refreshProfile(api)
-            backends = try await api.backends()
+            if !multiAgent { backends = try await api.backends() }
             devices = try await api.devices()
             if isOfficialSession && supports(.hostedAccountMetadataV1) { onboarding.accountEmail = try await api.accountEmail() }
             if invitesRequired { onboarding.invites = try await api.invites() }
