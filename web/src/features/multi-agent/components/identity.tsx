@@ -31,15 +31,26 @@ export function status(a: Agent) {
 	return a.backend ? (a.online ? "Online" : "Offline") : "Not connected";
 }
 export function Identity({ agent: a }: { agent: Agent }) {
+	const dotClass =
+		a.status === "deleted"
+			? "ma-dot ma-dot-deleted"
+			: a.status === "active" && a.backend && a.online
+				? "ma-dot ma-dot-online"
+				: "ma-dot";
 	return (
 		<span className="ma-identity">
 			<AvatarMark agent={a} />
 			<span>
 				<strong>{a.display_name}</strong> @{a.username}
-				<small>
-					{a.backend && `${backendNames[a.backend]} · `}
-					{status(a)}
-					{a.backend && !a.features.includes("decide") && " · Mention only"}
+				<small className="ma-meta">
+					{a.backend && <span>{backendNames[a.backend]}</span>}
+					<span className="ma-presence">
+						<span aria-hidden="true" className={dotClass} />
+						{status(a)}
+					</span>
+					{a.backend && !a.features.includes("decide") && (
+						<span className="ma-pill">Mention only</span>
+					)}
 				</small>
 			</span>
 		</span>

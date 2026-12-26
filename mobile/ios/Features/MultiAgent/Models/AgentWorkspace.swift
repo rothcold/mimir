@@ -50,6 +50,7 @@ struct AgentWorkspace {
     var pairProgress: AgentPairStatus?
     var bioNotice: String?
     var knowledgeNotice: String?
+    var promptOpen = false
 
     func agent(_ id: String?) -> WorkspaceAgent? { roster.first { $0.id == id } }
     func chat(_ id: String) -> AgentConversation? { conversations.first { $0.id == id } }

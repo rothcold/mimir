@@ -104,8 +104,6 @@ struct WorkspaceView: View {
                 .disabled(workspace.busy)
                 Spacer(minLength: 0)
                 if workspace.busy && !workspace.transferring { ProgressView().accessibilityLabel("Working") }
-                if workspace.multiAgent { AgentDirectoryButton(workspace: workspace, palette: palette, iconOnly: true) }
-                if workspace.knowledgeAvailable { topButton("Knowledge", icon: "books.vertical", panel: .knowledge) }
                 topButton("Inbox", icon: "tray", panel: .inbox)
                 topButton("Settings", icon: "gearshape", panel: .settings)
             } else {
@@ -194,6 +192,12 @@ private extension WorkspaceView {
             CategoryView(workspace: workspace, palette: palette, id: id, isCurrent: isCurrent,
                          returnPosition: categoryReturns[id], rememberPosition: { categoryReturns[id] = $0 },
                          back: { goBack(from: panel) }, edgeBack: { trackBack($0, from: panel) }) { feedback }
+        case .agents:
+            AgentsPane(workspace: workspace, palette: palette,
+                       back: { goBack(from: panel) }, edgeBack: { trackBack($0, from: panel) }) { feedback }
+        case .agent(let id):
+            AgentDetailPane(workspace: workspace, palette: palette, id: id,
+                            back: { goBack(from: panel) }, edgeBack: { trackBack($0, from: panel) }) { feedback }
         case .settings:
             ScrollViewReader { proxy in
                 scrollingPane {

@@ -25,40 +25,45 @@ struct MessageComposer: View {
     private var canSend: Bool { !workspace.busy && draft.hasContent }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if pending {
-                InstrumentLabel(text: "Draft recovery", palette: palette, foreground: palette.warning)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 6)
-            }
+        VStack(spacing: MeridianSize.space2) {
             if workspace.multiAgent {
-                AgentAddressBar(workspace: workspace, palette: palette, scope: scope, prompt: $agentPrompt)
+                AgentCandidateOverlay(workspace: workspace, palette: palette, scope: scope, prompt: $agentPrompt)
             }
-            editor
-            if pending {
-                HStack {
-                    Text("No send receipt. Retry the same message or unlock after checking whether it was queued.")
-                        .font(.footnote).foregroundStyle(palette.mutedForeground)
+            VStack(spacing: 0) {
+                if pending {
+                    InstrumentLabel(text: "Draft recovery", palette: palette, foreground: palette.warning)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if scenePhase == .active && !draft.attachments.isEmpty { attachmentMenu }
+                        .padding(.horizontal, 8)
+                        .padding(.top, 6)
                 }
-                .padding(.horizontal, 8)
-                retryControls
-            } else {
-                controls
+                if workspace.multiAgent {
+                    AgentAddressBar(workspace: workspace, palette: palette, scope: scope, prompt: $agentPrompt)
+                }
+                editor
+                if pending {
+                    HStack {
+                        Text("No send receipt. Retry the same message or unlock after checking whether it was queued.")
+                            .font(.footnote).foregroundStyle(palette.mutedForeground)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if scenePhase == .active && !draft.attachments.isEmpty { attachmentMenu }
+                    }
+                    .padding(.horizontal, 8)
+                    retryControls
+                } else {
+                    controls
+                }
             }
-        }
-        .padding(6)
-        .background(pending ? palette.warningSurface : palette.field, in: RoundedRectangle(cornerRadius: MeridianSize.radiusPanel))
-        .overlay {
-            RoundedRectangle(cornerRadius: MeridianSize.radiusPanel)
-                .strokeBorder(focused ? palette.accentForeground : palette.input, lineWidth: focused ? 2 : 1)
-                .allowsHitTesting(false)
-        }
-        .overlay(alignment: .topLeading) {
-            (pending ? palette.warning : palette.accentForeground).frame(width: 40, height: 2)
-                .padding(.leading, 12).allowsHitTesting(false)
+            .padding(6)
+            .background(pending ? palette.warningSurface : palette.field, in: RoundedRectangle(cornerRadius: MeridianSize.radiusPanel))
+            .overlay {
+                RoundedRectangle(cornerRadius: MeridianSize.radiusPanel)
+                    .strokeBorder(focused ? palette.accentForeground : palette.input, lineWidth: focused ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .topLeading) {
+                (pending ? palette.warning : palette.accentForeground).frame(width: 40, height: 2)
+                    .padding(.leading, 12).allowsHitTesting(false)
+            }
         }
         .onChange(of: isCurrent) { if !isCurrent { focused = false } }
         .onChange(of: focused) { _, editing in focusChanged(editing) }
@@ -79,8 +84,8 @@ struct MessageComposer: View {
             focusChanged(false)
             presentationChanged(false)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
+        .padding(.horizontal, MeridianSize.space4)
+        .padding(.top, MeridianSize.space1)
         .padding(.bottom, 6)
     }
 

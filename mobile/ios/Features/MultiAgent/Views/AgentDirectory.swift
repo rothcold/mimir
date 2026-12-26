@@ -1,6 +1,49 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct AgentStatusBadges: View {
+    let agent: WorkspaceAgent
+    let palette: Palette
+
+    private var statusText: String {
+        if !agent.active { return agent.status == .deleted ? "Deleted agent" : "Archived" }
+        if agent.backend == nil { return "Disconnected" }
+        return agent.online ? "Online" : "Offline"
+    }
+
+    private var dotColor: Color {
+        if agent.status == .deleted { return palette.destructive }
+        if agent.active && agent.backend != nil && agent.online { return palette.success }
+        return palette.mutedForeground
+    }
+
+    private var mentionOnly: Bool {
+        agent.active && agent.backend != nil && !agent.features.contains("decide")
+    }
+
+    var body: some View {
+        HStack(spacing: MeridianSize.space2) {
+            HStack(spacing: MeridianSize.space1) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(statusText)
+                    .font(.caption)
+                    .foregroundStyle(agent.status == .deleted ? palette.destructive : palette.mutedForeground)
+            }
+            if mentionOnly {
+                Text("Mention only")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(palette.mutedForeground)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(palette.muted, in: Capsule())
+            }
+        }
+    }
+}
+
 struct AgentLabel: View {
     let workspace: Workspace
     let palette: Palette
@@ -12,13 +55,13 @@ struct AgentLabel: View {
         return nil
     }
     var body: some View {
-        HStack {
+        HStack(spacing: MeridianSize.space2) {
             ProfileAvatarView(role: .agent, image: image, size: compact ? 26 : 36, palette: palette)
             if !avatarOnly {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(agent.label).font(.subheadline.weight(.semibold)).foregroundStyle(palette.foreground)
                     if !compact || !agent.active {
-                        Text(agent.availability).font(.caption).foregroundStyle(palette.mutedForeground)
+                        AgentStatusBadges(agent: agent, palette: palette)
                     }
                 }
             }
@@ -37,7 +80,6 @@ struct DirectMessages: View {
         }
     }
     var body: some View {
-        AgentDirectoryButton(workspace: workspace, palette: palette)
         DisclosureGroup(isExpanded: $expanded) {
             let chats = workspace.agents.visible.filter { $0.dm != nil }
             if chats.isEmpty { Text("Open Agents to start a direct message.").font(.callout).foregroundStyle(palette.mutedForeground) }
@@ -47,7 +89,7 @@ struct DirectMessages: View {
                     Button {
                         Task { await workspace.navigate(.thread(chat.id)) }
                     } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: MeridianSize.space2) {
                             if let agent = workspace.agents.agent(chat.dm) {
                                 AgentLabel(workspace: workspace, palette: palette, agent: agent)
                             } else { Text(chat.title).foregroundStyle(palette.foreground) }
@@ -87,89 +129,89 @@ struct DMOptions: View {
     }
 }
 
-struct AgentDirectoryButton: View {
+struct AgentsPane<Feedback: View>: View {
     let workspace: Workspace
     let palette: Palette
-    @State private var showing = false
-    @State private var selected: WorkspaceAgent?
+    let back: () -> Void
+    let edgeBack: (WorkspaceBackGesture) -> Void
+    @ViewBuilder let feedback: Feedback
     @State private var pairing = false
     @State private var archived = false
     @State private var search = ""
-    var iconOnly = false
 
     private var activeCount: Int { workspace.agents.roster.filter(\.active).count }
     private var onlineCount: Int { workspace.agents.roster.filter { $0.active && $0.online }.count }
 
     var body: some View {
-        Group {
-            if iconOnly {
-                Button { showing = true } label: { MeridianIcon(systemName: "person.2", font: .title3) }
-                    .accessibilityLabel("Agents").foregroundStyle(palette.foreground)
-                    .disabled(workspace.busy)
-            } else {
-                Button("Agents", systemImage: "person.2") { showing = true }
-                    .buttonStyle(ActionStyle(palette: palette))
-                    .disabled(workspace.busy)
-            }
-        }
-        .sheet(isPresented: $showing) {
-            WorkspaceSheet(title: "Agents", section: "Members / \(activeCount) · \(onlineCount) online", palette: palette, done: { showing = false }) {
-                if !workspace.agents.supported.isEmpty {
-                    Button("Add agent", systemImage: "plus") { pairing = true }
-                        .buttonStyle(ActionStyle(palette: palette, variant: .primary))
-                }
-                if let code = workspace.agents.pairCode {
-                    PairingProgress(workspace: workspace, palette: palette, code: code)
-                }
-                TextField("Search name or username", text: $search)
-                    .textInputAutocapitalization(.never)
-                    .modifier(InputStyle(palette: palette, focused: false))
-                Toggle("Show archived", isOn: $archived)
-                let visibleAgents = workspace.agents.roster.filter {
-                    ($0.active || (archived && $0.status == .archived)) &&
-                    (search.isEmpty || $0.label.localizedCaseInsensitiveContains(search))
-                }
-                if visibleAgents.isEmpty {
-                    Text(search.isEmpty ? "No agents yet. Add an agent to start collaborating." : "No matching agents.")
-                        .font(.callout).foregroundStyle(palette.mutedForeground)
-                }
-                ForEach(visibleAgents) { agent in
-                    Button { selected = agent } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                AgentLabel(workspace: workspace, palette: palette, agent: agent)
-                                let origin = [agent.backend?.title, agent.host].compactMap { $0 }.joined(separator: " · ")
-                                if !origin.isEmpty { Text(origin).font(.caption).foregroundStyle(palette.mutedForeground) }
-                                Text(agent.about.isEmpty ? "No bio yet." : agent.about)
-                                    .font(.callout)
-                                    .foregroundStyle(agent.about.isEmpty ? palette.mutedForeground : palette.body)
-                                    .lineLimit(2)
-                            }
-                            Spacer()
-                            if workspace.agents.defaultAgent == agent.id {
-                                MeridianBadge(text: "Default", emphasized: false, palette: palette)
-                            }
-                            Image(systemName: "chevron.right").foregroundStyle(palette.mutedForeground)
+        VStack(spacing: 0) {
+            PaneBackBar(title: "Workspace directory", palette: palette, disabled: workspace.busy, action: back)
+            ScrollView {
+                VStack(alignment: .leading, spacing: MeridianSize.space4) {
+                    feedback
+                    WorkspaceHeading("Agents", palette: palette, section: "Members / \(activeCount) · \(onlineCount) online")
+                    if !workspace.agents.supported.isEmpty {
+                        Button("Add agent", systemImage: "plus") { pairing = true }
+                            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+                    }
+                    if let code = workspace.agents.pairCode {
+                        PairingProgress(workspace: workspace, palette: palette, code: code)
+                    }
+                    TextField("Search name or username", text: $search)
+                        .textInputAutocapitalization(.never)
+                        .modifier(InputStyle(palette: palette, focused: false))
+                    MeridianSwitch(title: "Show archived", isOn: $archived, palette: palette)
+                    let visibleAgents = workspace.agents.roster.filter {
+                        ($0.active || (archived && $0.status == .archived)) &&
+                        (search.isEmpty || $0.label.localizedCaseInsensitiveContains(search))
+                    }
+                    if visibleAgents.isEmpty {
+                        Text(search.isEmpty ? "No agents yet. Add an agent to start collaborating." : "No matching agents.")
+                            .font(.callout).foregroundStyle(palette.mutedForeground)
+                    }
+                    VStack(spacing: 0) {
+                        ForEach(visibleAgents) { agent in
+                            Button { Task { await workspace.navigate(.agent(agent.id)) } } label: {
+                                HStack(spacing: MeridianSize.space3) {
+                                    VStack(alignment: .leading, spacing: MeridianSize.space1) {
+                                        AgentLabel(workspace: workspace, palette: palette, agent: agent)
+                                        let origin = [agent.backend?.title, agent.host].compactMap { $0 }.joined(separator: " · ")
+                                        if !origin.isEmpty { Text(origin).font(.caption).foregroundStyle(palette.mutedForeground) }
+                                        Text(agent.about.isEmpty ? "No bio yet." : agent.about)
+                                            .font(.callout)
+                                            .foregroundStyle(agent.about.isEmpty ? palette.mutedForeground : palette.body)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer(minLength: 0)
+                                    if workspace.agents.defaultAgent == agent.id {
+                                        MeridianBadge(text: "Default", emphasized: false, palette: palette)
+                                    }
+                                    Image(systemName: "chevron.right").foregroundStyle(palette.mutedForeground)
+                                }
+                                .padding(.vertical, MeridianSize.space2)
+                            }.buttonStyle(SheetRowStyle(palette: palette))
                         }
-                    }.buttonStyle(SheetRowStyle(palette: palette))
+                    }
                 }
+                .padding(MeridianSize.space4)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
             }
-            .sheet(item: $selected) { agent in
-                AgentDetail(workspace: workspace, palette: palette, id: agent.id, done: { selected = nil })
-            }
-            .sheet(isPresented: $pairing) {
-                AgentPairingSheet(workspace: workspace, palette: palette, target: nil, done: { pairing = false })
-            }
-            .onChange(of: workspace.panel) { showing = false }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .modifier(WorkspaceEdgeBack(workspace: workspace, panel: .agents, blocked: pairing, gesture: edgeBack))
+        .sheet(isPresented: $pairing) {
+            AgentPairingSheet(workspace: workspace, palette: palette, target: nil, done: { pairing = false })
         }
     }
 }
 
-private struct AgentDetail: View {
+struct AgentDetailPane<Feedback: View>: View {
     let workspace: Workspace
     let palette: Palette
     let id: String
-    let done: () -> Void
+    let back: () -> Void
+    let edgeBack: (WorkspaceBackGesture) -> Void
+    @ViewBuilder let feedback: Feedback
     @State private var editing: WorkspaceAgent?
     @State private var replacing: WorkspaceAgent?
     @State private var action: AgentLifecycle?
@@ -179,52 +221,70 @@ private struct AgentDetail: View {
     private var agent: WorkspaceAgent? { workspace.agents.agent(id) }
     private var checked: Bool { workspace.agents.checkedTasks == .init(agent: id, chat: nil) && workspace.agents.tasks.isEmpty }
     private var checkedCount: Int? { workspace.agents.checkedTasks == .init(agent: id, chat: nil) ? workspace.agents.tasks.count : nil }
+    private var modalOpen: Bool { editing != nil || replacing != nil || action != nil || confirmingKeyRotation }
 
     var body: some View {
-        WorkspaceSheet(title: agent?.displayName ?? "Agent", section: "Agents / Profile", palette: palette, done: done) {
-            if let message = workspace.message { MeridianAlert(text: message, tone: .error, palette: palette) }
-            if let agent {
-                AgentLabel(workspace: workspace, palette: palette, agent: agent)
-                let origin = [agent.backend?.title, agent.host].compactMap { $0 }.joined(separator: " · ")
-                if !origin.isEmpty { Text(origin).font(.callout).foregroundStyle(palette.mutedForeground) }
-                bioSection(agent)
-                if !agent.features.isEmpty {
-                    WorkspaceCard(palette: palette) {
-                        InstrumentLabel(text: "Capabilities", palette: palette)
-                        Text(agent.features.joined(separator: " · ")).font(.callout)
-                    }
-                }
-                if agent.status != .deleted {
-                    primaryActions(agent)
-                    let threads = workspace.agents.visible.filter { $0.dm == nil && $0.members.contains(agent.id) }
-                    if !threads.isEmpty {
-                        DisclosureGroup("Threads (\(threads.count))") {
-                            ForEach(threads) { chat in
-                                Button {
-                                    Task { await workspace.navigate(.thread(chat.id)) }
-                                } label: {
-                                    HStack {
-                                        Text(chat.title)
-                                        Spacer()
-                                        if chat.archived { MeridianBadge(text: "Archived", emphasized: false, palette: palette) }
+        VStack(spacing: 0) {
+            PaneBackBar(title: "Agents", palette: palette, disabled: workspace.busy, action: back)
+            ScrollView {
+                VStack(alignment: .leading, spacing: MeridianSize.space4) {
+                    feedback
+                    if let agent {
+                        WorkspaceHeading(agent.displayName, palette: palette, section: "Agents / Profile")
+                        AgentLabel(workspace: workspace, palette: palette, agent: agent)
+                        let origin = [agent.backend?.title, agent.host].compactMap { $0 }.joined(separator: " · ")
+                        if !origin.isEmpty { Text(origin).font(.callout).foregroundStyle(palette.mutedForeground) }
+                        if agent.status != .deleted { primaryActions(agent) }
+                        bioSection(agent)
+                        if !agent.features.isEmpty {
+                            WorkspaceCard(palette: palette) {
+                                InstrumentLabel(text: "Capabilities", palette: palette)
+                                Text(agent.features.joined(separator: " · ")).font(.callout)
+                            }
+                        }
+                        if agent.status != .deleted {
+                            let threads = workspace.agents.visible.filter { $0.dm == nil && $0.members.contains(agent.id) }
+                            if !threads.isEmpty {
+                                WorkspaceCard(palette: palette) {
+                                    DisclosureGroup("Threads (\(threads.count))") {
+                                        ForEach(threads) { chat in
+                                            Button {
+                                                Task { await workspace.navigate(.thread(chat.id)) }
+                                            } label: {
+                                                HStack {
+                                                    Text(chat.title)
+                                                    Spacer()
+                                                    if chat.archived { MeridianBadge(text: "Archived", emphasized: false, palette: palette) }
+                                                }
+                                            }.buttonStyle(SheetRowStyle(palette: palette))
+                                        }
                                     }
                                 }
                             }
+                            knowledgeSection(agent)
+                            WorkspaceCard(palette: palette) {
+                                AgentTaskList(workspace: workspace, palette: palette, agent: id, chat: nil)
+                            }
+                            lifecycleActions(agent)
                         }
+                    } else {
+                        Text("Agent not found.").foregroundStyle(palette.mutedForeground)
                     }
-                    knowledgeSection(agent)
-                    AgentTaskList(workspace: workspace, palette: palette, agent: id, chat: nil)
-                    lifecycleActions(agent)
                 }
+                .padding(MeridianSize.space4)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .buttonStyle(ActionStyle(palette: palette))
+        .modifier(WorkspaceEdgeBack(workspace: workspace, panel: .agent(id), blocked: modalOpen, gesture: edgeBack))
         .onAppear {
             workspace.agents.bioNotice = nil
             workspace.agents.knowledgeNotice = nil
         }
         .onChange(of: agent?.status) { _, status in
-            if status == .deleted { done() }
+            if status == .deleted { Task { await workspace.navigate(.agents) } }
         }
         .sheet(item: $editing) { original in
             AgentEditor(workspace: workspace, palette: palette, original: original, done: { editing = nil })
@@ -246,7 +306,9 @@ private struct AgentDetail: View {
                 Button(actionTitle, role: .destructive) {
                     Task {
                         await workspace.agentMutation(.manage(confirmedAgent, action))
-                        if action == .delete, workspace.agents.agent(id)?.status == .deleted { done() }
+                        if action == .delete, workspace.agents.agent(id)?.status == .deleted {
+                            await workspace.navigate(.agents)
+                        }
                     }
                 }
             }
@@ -297,11 +359,15 @@ private struct AgentDetail: View {
     @ViewBuilder private func primaryActions(_ agent: WorkspaceAgent) -> some View {
         Button("Message") { Task { await workspace.openDM(id) } }
             .buttonStyle(ActionStyle(palette: palette, variant: .primary))
-        Button("Edit profile") { editing = agent }
-        if agent.active {
-            let isDefault = workspace.agents.defaultAgent == id
-            Button(isDefault ? "Clear default" : "Make default for new threads") {
-                Task { await workspace.agentMutation(.defaultAgent(isDefault ? nil : id, revision: workspace.agents.revision)) }
+        HStack(spacing: MeridianSize.space2) {
+            Button("Edit profile") { editing = agent }
+                .buttonStyle(ActionStyle(palette: palette, compact: true))
+            if agent.active {
+                let isDefault = workspace.agents.defaultAgent == id
+                Button(isDefault ? "Clear default" : "Set default") {
+                    Task { await workspace.agentMutation(.defaultAgent(isDefault ? nil : id, revision: workspace.agents.revision)) }
+                }
+                .buttonStyle(ActionStyle(palette: palette, compact: true))
             }
         }
     }
@@ -336,24 +402,54 @@ private struct AgentDetail: View {
     }
 
     @ViewBuilder private func lifecycleActions(_ agent: WorkspaceAgent) -> some View {
-        if agent.active {
-            if !workspace.agents.supported.isEmpty {
-                Button(agent.backend == nil ? "Reconnect agent" : "Replace backend") { replacing = agent }
+        WorkspaceCard(palette: palette) {
+            InstrumentLabel(text: "Connection & lifecycle", palette: palette)
+            if !checked {
+                let explanation = checkedCount.map {
+                    "Resolve \($0) unfinished \($0 == 1 ? "task" : "tasks") above before disconnecting, archiving, or deleting."
+                } ?? "Check unfinished tasks above before disconnecting, archiving, or deleting."
+                MeridianAlert(text: explanation, tone: .warning, palette: palette)
+            }
+            if agent.active {
+                if !workspace.agents.supported.isEmpty {
+                    Button(agent.backend == nil ? "Reconnect agent" : "Replace backend") { replacing = agent }
+                }
+                if agent.backend != nil {
+                    Button("Disconnect") { confirmedAgent = agent; action = .disconnect }.disabled(!checked)
+                }
+                HStack {
+                    Button("Archive") { confirmedAgent = agent; action = .archive }.disabled(!checked)
+                    MeridianBadge(text: "Recommended", emphasized: false, palette: palette)
+                }
+            } else {
+                Button("Restore agent") { Task { await workspace.agentMutation(.manage(agent, .restore)) } }
             }
             if agent.backend != nil {
-                Button("Disconnect") { confirmedAgent = agent; action = .disconnect }.disabled(!checked)
+                Button("Emergency revocation", role: .destructive) { confirmedAgent = agent; action = .revoke }
             }
-            HStack {
-                Button("Archive") { confirmedAgent = agent; action = .archive }.disabled(!checked)
-                MeridianBadge(text: "Recommended", emphasized: false, palette: palette)
-            }
-        } else {
-            Button("Restore agent") { Task { await workspace.agentMutation(.manage(agent, .restore)) } }
+            Button("Delete permanently", role: .destructive) { confirmedAgent = agent; action = .delete }.disabled(!checked)
         }
-        if agent.backend != nil {
-            Button("Emergency revocation", role: .destructive) { confirmedAgent = agent; action = .revoke }
+    }
+}
+
+private struct PaneBackBar: View {
+    let title: String
+    let palette: Palette
+    let disabled: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: "chevron.left")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(palette.accentForeground)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, MeridianSize.space4)
+                .contentShape(Rectangle())
         }
-        Button("Delete permanently", role: .destructive) { confirmedAgent = agent; action = .delete }.disabled(!checked)
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .background(palette.sidebar)
+        .overlay(alignment: .bottom) { palette.border.frame(height: 1) }
     }
 }
 

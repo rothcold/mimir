@@ -27,11 +27,68 @@ struct DirectoryView: View {
         .modifier(InputStyle(palette: palette, focused: searching))
         if let directory = workspace.directory {
             if needle.isEmpty {
+                workspaceHub
                 if workspace.multiAgent { DirectMessages(workspace: workspace, palette: palette) }
                 categoryList(directory)
             }
             else { searchResults(directory) }
         }
+    }
+
+    @ViewBuilder private var workspaceHub: some View {
+        if workspace.multiAgent || workspace.knowledgeAvailable {
+            VStack(spacing: 0) {
+                if workspace.multiAgent {
+                    let activeCount = workspace.agents.roster.filter(\.active).count
+                    let onlineCount = workspace.agents.roster.filter { $0.active && $0.online }.count
+                    hubRow(title: "Agents", detail: "\(activeCount) active · \(onlineCount) online", icon: "person.2") {
+                        Task { await workspace.navigate(.agents) }
+                    }
+                }
+                if workspace.knowledgeAvailable {
+                    let detail = workspace.knowledge.librariesLoaded
+                        ? "\(workspace.knowledge.libraries.count) \(workspace.knowledge.libraries.count == 1 ? "library" : "libraries")"
+                        : "Libraries and proposals"
+                    hubRow(title: "Knowledge", detail: detail, icon: "books.vertical") {
+                        Task { await workspace.openKnowledgeHome() }
+                    }
+                }
+            }
+            .background(palette.card, in: RoundedRectangle(cornerRadius: MeridianSize.radiusPanel))
+            .overlay {
+                RoundedRectangle(cornerRadius: MeridianSize.radiusPanel)
+                    .strokeBorder(palette.border, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func hubRow(title: String, detail: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: MeridianSize.space3) {
+                Image(systemName: icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.accentForeground)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline).foregroundStyle(palette.foreground)
+                    Text(detail).font(.caption).foregroundStyle(palette.mutedForeground)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.mutedForeground)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, MeridianSize.space4)
+            .padding(.vertical, MeridianSize.space3)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(detail)
+        .disabled(workspace.busy)
     }
 
     private var actions: some View {
@@ -158,11 +215,11 @@ struct CategoryView<Feedback: View>: View {
         VStack(spacing: 0) {
             categoryBack
             VStack(alignment: .leading, spacing: 8) { feedback }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, MeridianSize.space4)
             if let directory = workspace.directory, let category = directory.categories.first(where: { $0.id == id }) {
                 let threads = directory.threads.filter { $0.channel == id && (category.archived || showArchived || !$0.archived) }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: MeridianSize.space3) {
                         listHeader(category, count: threads.count)
                         VStack(spacing: 0) {
                             ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
@@ -173,7 +230,7 @@ struct CategoryView<Feedback: View>: View {
                             }
                         }
                     }
-                    .padding(12)
+                    .padding(MeridianSize.space4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityIdentifier("categoryDirectory")
@@ -218,7 +275,7 @@ struct CategoryView<Feedback: View>: View {
                 .font(.callout.weight(.medium))
                 .foregroundStyle(palette.accentForeground)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, MeridianSize.space4)
                 .contentShape(Rectangle())
         }
         .accessibilityIdentifier("categoryBack")

@@ -31,10 +31,11 @@ final class IOSWorkspaceUITests: XCTestCase {
         let heading = app.staticTexts["Write a thread summary"]
         XCTAssertTrue(heading.waitForExistence(timeout: 12))
         capture("03-ma-handoff", app: app)
+        tap(app.buttons["Review & create thread"], in: app)
         let newCategory = app.switches["New category"].firstMatch
+        XCTAssertTrue(newCategory.waitForExistence(timeout: 8))
         newCategory.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
         capture("03a-ma-category", app: app)
-        // Fill the category before presenting the keyboard, while all three fields are visible.
         let category = app.textFields["Category name"]
         tap(category, in: app)
         category.typeText("Planning\n")
@@ -44,19 +45,12 @@ final class IOSWorkspaceUITests: XCTestCase {
         let summary = app.descendants(matching: .any)["Summary"].firstMatch
         tap(summary, in: app)
         summary.typeText("Check the public milestones")
-        // A filled text field loses its placeholder. Scroll the stable timeline, not the field.
-        func reveal(_ control: XCUIElement) {
-            let timeline = app.scrollViews["threadTimeline"].firstMatch
-            for _ in 0..<3 {
-                if control.exists && control.isHittable { return }
-                let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.91))
-                let end = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.12))
-                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
-            }
-        }
         capture("03b-ma-summary", app: app)
+        let sheetScroll = app.scrollViews.allElementsBoundByIndex.last(where: \.exists) ?? app.scrollViews.firstMatch
         let create = app.buttons["Create thread"]
-        reveal(create)
+        for _ in 0..<4 where !create.isHittable {
+            sheetScroll.swipeUp(velocity: .fast)
+        }
         capture("04-ma-review", app: app)
         tap(create, in: app)
         let thread = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@", "threadHeading", "Quarterly planning")).firstMatch
@@ -95,7 +89,7 @@ final class IOSWorkspaceUITests: XCTestCase {
             }
         }
 
-        // MA02 / MA03 / MA35: Agents directory, detail, capabilities, and bio refresh.
+        // MA02 / MA03 / MA35: A2 native push navigation for Agents directory, detail, capabilities, and bio refresh.
         XCTAssertTrue(app.buttons["Agents"].firstMatch.waitForExistence(timeout: 12))
         tap(app.buttons["Agents"].firstMatch, in: app)
         XCTAssertTrue(app.staticTexts["Agents"].waitForExistence(timeout: 8))
@@ -107,10 +101,8 @@ final class IOSWorkspaceUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["Bio refresh requested."].waitForExistence(timeout: 10))
         }
         capture("11-ma-agent-detail-dark", app: app)
-        tapHittable("Done")
-        tapHittable("Done")
 
-        // MA05: Settings default agent preference note.
+        // MA05: Settings default agent preference note (directly from top bar, zero stacked sheets).
         tap(app.buttons["Settings"], in: app)
         jumpToSection("04 / Connect agent", in: app)
         XCTAssertTrue(app.staticTexts["Preselects a participant for new threads only."].waitForExistence(timeout: 10))
@@ -122,6 +114,7 @@ final class IOSWorkspaceUITests: XCTestCase {
         let editor = app.textViews["messageEditor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         tap(app.buttons["0 agents"], in: app)
+        XCTAssertFalse(app.buttons["Previous"].exists, "Touch candidate overlay must not render desktop cursor toolbar")
         tap(button("@atlas"), in: app)
         tap(button("@brook"), in: app)
         tapHittable("Done")

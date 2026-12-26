@@ -70,7 +70,7 @@ struct ConversationView<Feedback: View>: View {
         VStack(spacing: 0) {
             header
             VStack(alignment: .leading, spacing: 8) { feedback }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, MeridianSize.space4)
             if workspace.threadHistoryLoaded {
                 if workspace.multiAgent {
                     AgentTimelineView(workspace: workspace, palette: palette, chat: chat, foreground: foreground && !presentsModal)
@@ -87,10 +87,10 @@ struct ConversationView<Feedback: View>: View {
                 Label("Restore this thread and its category before sending a reply.", systemImage: "archivebox")
                     .font(.callout).foregroundStyle(palette.mutedForeground)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                    .padding(MeridianSize.space4)
                     .background(alignment: .top) { palette.border.frame(height: 1) }
             } else if let agentChat, workspace.agents.active(agentChat.members).isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: MeridianSize.space2) {
                     if let dmID = agentChat.dm {
                         let peer = workspace.agents.agent(dmID)
                         let notice = peer?.status == .deleted
@@ -105,7 +105,7 @@ struct ConversationView<Feedback: View>: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
+                .padding(MeridianSize.space4)
                 .background(alignment: .top) { palette.border.frame(height: 1) }
             } else if agentChat != nil || thread != nil {
                 MessageComposer(workspace: workspace, palette: palette, scope: .thread(chat),
@@ -170,8 +170,8 @@ struct ConversationView<Feedback: View>: View {
             .accessibilityLabel("Manage thread")
             .disabled(workspace.busy)
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 4)
+        .padding(.horizontal, MeridianSize.space2)
+        .padding(.vertical, MeridianSize.space1)
         .background(palette.sidebar)
         .overlay(alignment: .bottom) { palette.border.frame(height: 1) }
     }

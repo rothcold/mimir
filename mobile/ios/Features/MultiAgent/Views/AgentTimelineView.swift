@@ -40,7 +40,7 @@ struct AgentTimelineView: View {
                     }
                     Color.clear.frame(height: 1).id("latest").onScrollVisibilityChange { atBottom = $0 }
                 }
-                .padding(12)
+                .padding(MeridianSize.space4)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -62,9 +62,9 @@ struct AgentTimelineView: View {
             .onChange(of: timeline.entries.last?.key) { if atBottom { proxy.scrollTo("latest", anchor: .bottom) } }
             .onChange(of: timeline.handoffs.last?.revision) { if atBottom { proxy.scrollTo("latest", anchor: .bottom) } }
             .overlay(alignment: .bottomTrailing) {
-                if !atBottom && !timeline.handoffs.contains(where: { $0.state == .pending }) {
+                if !atBottom && !workspace.agents.promptOpen && !timeline.handoffs.contains(where: { $0.state == .pending }) {
                     Button("Latest", systemImage: "arrow.down") { proxy.scrollTo("latest", anchor: .bottom) }
-                        .buttonStyle(ActionStyle(palette: palette, compact: true, fillsWidth: false)).padding(8)
+                        .buttonStyle(ActionStyle(palette: palette, compact: true, fillsWidth: false)).padding(MeridianSize.space2)
                 }
             }
         }

@@ -150,9 +150,15 @@ function Task({
 					: w.mode === "decide"
 						? "Deciding"
 						: "Working";
+	const tone =
+		w.state === "unknown" || approval
+			? "ma-status ma-status-warning"
+			: queued && !agent?.online
+				? "ma-status ma-status-muted"
+				: "ma-status";
 	return (
 		<div className="ma-task" data-delivery={w.delivery}>
-			<strong>{state}</strong> {w.progress}
+			<strong className={tone}>{state}</strong> {w.progress}
 			<Source work={w} entries={entries} />
 			{live && w.progress && (
 				<ActivityLog delivery={w.delivery} progress={w.progress} />
@@ -180,6 +186,13 @@ function Task({
 							>
 								<Button
 									type="submit"
+									variant={
+										choice === "deny"
+											? "destructive"
+											: choice === "once"
+												? "default"
+												: "outline"
+									}
 									disabled={busy || answered === approval.id}
 								>
 									{

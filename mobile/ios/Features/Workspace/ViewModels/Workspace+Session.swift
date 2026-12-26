@@ -81,7 +81,9 @@ extension Workspace {
 
     var parentPanel: Panel? {
         switch panel {
-        case .category: .directory
+        case .category, .agents: .directory
+        case .agent: .agents
+        case .knowledge where knowledge.routes.count <= 1: .directory
         case .thread: threadBack
         default: nil
         }
@@ -200,7 +202,7 @@ extension Workspace {
             try await refreshAgents(api)
             switch panel {
             case .thread, .inbox: try await refreshAgentPanel(api); return
-            case .directory, .category:
+            case .directory, .category, .agents, .agent:
                 try await loadProfileAvatars(api)
                 return
             default: break
@@ -238,7 +240,7 @@ extension Workspace {
             try await loadProfileAvatars(api)
         case .knowledge:
             try await refreshKnowledge(api)
-        case .directory, .category: break
+        case .directory, .category, .agents, .agent: break
         }
     }
 

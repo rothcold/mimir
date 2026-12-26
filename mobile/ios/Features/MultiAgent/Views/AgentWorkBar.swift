@@ -26,7 +26,7 @@ struct AgentWorkBar: View {
                 : "\(groups.count) working"
             DisclosureGroup(isExpanded: $expanded) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: MeridianSize.space2) {
                         ForEach(groups, id: \.agentID) { group in
                             if let agent = workspace.agents.agent(group.agentID) {
                                 AgentLabel(workspace: workspace, palette: palette, agent: agent, compact: true)
@@ -36,17 +36,30 @@ struct AgentWorkBar: View {
                             }
                         }
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, MeridianSize.space2)
                 }
                 .frame(maxHeight: approvals > 0 ? 280 : 210)
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(summary).font(.subheadline.bold()).foregroundStyle(palette.foreground)
-                    Text(names).font(.caption).foregroundStyle(palette.mutedForeground).lineLimit(1)
+                HStack(spacing: MeridianSize.space2) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(summary)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(approvals > 0 ? palette.warning : palette.foreground)
+                        Text(names).font(.caption).foregroundStyle(palette.mutedForeground).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if approvals > 0 {
+                        Text("\(approvals)")
+                            .font(.caption2.bold())
+                            .foregroundStyle(palette.warning)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(palette.warningSurface, in: Capsule())
+                    }
                 }
                 .frame(minHeight: 44)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, MeridianSize.space4)
             .background(palette.sidebar)
             .overlay(alignment: .top) { palette.border.frame(height: 1) }
         }
@@ -90,6 +103,7 @@ private struct AgentWorkRow: View {
     @State private var showActivity = false
 
     private var agent: WorkspaceAgent? { workspace.agents.agent(item.agent) }
+    private var needsAttention: Bool { item.approval != nil || item.state == .unknown }
     private var sourcePreview: String {
         if let entry = workspace.agents.timeline.entries.first(where: {
             $0.round == item.round && ($0.origin == .owner || $0.origin == .handoffSummary)
@@ -100,9 +114,14 @@ private struct AgentWorkRow: View {
     }
 
     var body: some View {
-        WorkspaceCard(palette: palette) {
+        VStack(alignment: .leading, spacing: MeridianSize.space2) {
             if showAgent, let agent { AgentLabel(workspace: workspace, palette: palette, agent: agent, compact: true) }
-            Text(item.statusLabel(online: agent?.online ?? false)).font(.subheadline.bold()).foregroundStyle(palette.foreground)
+            Text(item.statusLabel(online: agent?.online ?? false))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(needsAttention ? palette.warning : palette.accentForeground)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(needsAttention ? palette.warningSurface : palette.accent, in: Capsule())
             if !live, let chat = workspace.agents.chat(item.chat) {
                 Text(workspace.agents.title(chat)).font(.caption).foregroundStyle(palette.mutedForeground)
             }
@@ -110,12 +129,25 @@ private struct AgentWorkRow: View {
             if let progress = item.progress, !progress.isEmpty { Text(progress).font(.callout) }
             if live, let approval = item.approval, workspace.historyVerified {
                 let submitting = workspace.agents.pendingApprovals.contains("\(item.delivery):\(approval.id)")
-                Text(approval.text).font(.callout)
+                Text(approval.text).font(.callout).foregroundStyle(palette.foreground)
                 ForEach(approval.choices, id: \.rawValue) { choice in
-                    Button(choice == .deny ? "Deny" : choice == .session ? "Allow for session" : "Allow once") {
-                        Task { await workspace.approveAgentWork(item, request: approval.id, choice: choice) }
+                    if choice == .deny {
+                        Button("Deny", role: .destructive) {
+                            Task { await workspace.approveAgentWork(item, request: approval.id, choice: choice) }
+                        }
+                        .disabled(submitting)
+                    } else if choice == .once {
+                        Button("Allow once") {
+                            Task { await workspace.approveAgentWork(item, request: approval.id, choice: choice) }
+                        }
+                        .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+                        .disabled(submitting)
+                    } else {
+                        Button("Allow for session") {
+                            Task { await workspace.approveAgentWork(item, request: approval.id, choice: choice) }
+                        }
+                        .disabled(submitting)
                     }
-                    .disabled(submitting)
                 }
             }
             if live {
@@ -138,6 +170,14 @@ private struct AgentWorkRow: View {
                         Text(item.state == .queued ? "Cancel this queued delivery only. Other recipients keep their tasks." : "This does not stop remote execution. A late result belongs to the original message. Release unknown results separately.")
                     }
             }
+        }
+        .padding(MeridianSize.space3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: MeridianSize.radiusControl))
+        .overlay {
+            RoundedRectangle(cornerRadius: MeridianSize.radiusControl)
+                .strokeBorder(needsAttention ? palette.warning.opacity(0.45) : palette.border, lineWidth: 1)
+                .allowsHitTesting(false)
         }
         .buttonStyle(ActionStyle(palette: palette))
         .disabled(workspace.busy || workspace.offline)

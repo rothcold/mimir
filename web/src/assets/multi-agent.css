@@ -3,7 +3,7 @@
 .ma-list {
 	display: flex;
 	flex-direction: column;
-	gap: 14px;
+	gap: 12px;
 	min-width: 0;
 }
 .ma-stack,
@@ -16,14 +16,14 @@
 .ma-dialog {
 	inset: 0;
 	margin: auto;
-	padding: 22px;
+	padding: 24px;
 	width: min(34rem, calc(100vw - 24px));
 	height: fit-content;
 	max-height: calc(100dvh - 32px);
 	overflow: auto;
 	overscroll-behavior: contain;
 	border: 1px solid var(--border);
-	border-radius: var(--radius-control);
+	border-radius: var(--radius-panel);
 	background: var(--popover);
 	color: var(--foreground);
 }
@@ -34,7 +34,7 @@
 .ma-stack label,
 .ma-dialog label {
 	display: grid;
-	gap: 6px;
+	gap: 8px;
 	max-width: 100%;
 	min-width: 0;
 	color: var(--muted-foreground);
@@ -55,7 +55,7 @@
 .ma-stack textarea,
 .ma-dialog textarea {
 	resize: vertical;
-	padding: 10px;
+	padding: 12px;
 	border: 1px solid var(--input);
 	border-radius: var(--radius-control);
 	background: var(--field);
@@ -65,7 +65,7 @@
 .ma-identity {
 	display: flex;
 	align-items: center;
-	gap: 10px;
+	gap: 8px;
 	min-width: 0;
 }
 .ma-row {
@@ -78,16 +78,16 @@
 	min-width: 0;
 }
 .ma-card {
-	padding: 18px;
+	padding: 16px;
 	border: 1px solid var(--border);
-	border-radius: var(--radius-control);
+	border-radius: var(--radius-panel);
 	background: var(--card);
 }
 .ma-directory .pane-head {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
 	align-items: center;
-	gap: 6px;
+	gap: 8px;
 }
 .ma-directory .pane-head .eyebrow {
 	grid-column: 1 / -1;
@@ -107,7 +107,7 @@
 .ma-agent {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 0.6fr);
-	gap: 14px;
+	gap: 16px;
 	align-items: center;
 	text-decoration: none;
 	color: var(--body);
@@ -124,6 +124,59 @@
 	display: block;
 	color: var(--muted-foreground);
 	font-size: var(--small);
+}
+.ma-identity .ma-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 4px;
+}
+.ma-presence {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.ma-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 99px;
+	background: var(--muted-foreground);
+	flex-shrink: 0;
+}
+.ma-dot-online {
+	background: var(--success);
+}
+.ma-dot-deleted {
+	background: var(--destructive);
+}
+.ma-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 0 8px;
+	border-radius: var(--radius-badge);
+	background: var(--muted);
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: 1.6;
+}
+.ma-status {
+	display: inline-flex;
+	align-items: center;
+	padding: 0 8px;
+	border-radius: var(--radius-badge);
+	background: var(--accent);
+	color: var(--accent-foreground);
+	font-size: var(--text-caption);
+	line-height: 1.6;
+}
+.ma-status-warning {
+	background: var(--warning-surface);
+	color: var(--warning);
+}
+.ma-status-muted {
+	background: var(--muted);
+	color: var(--muted-foreground);
 }
 .ma-identity {
 	text-align: left;
@@ -205,8 +258,8 @@
 	overflow: auto;
 	max-height: 26dvh;
 	min-height: 44px;
-	margin: 0 var(--content-pad) 6px;
-	padding: 4px 10px;
+	margin: 0 var(--content-pad) 8px;
+	padding: 4px 12px;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-control);
 	background: var(--card);
@@ -218,10 +271,10 @@
 }
 .ma-task p {
 	white-space: pre-wrap;
-	margin: 6px 0;
+	margin: 8px 0;
 }
 .ma-event {
-	margin: 14px 0;
+	margin: 16px 0;
 	text-align: center;
 }
 .ma-chat .ma-card {
@@ -247,7 +300,7 @@
 		padding: 12px;
 	}
 	.ma-row {
-		gap: 6px;
+		gap: 8px;
 	}
 	.ma-chat .pane-head {
 		max-height: 32dvh;

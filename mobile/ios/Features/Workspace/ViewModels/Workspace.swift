@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class Workspace {
     enum Screen { case connect, signIn, workspace, reconnect }
-    enum Panel: Hashable { case directory, category(String), thread(String), inbox, settings, knowledge }
+    enum Panel: Hashable { case directory, category(String), thread(String), agents, agent(String), inbox, settings, knowledge }
     enum ReplyTarget: Equatable {
         case inbox(String), firstUnread(String)
 
