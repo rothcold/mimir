@@ -17,11 +17,12 @@
 
 ## Mac / iOS 验证记录，2026-12-26
 
-代码：[1a3ee0b](https://github.com/rothcold/mimir/commit/1a3ee0b5ea9b39283a315bf9948ded10cbc1dbd6)，接手自 `66434d2`。Apple silicon macOS，Xcode 27.2（`27B52`），iOS 27.2 模拟器（`iPhone-17e`），Rust 1.100.1，Python 3.15.3。仅合成数据，未使用个人配置、本地 `Local.xcconfig` 或生产账号。下面的勾选只表示列出的验证通过，不代替后面的整项签收。
+代码：[1a3ee0b](https://github.com/rothcold/mimir/commit/1a3ee0b5ea9b39283a315bf9948ded10cbc1dbd6) 与 UI 重构 [44ce041](https://github.com/rothcold/mimir/commit/44ce041696c64dd0714328b5c9d1142e2d7e9485)，接手自 `66434d2`。Apple silicon macOS，Xcode 27.2（`27B52`），iOS 27.2 模拟器（`iPhone-17e`），Rust 1.100.1，Python 3.15.3，Web 校验使用本机 Node 26.15.1 + pnpm 10.33.0。仅合成数据，未使用个人配置、本地 `Local.xcconfig` 或生产账号。下面的勾选只表示列出的验证通过，不代替后面的整项签收。
 
 - [x] 设计与核心协议：`script/ui-theme --check`、`python3 -B tests/ios/ios_design.py`、`cargo test --locked --manifest-path mobile/core/Cargo.toml`（15 项通过，覆盖全部 42 项请求向量、22 项响应向量、21 项非法请求向量与 8 项错误码向量）。`ios-native-tests` 以 Swift 6 `-warnings-as-errors` 编译通过，单测覆盖协议解码校验、原轮迟到回复插回、路由与附件能力检查、配对码规范化及 Inbox 分组标题。
-- [x] iOS 多 Agent 联调与明暗模拟器：`script/test-ios-multi` 在新建的专用 `iPhone-17e`（`iOS-27-2`）模拟器上通过。`ios-native-tests --multi-agent-live` 对接真实 `ROTHCOLD_MULTI_AGENT=1` 服务与两个合成运行器，验证名单、默认成员、DM 幂等与置顶、多人群聊、取消排队投递、移除至零成员只读拦截、编辑资料与归档恢复。Light 流程验证 DM 手动交接、内联新建分类、自动进入新 Thread、私聊原文不外泄与 Inbox 分组（8 张截图）；Dark 流程验证 Agents 目录与详情、能力与刷新简介、Settings 默认成员说明、分类建群、全员仅点名拦截与草稿保留、工作栏实时审批、分组 `/` 命令补全不发送与移除最后一人后的零成员只读状态（9 张截图）。17 张明暗截图均已核查边距、溢出、裁剪与对比度。
-- [x] iOS 既有回归与 Release 构包：`SCREENSHOTS=1 script/test-ios "$simulator_id"` 在专用 `Rothcold Noise Disposable 27.2` 模拟器全量通过（单人 Noise、文件传输、撤销重连、时间线、分类输入框、Hosted 账号与改密、Knowledge 明暗 60 张截图与 OCR 隐私检查）。`script/ios-build --self-hosted` 通过，生成无签名 arm64 真机 Release 包与本地模拟器 Release 包并校验 `Info.plist`。
+- [x] iOS 多 Agent 联调与 UI 重构明暗模拟器：`script/test-ios-multi` 在新建的专用 `iPhone-17e`（`iOS-27-2`）模拟器上复测通过。覆盖 A2 导航（顶栏收敛为 `Inbox` + `Settings`，`Agents` 与 `Knowledge` 进根目录 push 导航）、无触屏游标条的独立 `@`/`/` 浮层、DM Handoff 摘要卡 + 独立编辑 Sheet、紧凑 68pt 非空航图、16pt 左对齐基线、语义色状态胶囊与审批主次配色。`ios-native-tests --multi-agent-live` 对接真实 `ROTHCOLD_MULTI_AGENT=1` 服务通过；Light 8 张与 Dark 9 张共 17 张截图均已核查边距、溢出、裁剪与对比度。
+- [x] iOS 既有回归与 Release 构包：`SCREENSHOTS=1 script/test-ios "$simulator_id"` 在专用 `Rothcold Noise Disposable 27.2` 模拟器全量复测通过（单人 Noise、文件传输、撤销重连、时间线、分类输入框、Hosted 账号与改密、Knowledge 明暗 60 张截图与 OCR 隐私检查）。`script/ios-build --self-hosted` 通过，生成无签名 arm64 真机 Release 包与本地模拟器 Release 包并校验 `Info.plist`。
+- [x] Web UI 改动复验：对审批按钮语义配色、状态指示点/胶囊与 [multi-agent.css](../web/src/assets/multi-agent.css) 4pt 间距收敛运行 `typecheck`、`lint`、`format:check`、`vite build` 与全部 86 项单测/边缘测试均通过（本机为 Node 26.15.1，固定 Node 26.14.0 下的浏览器对比度截图回归待 Linux 环境补充复跑）。
 
 仍待核验：真机蜂窝/锁屏/通知回跳、手工 Dynamic Type 与 VoiceOver、双物理主机、真实 ACP 工具审批、模型可选协作能力与完整多人停写回滚演练。保持默认关闭，不发布或迁移生产数据。
 
