@@ -144,7 +144,7 @@ impl Store {
             )? != [7, 8, 9, 10, 11, 12]
         {
             return Err(Error::Conflict(
-                "Registration requires isolated Hosted schema v11",
+                "Registration requires isolated Hosted schema v12",
             ));
         }
         match schema_owned(&mut tx, "rothcold_onboarding")? {
