@@ -247,7 +247,10 @@ struct MessageComposer: View {
     }
 
     private func send() {
-        if workspace.multiAgent, let prompt = workspace.routingPrompt(scope) { agentPrompt = prompt; return }
+        if workspace.multiAgent {
+            if let prompt = workspace.routingPrompt(scope) { agentPrompt = prompt; return }
+            if !workspace.canSendAgentDraft(scope) { return }
+        }
         agentPrompt = nil
         focused = false
         Task { await workspace.send(scope) }

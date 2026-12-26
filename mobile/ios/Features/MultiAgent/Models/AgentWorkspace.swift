@@ -4,6 +4,7 @@ struct AgentTimeline {
     var entries: [AgentEntry] = []
     var older: String?
     var revision: String?
+    var loadedPages = 0
     var work: [AgentWork] = []
     var handoffs: [AgentHandoff] = []
     var activity: [String: [AgentActivity]] = [:]
@@ -12,14 +13,19 @@ struct AgentTimeline {
         var existing = Set(entries.map(\.key))
         entries.insert(contentsOf: page.items.filter { existing.insert($0.key).inserted }, at: 0)
         older = page.older
+        loadedPages += 1
         if revision == nil { revision = page.revision }
     }
 
     mutating func merge(_ items: [AgentEntry], revision: String) {
-        var index = Dictionary(uniqueKeysWithValues: entries.indices.map { (entries[$0].key, $0) })
         for item in items {
-            if let row = index[item.key] { entries[row] = item }
-            else { index[item.key] = entries.count; entries.append(item) }
+            if let row = entries.firstIndex(where: { $0.key == item.key }) {
+                entries[row] = item
+                continue
+            }
+            var end = entries.count
+            while end > 0 && entries[end - 1].round != item.round { end -= 1 }
+            entries.insert(item, at: end > 0 ? end : entries.count)
         }
         self.revision = revision
     }
@@ -38,8 +44,12 @@ struct AgentWorkspace {
     var commandDeadline = ContinuousClock.now
     var pending: [Workspace.DraftScope: AgentCommand] = [:]
     var uncertainHandoffs: [String: (AgentHandoff, HandoffDraft)] = [:]
+    var pendingApprovals: Set<String> = []
     var pairCode: String?
+    var pairTarget: String?
     var pairProgress: AgentPairStatus?
+    var bioNotice: String?
+    var knowledgeNotice: String?
 
     func agent(_ id: String?) -> WorkspaceAgent? { roster.first { $0.id == id } }
     func chat(_ id: String) -> AgentConversation? { conversations.first { $0.id == id } }

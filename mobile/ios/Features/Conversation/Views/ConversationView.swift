@@ -90,8 +90,23 @@ struct ConversationView<Feedback: View>: View {
                     .padding(12)
                     .background(alignment: .top) { palette.border.frame(height: 1) }
             } else if let agentChat, workspace.agents.active(agentChat.members).isEmpty {
-                Text(agentChat.dm != nil ? "Read-only direct message. This agent is no longer active." : "Read-only thread. Add a member in Manage thread to reply.")
-                    .font(.callout).padding(12)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let dmID = agentChat.dm {
+                        let peer = workspace.agents.agent(dmID)
+                        let notice = peer?.status == .deleted
+                            ? "\(peer?.displayName ?? "This agent") was deleted. You can still read this DM."
+                            : "Read-only direct message. This agent is not currently active."
+                        Text(notice).font(.callout).foregroundStyle(palette.mutedForeground)
+                    } else {
+                        Text("Read-only thread. Add an active agent to reply.")
+                            .font(.callout).foregroundStyle(palette.mutedForeground)
+                        Button("Add agent", systemImage: "person.badge.plus") { managesThread = true }
+                            .buttonStyle(ActionStyle(palette: palette, variant: .primary))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(alignment: .top) { palette.border.frame(height: 1) }
             } else if agentChat != nil || thread != nil {
                 MessageComposer(workspace: workspace, palette: palette, scope: .thread(chat),
                                 focusChanged: { editingReply = $0 }, presentationChanged: { composerModal = $0 })
@@ -184,9 +199,11 @@ struct ConversationView<Feedback: View>: View {
                         } else {
                             AgentMembership(workspace: workspace, palette: palette, chat: agentChat) { managesThread = false }
                         }
-                        Button("Mark whole thread read", systemImage: "checkmark.circle") {
-                            managesThread = false
-                            Task { await workspace.agentMutation(.readThread(chat)) }
+                        if workspace.inbox.contains(where: { $0.chat == chat && $0.unread }) || workspace.entryUnread?.isEmpty == false {
+                            Button("Mark whole thread read", systemImage: "checkmark.circle") {
+                                managesThread = false
+                                Task { await workspace.agentMutation(.readThread(chat)) }
+                            }
                         }
                     }
                     if let thread { threadActions(thread) }

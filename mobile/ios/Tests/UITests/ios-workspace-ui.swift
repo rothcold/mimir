@@ -69,6 +69,115 @@ final class IOSWorkspaceUITests: XCTestCase {
         capture("06-ma-inbox", app: app)
     }
 
+    func testMultiAgentWorkspaceFlows() throws {
+        continueAfterFailure = false
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["IOS_MULTI_AGENT_TEST"] == "1" else { throw XCTSkip("Requires script/test-ios-multi") }
+        let app = XCUIApplication()
+        app.launch()
+        selectServer(app, address: try XCTUnwrap(environment["IOS_NOISE_TEST_ADDRESS"]), pin: try XCTUnwrap(environment["IOS_NOISE_TEST_PIN"]))
+        enroll(app, owner: try XCTUnwrap(environment["IOS_NOISE_TEST_OWNER"]), label: "MA Dark Simulator")
+        func button(_ part: String) -> XCUIElement {
+            app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@", part)).firstMatch
+        }
+        func tapHittable(_ label: String) {
+            let query = app.buttons.matching(NSPredicate(format: "label == %@", label))
+            XCTAssertTrue(waitUntil { query.allElementsBoundByIndex.contains(where: \.isHittable) }, "Expected hittable button \(label)")
+            if let target = query.allElementsBoundByIndex.last(where: \.isHittable) {
+                target.tap()
+            }
+        }
+        func tapHittableContaining(_ part: String) {
+            let query = app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@", part))
+            XCTAssertTrue(waitUntil { query.allElementsBoundByIndex.contains(where: \.isHittable) }, "Expected hittable button containing \(part)")
+            if let target = query.allElementsBoundByIndex.last(where: \.isHittable) {
+                target.tap()
+            }
+        }
+
+        // MA02 / MA03 / MA35: Agents directory, detail, capabilities, and bio refresh.
+        XCTAssertTrue(app.buttons["Agents"].firstMatch.waitForExistence(timeout: 12))
+        tap(app.buttons["Agents"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["Agents"].waitForExistence(timeout: 8))
+        capture("10-ma-agents-dark", app: app)
+        tap(button("Atlas"), in: app)
+        XCTAssertTrue(app.staticTexts["CAPABILITIES"].waitForExistence(timeout: 8))
+        if app.buttons["Refresh bio"].exists {
+            tap(app.buttons["Refresh bio"], in: app)
+            XCTAssertTrue(app.staticTexts["Bio refresh requested."].waitForExistence(timeout: 10))
+        }
+        capture("11-ma-agent-detail-dark", app: app)
+        tapHittable("Done")
+        tapHittable("Done")
+
+        // MA05: Settings default agent preference note.
+        tap(app.buttons["Settings"], in: app)
+        jumpToSection("04 / Connect agent", in: app)
+        XCTAssertTrue(app.staticTexts["Preselects a participant for new threads only."].waitForExistence(timeout: 10))
+        capture("12-ma-settings-dark", app: app)
+
+        // MA06 / MA17 / MA26: Category multi-agent thread + mention-only interception.
+        tap(app.buttons["Workspace directory"], in: app)
+        tap(button("General"), in: app)
+        let editor = app.textViews["messageEditor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        tap(app.buttons["0 agents"], in: app)
+        tap(button("@atlas"), in: app)
+        tap(button("@brook"), in: app)
+        tapHittable("Done")
+        tap(editor, in: app)
+        editor.typeText("Check architecture")
+        tap(app.buttons["Start thread"], in: app)
+        XCTAssertTrue(app.staticTexts["Mention an agent or use @all to send."].waitForExistence(timeout: 8))
+        XCTAssertEqual(editor.value as? String, "Check architecture")
+        capture("13-ma-mention-only-dark", app: app)
+
+        // MA07 / MA08 / MA08b: Targeted mention -> live work bar + approval -> reply.
+        tap(button("@atlas"), in: app)
+        XCTAssertTrue(app.buttons["@atlas"].waitForExistence(timeout: 6))
+        tap(app.buttons["Start thread"], in: app)
+        let workSummary = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "1 working · 1 approval")).firstMatch
+        XCTAssertTrue(workSummary.waitForExistence(timeout: 24))
+        tap(workSummary, in: app)
+        let allowOnce = app.buttons["Allow once"]
+        XCTAssertTrue(allowOnce.waitForExistence(timeout: 8))
+        capture("14-ma-workbar-approval-dark", app: app)
+        tap(allowOnce, in: app)
+        XCTAssertTrue(app.staticTexts["Approved and completed."].waitForExistence(timeout: 24))
+        capture("15-ma-reply-dark", app: app)
+
+        // MA18 / MA19 / MA27: Grouped slash commands without sending.
+        tap(app.buttons["Slash commands"], in: app)
+        let modelCmd = button("/model")
+        XCTAssertTrue(modelCmd.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Selecting a command only fills your draft."].exists)
+        capture("16-ma-commands-dark", app: app)
+        tap(modelCmd, in: app)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "will run this command.")).firstMatch.waitForExistence(timeout: 6))
+        if app.buttons["Clear recipients"].exists { tap(app.buttons["Clear recipients"], in: app) }
+
+        // MA15 / MA24 / MA36 / MA36b: Remove members down to zero-member read-only thread.
+        tap(app.buttons["Manage thread"], in: app)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "IN THIS THREAD")).firstMatch.waitForExistence(timeout: 8))
+        capture("17-ma-members-dark", app: app)
+        tapHittableContaining("Brook")
+        let removeFromThread = app.buttons["Remove from thread"]
+        XCTAssertTrue(removeFromThread.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitUntil { removeFromThread.isEnabled })
+        tap(removeFromThread, in: app)
+        tapHittable("Remove")
+
+        tap(app.buttons["Manage thread"], in: app)
+        tapHittableContaining("Atlas")
+        XCTAssertTrue(app.staticTexts["Removing the last active agent makes this thread read-only until you add someone."].waitForExistence(timeout: 8))
+        XCTAssertTrue(waitUntil { removeFromThread.isEnabled })
+        tap(removeFromThread, in: app)
+        tapHittable("Remove")
+        XCTAssertTrue(app.staticTexts["Read-only thread. Add an active agent to reply."].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["Add agent"].exists)
+        capture("18-ma-readonly-thread-dark", app: app)
+    }
+
     func testVerifiedWorkspaceRestoreAndFilePreview() throws {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment

@@ -76,14 +76,18 @@ struct SettingsView<ChangeServer: View>: View {
                 case .profile: accountSection
                 case .pairing:
                     if workspace.multiAgent {
-                        Menu {
-                            Button("No default") { Task { await workspace.agentMutation(.defaultAgent(nil, revision: workspace.agents.revision)) } }
-                            ForEach(workspace.agents.roster.filter(\.routable)) { agent in
-                                Button(agent.label) { Task { await workspace.agentMutation(.defaultAgent(agent.id, revision: workspace.agents.revision)) } }
-                            }
-                        } label: {
-                            Text("New thread default: \(workspace.agents.agent(workspace.agents.defaultAgent)?.label ?? "None")")
-                        }.buttonStyle(ActionStyle(palette: palette))
+                        VStack(alignment: .leading, spacing: MeridianSize.space2) {
+                            Menu {
+                                Button("No default") { Task { await workspace.agentMutation(.defaultAgent(nil, revision: workspace.agents.revision)) } }
+                                ForEach(workspace.agents.roster.filter(\.routable)) { agent in
+                                    Button(agent.label) { Task { await workspace.agentMutation(.defaultAgent(agent.id, revision: workspace.agents.revision)) } }
+                                }
+                            } label: {
+                                Text("New thread default: \(workspace.agents.agent(workspace.agents.defaultAgent)?.label ?? "None")")
+                            }.buttonStyle(ActionStyle(palette: palette))
+                            Text("Preselects a participant for new threads only.")
+                                .font(.caption).foregroundStyle(palette.mutedForeground)
+                        }
                     }
                     else { pairingSection }
                 case .email: AccountEmailForm(workspace: workspace, palette: palette)

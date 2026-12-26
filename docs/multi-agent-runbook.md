@@ -41,5 +41,6 @@
 - `script/test-hermes-multi` 要求 `HERMES_SOURCE` 或 `.tools/hermes-qualified` 指向指定版本的临时 checkout 与 venv。`script/test-openclaw` 需要先按其 README 安装固定版本。`script/test-connector` 需要 Python 3.14。这些测试不使用个人主机凭据，不证明实际模型或完整 Gateway 部署可用。
 - `script/test-gateway --multi-agent` 在仅回环的 Linux 命名空间内运行两个真实 Hermes Gateway、两个独立资料目录和一个本地模型替身。通过原生 CLI 执行 `/mimir-connect`，由 Noise 设备批准；核对两条独立回复、命令、自动标题和单独撤权。原有 `script/test-gateway` 仍验 v1。
 - `ROTHCOLD_HOST_BINARY="$PWD/server/target/release/rothcold-agent" HOSTED_WEB_CHECKPOINT=multi-agent SCREENSHOTS=1 script/test-web-host` 使用 PG 17、两个合成运行器和独立 HTTPS 入口。核对授权、换钥、撤权、私聊交接与刷新。查看 `.screenshots/web-hosted/theme-*-multi-agent-*.png`。另跑不带 checkpoint 的默认 Hosted 回归。
+- Mac iOS：`script/test-ios-multi` 在新建的专用 `iPhone-17e`（`iOS-27-2`）模拟器上运行 `ios-native-tests --multi-agent-live`（对接 `ROTHCOLD_MULTI_AGENT=1` 服务与两个合成运行器），以及 Light 私聊交接与 Dark 成员目录、仅点名拦截、实时审批工作栏、分组斜杠命令和零成员只读 Thread 共 17 张截图。另跑 `SCREENSHOTS=1 script/test-ios "$simulator_id"` 验证单人、Hosted 与 Knowledge 回归，以及 `script/ios-build --self-hosted` 验证 arm64 Release 构包。
 - 真实模型须显式执行 [Connector 本机检查](../connector/README.md#local-model-check-on-linux)。插件和模型版本见[验收清单](multi-agent-checklist.md)。仅挂载本地模型文件，禁止使用个人配置、凭据、会话或云端推理。
 - 不要并行运行占用 8766 的套件。单机隔离进程不能替代两台独立主机。真机蜂窝、锁屏、输入法、线上等价 HTTPS 与成套离线恢复必须另验。逐项记录版本和脱敏证据后再勾选清单。

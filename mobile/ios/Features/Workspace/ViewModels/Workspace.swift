@@ -33,7 +33,14 @@ final class Workspace {
         var participants: [String]?
         var invitations = Set<String>()
         var intent = AgentIntent.auto
-        var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
+        var hasContent: Bool {
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty { return true }
+            switch intent {
+            case .all: return true
+            case .mention(let ids): return !ids.isEmpty
+            case .auto, .command: return false
+            }
+        }
     }
 
     var screen = Screen.connect
@@ -78,8 +85,9 @@ final class Workspace {
             guard seen.insert(entry.chat).inserted else { return nil }
             let thread = threads[entry.chat]
             let channel = thread?.channel ?? entry.channel
-            return InboxThread(latest: entry, title: thread?.title ?? entry.title,
-                               category: categories[channel] ?? channel, unreadCount: unread[entry.chat, default: 0])
+            let title = multiAgent ? entry.title : (thread?.title ?? entry.title)
+            let category = multiAgent ? entry.channel : (categories[channel] ?? channel)
+            return InboxThread(latest: entry, title: title, category: category, unreadCount: unread[entry.chat, default: 0])
         }
     }
 

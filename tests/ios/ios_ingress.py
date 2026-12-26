@@ -385,7 +385,8 @@ def simulator_test(simulator, env, output, only_testing=None):
     base = ["xcodebuild", "-project", "mobile/ios/Rothcold.xcodeproj", "-scheme", "Rothcold", "-configuration", "Debug",
             "-destination", f"platform=iOS Simulator,id={simulator}", "-derivedDataPath", str(derived),
             "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-",
-            "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER="]
+            "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=",
+            "ROTHCOLD_OFFICIAL_ENDPOINT=", "ROTHCOLD_OFFICIAL_PIN=", "ROTHCOLD_GITHUB_CALLBACK_HOST="]
     selection = [f"-only-testing:{only_testing}"] if only_testing else []
     runner_env = {f"TEST_RUNNER_{name}": value for name, value in env.items()}
     with tempfile.TemporaryDirectory(prefix="ui-", dir=output) as scratch:

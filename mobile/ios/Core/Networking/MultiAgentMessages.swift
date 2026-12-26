@@ -13,7 +13,7 @@ enum AgentBackend: String, Decodable, Sendable {
 }
 
 struct WorkspaceAgent: Decodable, Identifiable, Sendable {
-    enum Status: String, Decodable { case active, archived, deleted }
+    enum Status: String, Decodable, Sendable { case active, archived, deleted }
     struct Suggestion: Decodable, Sendable { let id, about: String }
     let id, username, displayName, about, revision, generation: String
     let avatar, host, library: String?
@@ -25,7 +25,7 @@ struct WorkspaceAgent: Decodable, Identifiable, Sendable {
     let features, commands: [String]
 
     var active: Bool { status == .active }
-    var routable: Bool { active && backend != nil }
+    var routable: Bool { active && backend != nil && features.contains("chat") }
     var label: String { "\(displayName) · @\(username)" }
     var availability: String {
         if !active { return status == .deleted ? "Deleted agent" : "Archived" }
@@ -40,10 +40,39 @@ struct AgentConversation: Decodable, Identifiable, Sendable {
     let channel, dm: String?
     let members: [String]
     let archived, pinned, hidden: Bool
+
+    init(id: String, title: String, revision: String, activitySeq: String,
+         channel: String?, dm: String?, members: [String], archived: Bool, pinned: Bool, hidden: Bool) {
+        self.id = id; self.title = title; self.revision = revision; self.activitySeq = activitySeq
+        self.channel = channel; self.dm = dm; self.members = members
+        self.archived = archived; self.pinned = pinned; self.hidden = hidden
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, revision, activitySeq, channel, dm, members, archived, pinned, hidden
+    }
+
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        id = try box.decode(String.self, forKey: .id)
+        title = try box.decode(String.self, forKey: .title)
+        revision = try box.decode(String.self, forKey: .revision)
+        activitySeq = try box.decode(String.self, forKey: .activitySeq)
+        channel = try box.decodeIfPresent(String.self, forKey: .channel)
+        dm = try box.decodeIfPresent(String.self, forKey: .dm)
+        members = try box.decode([String].self, forKey: .members)
+        archived = try box.decode(Bool.self, forKey: .archived)
+        pinned = try box.decode(Bool.self, forKey: .pinned)
+        hidden = try box.decode(Bool.self, forKey: .hidden)
+        guard (channel == nil) != (dm == nil),
+              !activitySeq.isEmpty, activitySeq.unicodeScalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }) else {
+            throw APIError.incompatible
+        }
+    }
 }
 
 struct AgentEntry: Decodable, Sendable {
-    enum Origin: String, Decodable { case owner, reply, push, handoffSummary = "handoff_summary", invited, removed, silence, system }
+    enum Origin: String, Decodable, Sendable { case owner, reply, push, handoffSummary = "handoff_summary", invited, removed, silence, system }
     let id, round, text: String
     let origin: Origin
     let author, parent: String?
@@ -52,6 +81,25 @@ struct AgentEntry: Decodable, Sendable {
     let hasActivity: Bool
     var key: String { "\(origin.rawValue):\(id)" }
     var notifiable: Bool { origin == .reply || origin == .push }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, round, text, origin, author, parent, at, attachments, hasActivity
+    }
+
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        id = try box.decode(String.self, forKey: .id)
+        round = try box.decode(String.self, forKey: .round)
+        text = try box.decode(String.self, forKey: .text)
+        origin = try box.decode(Origin.self, forKey: .origin)
+        author = try box.decodeIfPresent(String.self, forKey: .author)
+        parent = try box.decodeIfPresent(String.self, forKey: .parent)
+        at = try box.decodeIfPresent(Int64.self, forKey: .at)
+        attachments = try box.decode([NativeAttachment].self, forKey: .attachments)
+        hasActivity = try box.decode(Bool.self, forKey: .hasActivity)
+        let allowedKinds: Set<String> = ["image", "audio", "video", "file"]
+        guard attachments.allSatisfy({ allowedKinds.contains($0.kind) }) else { throw APIError.incompatible }
+    }
 }
 
 struct AgentNotice: Decodable, Sendable {
@@ -60,10 +108,12 @@ struct AgentNotice: Decodable, Sendable {
 }
 
 struct AgentWork: Decodable, Identifiable, Sendable {
-    enum State: String, Codable { case queued, reserved, accepted, unknown, answered, declined, cancelled, failed, released }
-    enum Choice: String, Codable { case once, session, deny }
+    enum State: String, Codable, Sendable { case queued, reserved, accepted, unknown, answered, declined, cancelled, failed, released }
+    enum Mode: String, Codable, Sendable { case direct, decide, handoff }
+    enum Choice: String, Codable, Sendable { case once, session, deny }
     struct Approval: Decodable, Sendable { let id, text: String; let choices: [Choice] }
-    let delivery, generation, round, chat, agent, mode: String
+    let delivery, generation, round, chat, agent: String
+    let mode: Mode
     let state: State
     let at: Int64?
     let progress: String?
@@ -77,15 +127,50 @@ struct AgentWork: Decodable, Identifiable, Sendable {
         default: nil
         }
     }
+    func statusLabel(online: Bool) -> String {
+        if approval != nil { return "Approval required" }
+        switch state {
+        case .queued: return online ? "Queued" : "Offline · Queued"
+        case .reserved: return mode == .decide ? "Deciding" : "Working"
+        case .accepted: return mode == .decide ? "Deciding" : "Working"
+        case .unknown: return "Result unknown"
+        case .answered: return "Answered"
+        case .declined: return "Declined"
+        case .cancelled: return "Cancelled"
+        case .failed: return "Failed"
+        case .released: return "Released"
+        }
+    }
 }
 
 struct AgentActivity: Decodable, Identifiable, Sendable { let id, text: String; let at: Int64? }
 
 struct HandoffCategory: Codable, Equatable, Sendable {
-    enum Kind: String, Codable { case existing, new }
+    enum Kind: String, Codable, Sendable { case existing, new }
     let kind: Kind
     var id: String?
     var name: String?
+
+    init(kind: Kind, id: String? = nil, name: String? = nil) {
+        self.kind = kind
+        self.id = id
+        self.name = name
+    }
+
+    private enum CodingKeys: String, CodingKey { case kind, id, name }
+
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try box.decode(Kind.self, forKey: .kind)
+        id = try box.decodeIfPresent(String.self, forKey: .id)
+        name = try box.decodeIfPresent(String.self, forKey: .name)
+        switch kind {
+        case .existing:
+            guard let id, !id.isEmpty, name == nil else { throw APIError.incompatible }
+        case .new:
+            guard let name, !name.isEmpty, id == nil else { throw APIError.incompatible }
+        }
+    }
 }
 
 struct HandoffDraft: Codable, Equatable, Sendable {
@@ -95,7 +180,7 @@ struct HandoffDraft: Codable, Equatable, Sendable {
 }
 
 struct AgentHandoff: Identifiable, Decodable, Sendable {
-    enum State: String, Decodable { case generating, pending, created, cancelled, expired, failed }
+    enum State: String, Decodable, Sendable { case generating, pending, created, cancelled, expired, failed }
     let id, dm, agent, revision, title, summary: String
     let state: State
     let manual: Bool
@@ -103,6 +188,7 @@ struct AgentHandoff: Identifiable, Decodable, Sendable {
     let members: [String]
     let createdChat: String?
     let expiresAt: Int64
+    var isExpired: Bool { Int64(Date().timeIntervalSince1970) >= expiresAt }
 }
 
 struct AgentProfile: Codable, Sendable {
@@ -117,6 +203,14 @@ struct AgentProfile: Codable, Sendable {
         try box.encode(avatar, forKey: .avatar)
         try box.encode(about, forKey: .about)
     }
+    var trimmed: AgentProfile {
+        AgentProfile(
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+            avatar: avatar,
+            about: about
+        )
+    }
     var valid: Bool { !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
@@ -125,6 +219,7 @@ struct AgentPreview: Decodable, Sendable {
     let backend: AgentBackend
     let features: [String]
     let expiresAt: Int64
+    var isExpired: Bool { Int64(Date().timeIntervalSince1970) >= expiresAt }
 }
 
 enum AgentLifecycle: String, Encodable, Sendable { case disconnect, archive, restore, delete, revoke }

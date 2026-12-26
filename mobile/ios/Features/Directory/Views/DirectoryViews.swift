@@ -81,8 +81,26 @@ struct DirectoryView: View {
     private func searchResults(_ directory: WorkspaceDirectory) -> some View {
         let categories = directory.active.filter { $0.name.localizedCaseInsensitiveContains(needle) }
         let threads = directory.threads.filter { !directory.isArchived($0) && $0.title.localizedCaseInsensitiveContains(needle) }
+        let dms = workspace.multiAgent ? workspace.agents.visible.filter { chat in
+            guard let dmID = chat.dm else { return false }
+            let peer = workspace.agents.agent(dmID)
+            return chat.title.localizedCaseInsensitiveContains(needle) || (peer?.label.localizedCaseInsensitiveContains(needle) == true)
+        } : []
         return Group {
-            if categories.isEmpty && threads.isEmpty { Text("No matching active entries.").foregroundStyle(palette.mutedForeground) }
+            if categories.isEmpty && threads.isEmpty && dms.isEmpty { Text("No matching active entries.").foregroundStyle(palette.mutedForeground) }
+            if !dms.isEmpty {
+                InstrumentLabel(text: "Matching direct messages", palette: palette).accessibilityAddTraits(.isHeader)
+                ForEach(dms) { chat in
+                    Button { Task { await workspace.navigate(.thread(chat.id)) } } label: {
+                        if let peer = workspace.agents.agent(chat.dm) {
+                            AgentLabel(workspace: workspace, palette: palette, agent: peer)
+                        } else { Text(chat.title).foregroundStyle(palette.foreground) }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .overlay(alignment: .top) { palette.border.frame(height: 1) }
+                    .disabled(workspace.busy)
+                }
+            }
             if !categories.isEmpty {
                 InstrumentLabel(text: "Matching categories", palette: palette).accessibilityAddTraits(.isHeader)
                 ForEach(Array(categories.enumerated()), id: \.element.id) { index, category in
@@ -251,13 +269,27 @@ struct ThreadRow: View {
     var index: Int? = nil
     var onOpen: () -> Void = {}
 
+    private var rowDetail: String? {
+        var parts: [String] = []
+        if let name = workspace.directory?.categories.first(where: { $0.id == thread.channel })?.name { parts.append(name) }
+        if workspace.multiAgent, let chat = workspace.agents.chat(thread.id) {
+            let count = workspace.agents.active(chat.members).count
+            parts.append(count == 1 ? "1 agent" : "\(count) agents")
+            let unread = workspace.inbox.reduce(into: 0) { sum, entry in
+                if entry.chat == thread.id && entry.unread { sum += 1 }
+            }
+            if unread > 0 { parts.append("\(unread) unread") }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         Button {
             onOpen()
             Task { await workspace.navigate(.thread(thread.id)) }
         } label: {
             MeridianListRow(index: index, title: thread.title,
-                            detail: workspace.directory?.categories.first(where: { $0.id == thread.channel })?.name,
+                            detail: rowDetail,
                             palette: palette, archived: workspace.directory?.isArchived(thread) == true)
                 .padding(.horizontal, MeridianSize.space3).frame(minHeight: 48)
         }
@@ -265,7 +297,7 @@ struct ThreadRow: View {
         .accessibilityLabel(thread.title)
         .accessibilityValue([
             index.map { "Index \(indexLabel($0))" },
-            workspace.directory?.categories.first(where: { $0.id == thread.channel })?.name,
+            rowDetail,
             workspace.directory?.isArchived(thread) == true ? "Archived" : nil
         ].compactMap { $0 }.joined(separator: ", "))
         .disabled(workspace.busy)

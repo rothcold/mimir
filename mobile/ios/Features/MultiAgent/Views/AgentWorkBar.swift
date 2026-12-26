@@ -4,21 +4,51 @@ struct AgentWorkBar: View {
     let workspace: Workspace
     let palette: Palette
     @State private var expanded = false
+
+    private var grouped: [(agentID: String, items: [AgentWork])] {
+        var order: [String] = []
+        var buckets: [String: [AgentWork]] = [:]
+        for item in workspace.agents.timeline.work {
+            if buckets[item.agent] == nil { order.append(item.agent) }
+            buckets[item.agent, default: []].append(item)
+        }
+        return order.map { ($0, buckets[$0] ?? []) }
+    }
+
     var body: some View {
         let work = workspace.agents.timeline.work
         if !work.isEmpty {
+            let groups = grouped
             let approvals = work.filter { $0.approval != nil }.count
+            let names = groups.compactMap { workspace.agents.agent($0.agentID)?.username }.joined(separator: ", ")
+            let summary = approvals > 0
+                ? "\(groups.count) working · \(approvals) \(approvals == 1 ? "approval" : "approvals")"
+                : "\(groups.count) working"
             DisclosureGroup(isExpanded: $expanded) {
                 ScrollView {
-                    ForEach(work) { item in AgentWorkRow(workspace: workspace, palette: palette, item: item, live: true) }
-                }.frame(maxHeight: 190)
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(groups, id: \.agentID) { group in
+                            if let agent = workspace.agents.agent(group.agentID) {
+                                AgentLabel(workspace: workspace, palette: palette, agent: agent, compact: true)
+                            }
+                            ForEach(group.items) { item in
+                                AgentWorkRow(workspace: workspace, palette: palette, item: item, live: true, showAgent: false)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .frame(maxHeight: approvals > 0 ? 280 : 210)
             } label: {
-                VStack(alignment: .leading) {
-                    Text("\(work.count) working · \(approvals) approvals").font(.subheadline.bold())
-                    Text(work.compactMap { workspace.agents.agent($0.agent)?.username }.joined(separator: ", ")).font(.caption).lineLimit(1)
-                }.frame(minHeight: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(summary).font(.subheadline.bold()).foregroundStyle(palette.foreground)
+                    Text(names).font(.caption).foregroundStyle(palette.mutedForeground).lineLimit(1)
+                }
+                .frame(minHeight: 44)
             }
-            .padding(.horizontal, 16).background(palette.sidebar)
+            .padding(.horizontal, 16)
+            .background(palette.sidebar)
+            .overlay(alignment: .top) { palette.border.frame(height: 1) }
         }
     }
 }
@@ -32,13 +62,19 @@ struct AgentTaskList: View {
     var body: some View {
         InstrumentLabel(text: chat == nil ? "Unfinished work / All threads and DM" : "Unfinished work / This thread only", palette: palette)
         if workspace.agents.checkedTasks == scope {
-            Text("\(workspace.agents.tasks.count) unfinished tasks")
-            ForEach(workspace.agents.tasks) { item in AgentWorkRow(workspace: workspace, palette: palette, item: item, live: false) }
+            Text("\(workspace.agents.tasks.count) unfinished \(workspace.agents.tasks.count == 1 ? "task" : "tasks")")
+                .font(.callout).foregroundStyle(palette.mutedForeground)
+            ForEach(workspace.agents.tasks) { item in
+                AgentWorkRow(workspace: workspace, palette: palette, item: item, live: false, showAgent: false)
+            }
         }
         Button("Check unfinished tasks") { Task { await workspace.checkTasks(agent: agent, chat: chat) } }
             .disabled(workspace.busy || workspace.offline)
-            .task(id: agent) {
+            .task(id: "\(agent):\(chat ?? "")") {
                 workspace.agents.checkedTasks = nil
+                while workspace.busy {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                }
                 await workspace.checkTasks(agent: agent, chat: chat)
             }
     }
@@ -49,20 +85,49 @@ private struct AgentWorkRow: View {
     let palette: Palette
     let item: AgentWork
     let live: Bool
+    var showAgent = true
     @State private var confirming = false
+    @State private var showActivity = false
+
+    private var agent: WorkspaceAgent? { workspace.agents.agent(item.agent) }
+    private var sourcePreview: String {
+        if let entry = workspace.agents.timeline.entries.first(where: {
+            $0.round == item.round && ($0.origin == .owner || $0.origin == .handoffSummary)
+        }), !entry.text.isEmpty {
+            return String(entry.text.prefix(120))
+        }
+        return "Message \(item.round.prefix(8))"
+    }
+
     var body: some View {
         WorkspaceCard(palette: palette) {
-            if let agent = workspace.agents.agent(item.agent) { AgentLabel(workspace: workspace, palette: palette, agent: agent, compact: true) }
-            Text("\(item.state.rawValue.capitalized) · \(item.mode)").font(.subheadline.bold())
-            if let chat = workspace.agents.chat(item.chat) { Text(workspace.agents.title(chat)).font(.caption) }
-            Text("Message: \(item.round)").font(.caption.monospaced()).textSelection(.enabled)
-            if let progress = item.progress { Text(progress).font(.callout) }
+            if showAgent, let agent { AgentLabel(workspace: workspace, palette: palette, agent: agent, compact: true) }
+            Text(item.statusLabel(online: agent?.online ?? false)).font(.subheadline.bold()).foregroundStyle(palette.foreground)
+            if !live, let chat = workspace.agents.chat(item.chat) {
+                Text(workspace.agents.title(chat)).font(.caption).foregroundStyle(palette.mutedForeground)
+            }
+            Text(sourcePreview).font(.caption).foregroundStyle(palette.mutedForeground).lineLimit(2)
+            if let progress = item.progress, !progress.isEmpty { Text(progress).font(.callout) }
             if live, let approval = item.approval, workspace.historyVerified {
-                Text(approval.text)
+                let submitting = workspace.agents.pendingApprovals.contains("\(item.delivery):\(approval.id)")
+                Text(approval.text).font(.callout)
                 ForEach(approval.choices, id: \.rawValue) { choice in
                     Button(choice == .deny ? "Deny" : choice == .session ? "Allow for session" : "Allow once") {
                         Task { await workspace.approveAgentWork(item, request: approval.id, choice: choice) }
                     }
+                    .disabled(submitting)
+                }
+            }
+            if live {
+                DisclosureGroup("Activity", isExpanded: $showActivity) {
+                    let steps = workspace.agents.timeline.activity[item.delivery] ?? []
+                    if steps.isEmpty { Text("No steps recorded yet.").font(.caption).foregroundStyle(palette.mutedForeground) }
+                    ForEach(steps) { step in
+                        Text(step.text).font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                        WorkspaceTimestamp(seconds: step.at, palette: palette, id: "liveStep-\(step.id)")
+                    }
+                }.onChange(of: showActivity) {
+                    if showActivity { Task { await workspace.showAgentActivity(item.delivery) } }
                 }
             }
             if let title = item.resolution {
@@ -73,6 +138,8 @@ private struct AgentWorkRow: View {
                         Text(item.state == .queued ? "Cancel this queued delivery only. Other recipients keep their tasks." : "This does not stop remote execution. A late result belongs to the original message. Release unknown results separately.")
                     }
             }
-        }.buttonStyle(ActionStyle(palette: palette)).disabled(workspace.busy || workspace.offline)
+        }
+        .buttonStyle(ActionStyle(palette: palette))
+        .disabled(workspace.busy || workspace.offline)
     }
 }

@@ -330,6 +330,30 @@ mod tests {
             }
             assert_eq!(serde_json::from_slice::<Value>(&json)?, expected);
         }
+        for invalid in multi_agent["invalid_requests"]
+            .as_array()
+            .ok_or("missing MA invalid requests")?
+        {
+            assert!(
+                matches!(
+                    codec.request(serde_json::to_vec(invalid)?),
+                    Err(NoiseFailure::InvalidRecord)
+                ),
+                "expected invalid MA request to be rejected: {invalid}"
+            );
+        }
+        for error_item in multi_agent["errors"]
+            .as_array()
+            .ok_or("missing MA errors")?
+        {
+            let reply: Reply = serde_json::from_value(error_item.clone())?;
+            let packet = v1::seal_control(&mut server, &reply)
+                .map_err(|_| NoiseFailure::InvalidRecord)?;
+            let NativeReply::Rejected { message, .. } = codec.response(packet)? else {
+                return Err("expected a rejected reply".into());
+            };
+            assert_eq!(message, error_item["message"].as_str().ok_or("missing message")?);
+        }
         Ok(())
     }
 

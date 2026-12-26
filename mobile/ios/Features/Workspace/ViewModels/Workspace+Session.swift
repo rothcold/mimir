@@ -92,7 +92,9 @@ extension Workspace {
             if case .thread = panel {} else { threadBack = panel }
         }
         if panel == .settings && next != .settings { resetAgentConnection(); passwordChangeError = nil; accountDeletionError = nil; onboarding.bindingChallenge = nil }
+        if panel != next { agents.uncertainHandoffs.removeAll() }
         panel = next
+        if multiAgent, case .category(let id) = next { initializeParticipants(.category(id)) }
         seen.removeAll()
         clearThreadHistory()
         catalog = nil
