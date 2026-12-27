@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager, closing, suppress
 from io import BytesIO
 from pathlib import Path
 from time import time
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,9 +34,12 @@ def local_only(event, args):
 
 sys.addaudithook(local_only)
 # Load the HTTP client and gateway only after installing the loopback audit hook.
-from aiohttp import ClientSession  # pyright: ignore[reportMissingImports]  # noqa: E402
-from gateway.config import PlatformConfig  # pyright: ignore[reportMissingImports]  # noqa: E402
+from aiohttp import ClientError, ClientSession  # pyright: ignore[reportMissingImports]  # noqa: E402
+from gateway.config import GatewayConfig, Platform, PlatformConfig  # pyright: ignore[reportMissingImports]  # noqa: E402
+from gateway.delivery import DeliveryRouter, DeliveryTarget, PartialDeliveryError  # pyright: ignore[reportMissingImports]  # noqa: E402
 from gateway.platform_registry import platform_registry  # pyright: ignore[reportMissingImports]  # noqa: E402
+from gateway.platforms._shared import PARTIAL, delivery_state  # pyright: ignore[reportMissingImports]  # noqa: E402
+from gateway.platforms.base import BasePlatformAdapter, SendResult  # pyright: ignore[reportMissingImports]  # noqa: E402
 from hermes_cli.plugins import PluginManager  # pyright: ignore[reportMissingImports]  # noqa: E402
 
 
@@ -944,6 +948,149 @@ class GatewayContract(unittest.IsolatedAsyncioTestCase):
         ])
         inbox = [e for e in await self.pages('inbox') if e['chat'] == chat]
         self.assertEqual([e['unread'] for e in inbox], [1, 1, 0])
+
+    async def test_cron_delivery_lengths_unicode_splitting_and_partial_failure(self):
+        entry = platform_registry.get('mimir')
+        assert entry is not None and entry.standalone_sender_fn is not None
+        self.assertTrue(self.adapter.splits_long_messages)
+
+        async def reply(event):
+            return 'Ready.'
+
+        self.adapter.set_message_handler(reply)
+        await self.login()
+        req = {'id': str(uuid4()), 'text': 'Cron delivery thread'}
+        await self.start_thread(req)
+        chat = req['id']
+        async with asyncio.timeout(5):
+            while (rows := await self.history(chat))[0]['state'] != 'answered':
+                await asyncio.sleep(.05)
+        await self.request('read_thread', chat=chat)
+
+        router = DeliveryRouter(GatewayConfig(), {Platform('mimir'): self.adapter})
+        target = DeliveryTarget(platform=Platform('mimir'), chat_id=chat, is_explicit=True)
+
+        single_cases = [
+            ('4000', 'a' * 3980 + '中🌲' * 5 + 'END-4000!!', True),
+            ('4001', 'b' * 3981 + '中🌲' * 5 + 'END-4001!!', True),
+            ('65536', '中🌲' * 32763 + 'END-65536!', False),
+        ]
+        for label, payload, notify in single_cases:
+            self.assertEqual(len(payload), int(label))
+            before = len(await self.history(chat))
+            result = await router._deliver_to_platform(
+                target, payload, {'job_id': f'job-{label}', 'notify': notify})
+            assert isinstance(result, SendResult)
+            self.assertTrue(result.success and result.message_id and result.message_id.startswith('push:'))
+            self.assertEqual(result.continuation_message_ids, ())
+            added = (await self.history(chat))[before:]
+            self.assertEqual(len(added), 1)
+            self.assertEqual(added[0]['text'], '')
+            self.assertEqual(added[0]['state'], 'answered')
+            self.assertEqual(added[0]['answer'], payload)
+            self.assertNotIn('[truncated, full output saved to', added[0]['answer'])
+
+        split_cases = [
+            ('65537-unicode', '🌲中' * 32763 + 'END-65537!!', {'job_id': 'job-65537-unicode', 'notify': True}),
+            ('65537-lines', 'line\n' * 13107 + 'X!', {'job_id': 'job-65537-lines', 'notify': False}),
+            ('65537-trailing-space', 'a' * 65536 + ' ', {'job_id': 'job-65537-trailing-space', 'notify': True}),
+            ('65537-no-metadata', 'u' * 65536 + 'Z', None),
+        ]
+        for label, payload, meta in split_cases:
+            self.assertEqual(len(payload), 65537, label)
+            before = len(await self.history(chat))
+            result = await router._deliver_to_platform(target, payload, meta)
+            assert isinstance(result, SendResult)
+            self.assertTrue(result.success and result.message_id and result.message_id.startswith('push:'))
+            self.assertEqual(len(result.continuation_message_ids), 1)
+            expected_ids = [*result.continuation_message_ids, result.message_id]
+            self.assertEqual(result.raw_response, {'message_ids': expected_ids})
+            added = (await self.history(chat))[before:]
+            self.assertEqual(len(added), 2)
+            self.assertEqual([row['id'] for row in added], [mid.removeprefix('push:') for mid in expected_ids])
+            self.assertTrue(all(1 <= len(row['answer']) <= 65536 and row['answer'].strip() for row in added))
+            self.assertEqual(''.join(row['answer'] for row in added), payload)
+
+        # Partial failure after chunk 1 lands: report partial_overflow and never replay or send chunk 3.
+        three_parts = 'P1-' + ('a' * 65533) + 'P2-' + ('b' * 65533) + 'P3-END'
+        before = len(await self.history(chat))
+        real_post = self.adapter.post
+        push_calls = []
+
+        async def fail_second_push(route, data):
+            if route == 'push':
+                push_calls.append(data)
+                if len(push_calls) == 2:
+                    raise ClientError('simulated mid-split disconnect')
+            return await real_post(route, data)
+
+        with patch.object(self.adapter, 'post', side_effect=fail_second_push):
+            with self.assertRaises(PartialDeliveryError) as raised:
+                await router._deliver_to_platform(
+                    target, three_parts, {'job_id': 'job-partial', 'notify': True})
+        partial_result = raised.exception.result
+        self.assertFalse(partial_result.success)
+        self.assertTrue(BasePlatformAdapter._is_partial_delivery(partial_result))
+        self.assertEqual(partial_result.raw_response['delivered_chunks'], 1)
+        self.assertEqual(partial_result.raw_response['total_chunks'], 3)
+        self.assertEqual(len(push_calls), 2)
+        added = (await self.history(chat))[before:]
+        self.assertEqual(len(added), 1)
+        self.assertEqual(added[0]['answer'], push_calls[0]['text'])
+
+        # _send_with_retry must also stop on partial_overflow without replaying chunk 1 or plain-text fallback.
+        before = len(await self.history(chat))
+        push_calls.clear()
+        with patch.object(self.adapter, 'post', side_effect=fail_second_push):
+            retried = await self.adapter._send_with_retry(
+                chat, three_parts, metadata={'job_id': 'job-partial-retry', 'notify': True})
+        self.assertFalse(retried.success)
+        self.assertTrue(BasePlatformAdapter._is_partial_delivery(retried))
+        self.assertEqual(len(push_calls), 2)
+        self.assertEqual(len((await self.history(chat))[before:]), 1)
+
+        # Invalid or un-splittable payloads fail before sending chunk 1.
+        before = len(await self.history(chat))
+        for invalid in ('   ', ' ' * 65536 + 'a', 'bad-\ud800-surrogate'):
+            self.assertFalse((await self.adapter.send(chat, invalid, metadata={'notify': True})).success)
+            self.assertIn('error', await entry.standalone_sender_fn(PlatformConfig(enabled=True), chat, invalid))
+        self.assertEqual(len(await self.history(chat)), before)
+
+        # Standalone selfhost delivery at 4,001, 65,536 (emoji), 65,537, and partial failure without replay.
+        for payload, expected_count in (
+            ('s' * 3991 + 'STANDALONE', 1),
+            ('🌲' * 65526 + 'EMOJI65536', 1),
+            ('🌲' * 65526 + 'EMOJI65537!', 2),
+        ):
+            before = len(await self.history(chat))
+            res = await entry.standalone_sender_fn(PlatformConfig(enabled=True), chat, payload)
+            self.assertTrue(res.get('success'), res)
+            added = (await self.history(chat))[before:]
+            self.assertEqual(len(added), expected_count)
+            self.assertEqual(''.join(row['answer'] for row in added), payload)
+            if expected_count > 1:
+                self.assertEqual(len(res['delivered_message_ids']), expected_count)
+
+        before = len(await self.history(chat))
+        real_client_post = ClientSession.post
+        standalone_calls = []
+
+        def fail_second_standalone(session, url, *args, **kwargs):
+            if str(url).endswith('/adapter/push'):
+                standalone_calls.append(kwargs.get('json'))
+                if len(standalone_calls) == 2:
+                    raise ClientError('simulated standalone disconnect')
+            return real_client_post(session, url, *args, **kwargs)
+
+        with patch.object(ClientSession, 'post', fail_second_standalone):
+            partial_standalone = await entry.standalone_sender_fn(PlatformConfig(enabled=True), chat, three_parts)
+        self.assertIn('error', partial_standalone)
+        self.assertEqual(delivery_state(partial_standalone), PARTIAL)
+        self.assertEqual(partial_standalone['delivered_chunks'], 1)
+        self.assertEqual(partial_standalone['total_chunks'], 3)
+        self.assertEqual(len(partial_standalone['delivered_message_ids']), 1)
+        self.assertEqual(len(standalone_calls), 2)
+        self.assertEqual(len((await self.history(chat))[before:]), 1)
 
     async def test_boundary(self):
         wrong_pin = bytes(byte ^ 0xff for byte in bytes.fromhex(self.pin)).hex()

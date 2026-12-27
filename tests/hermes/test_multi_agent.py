@@ -33,8 +33,11 @@ def local_only(event, args):
 sys.addaudithook(local_only)
 from aiohttp import ClientError, ClientSession, TCPConnector, web  # noqa: E402
 from gateway.authz_mixin import GatewayAuthorizationMixin  # noqa: E402
-from gateway.config import PlatformConfig  # noqa: E402
+from gateway.config import GatewayConfig, Platform, PlatformConfig  # noqa: E402
+from gateway.delivery import DeliveryRouter, DeliveryTarget, PartialDeliveryError  # noqa: E402
 from gateway.platform_registry import platform_registry  # noqa: E402
+from gateway.platforms._shared import PARTIAL, delivery_state  # noqa: E402
+from gateway.platforms.base import BasePlatformAdapter, SendResult  # noqa: E402
 from gateway.run_inbound import GatewayInboundMixin  # noqa: E402
 from gateway.session_context import reset_session_vars, set_session_vars  # noqa: E402
 from hermes_cli.plugins import PluginManager  # noqa: E402
@@ -82,6 +85,8 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.push_connection = None
         self.poll_status = 'approved'
         self.drop = None
+        self.drop_on_push = None
+        self.push_attempts = 0
         self.decision = 'once'
         app = web.Application()
         self.knowledge = self.module.knowledge
@@ -168,7 +173,11 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
 
     async def handle(self, request):
         try:
-            body = await request.json()
+            raw = await request.read()
+            if request.path == '/integration/v2/agent':
+                self.assertEqual(request.headers.get('Content-Type'), 'application/json')
+                self.assertLessEqual(len(raw), 256 * 1024)
+            body = json.loads(raw)
             op = body.get('op') or request.path.rsplit('/', 1)[-1]
             self.requests.append((op, body))
             if request.secure:
@@ -228,6 +237,13 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
                                           'older' if op == 'history' else 'next': None if cursor else '2'})
             if op in ('admit', 'update', 'approve', 'finish', 'workspace'):
                 self.assertEqual(body['claim'], 'claim-' + body['delivery'])
+            if op == 'push':
+                self.push_attempts += 1
+                self.assertTrue(isinstance(body.get('text'), str) and body['text'].strip())
+                self.assertLessEqual(len(body['text']), 32000)
+                self.assertNotIn('\0', body['text'])
+                if self.drop_on_push == self.push_attempts:
+                    request.transport.close()
             if self.drop == op:
                 request.transport.close()
             if op == 'workspace':
@@ -804,6 +820,211 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         await self.adapter.on_processing_complete(event, None)
         self.assertEqual(len(self.calls('finish')), 1)
         self.assertEqual(self.calls('push'), [])
+
+    async def test_cron_delivery_splits_unicode_and_reports_partial_failure(self):
+        await self.hosted()
+        self.assertTrue(self.adapter.splits_long_messages)
+        self.assertTrue(await self.adapter.connect())
+        await self.wait('claim')
+        binding = self.adapter._multi.current
+        target_chat = binding.prefix + 'thread'
+        router = DeliveryRouter(GatewayConfig(), {Platform('mimir'): self.adapter})
+        target = DeliveryTarget(platform=Platform('mimir'), chat_id=target_chat, is_explicit=True)
+
+        cases = [
+            ('4000', 'a' * 3980 + '中🌲' * 5 + 'END-4000!!', True, 1),
+            ('4001', 'b' * 3981 + '中🌲' * 5 + 'END-4001!!', True, 1),
+            ('32000', '🌲' * 31990 + 'END-32000!', True, 1),
+            ('65536', '🌲中' * 32763 + 'END-65536!', True, 3),
+            ('65537', '🌲中' * 32763 + 'END-65537!!', False, 3),
+        ]
+        for label, payload, notify, expected_parts in cases:
+            self.assertEqual(len(payload), int(label))
+            before = len(self.calls('push'))
+            result = await router._deliver_to_platform(
+                target, payload, {'job_id': f'multi-{label}', 'notify': notify})
+            assert isinstance(result, SendResult)
+            self.assertTrue(result.success and result.message_id and result.message_id.startswith('push:'))
+            added = self.calls('push')[before:]
+            self.assertEqual(len(added), expected_parts)
+            self.assertEqual(''.join(item['text'] for item in added), payload)
+            self.assertTrue(all(item['chat'] == 'thread' for item in added))
+            if expected_parts == 1:
+                self.assertEqual(result.continuation_message_ids, ())
+            else:
+                expected_ids = [*result.continuation_message_ids, result.message_id]
+                self.assertEqual(len(expected_ids), expected_parts)
+                self.assertEqual(result.raw_response, {'message_ids': expected_ids})
+
+        # Partial failure on chunk 2 of 3 stops immediately and reports partial_overflow without replay.
+        oversized = '🌲中' * 32763 + 'END-65537!!'
+        before = len(self.calls('push'))
+        self.push_attempts = 0
+        self.drop_on_push = 2
+        with self.assertRaises(PartialDeliveryError) as raised:
+            await router._deliver_to_platform(target, oversized, {'job_id': 'multi-partial', 'notify': True})
+        self.drop_on_push = None
+        partial = raised.exception.result
+        self.assertFalse(partial.success)
+        self.assertTrue(BasePlatformAdapter._is_partial_delivery(partial))
+        self.assertIn('(receipt timed out or was not received)', partial.error)
+        self.assertEqual(partial.raw_response['delivered_chunks'], 1)
+        self.assertEqual(partial.raw_response['total_chunks'], 3)
+        self.assertEqual(len(self.calls('push')) - before, 2)
+
+        # Standalone v2 reuses one push_connect across all chunks and rejects NUL before chunk 1.
+        send = self.module.standalone_send
+        connects_before = len(self.calls('push_connect'))
+        pushes_before = len(self.calls('push'))
+        self.assertIn('error', await send(None, target_chat, 'a' * 32005 + '\0'))
+        self.assertEqual(len(self.calls('push_connect')), connects_before)
+        self.assertEqual(len(self.calls('push')), pushes_before)
+
+        res = await send(None, target_chat, oversized)
+        self.assertTrue(res.get('success'), res)
+        self.assertEqual(len(self.calls('push_connect')) - connects_before, 1)
+        added = self.calls('push')[pushes_before:]
+        self.assertEqual(len(added), 3)
+        self.assertEqual(''.join(item['text'] for item in added), oversized)
+        self.assertEqual(len(res['delivered_message_ids']), 3)
+
+        connects_before = len(self.calls('push_connect'))
+        pushes_before = len(self.calls('push'))
+        self.push_attempts = 0
+        self.drop_on_push = 2
+        partial_standalone = await send(None, target_chat, oversized)
+        self.drop_on_push = None
+        self.assertIn('error', partial_standalone)
+        self.assertEqual(delivery_state(partial_standalone), PARTIAL)
+        self.assertEqual(partial_standalone['delivered_chunks'], 1)
+        self.assertEqual(partial_standalone['total_chunks'], 3)
+        self.assertEqual(len(partial_standalone['delivered_message_ids']), 1)
+        self.assertEqual(len(self.calls('push_connect')) - connects_before, 1)
+        self.assertEqual(len(self.calls('push')) - pushes_before, 2)
+
+    async def test_hosted_v1_cron_delivery_unicode_and_partial_failure(self):
+        v1_requests = []
+        v1_pushes = []
+        v1_push_only = set()
+        drop_push_at: list[int | None] = [None]
+        v1_connection: list[str | None] = [None]
+
+        async def v1_handle(request):
+            raw = await request.read()
+            self.assertLessEqual(len(raw), 512 * 1024)
+            self.assertEqual(request.headers.get('Authorization'), 'Bearer ' + TOKEN)
+            route = request.match_info['route']
+            body = json.loads(raw)
+            v1_requests.append((route, request.headers.get('X-Rothcold-Connection'), body))
+            if route == 'connect':
+                conn = secrets.token_urlsafe(32)
+                if body.get('push_only'):
+                    v1_push_only.add(conn)
+                else:
+                    v1_connection[0] = conn
+                return web.json_response({'connection': conn})
+            if route in ('claim', 'title-claim'):
+                return web.json_response(None)
+            if route == 'push':
+                conn = request.headers.get('X-Rothcold-Connection')
+                self.assertTrue(conn == v1_connection[0] or conn in v1_push_only)
+                self.assertTrue(isinstance(body.get('text'), str) and body['text'].strip())
+                self.assertLessEqual(len(body['text']), 65536)
+                self.assertNotIn('\0', body['text'])
+                v1_pushes.append((conn, body))
+                if drop_push_at[0] == len(v1_pushes):
+                    request.transport.close()
+                return web.json_response({})
+            return web.json_response({})
+
+        v1_app = web.Application()
+        v1_app.router.add_post('/integration/v1/{route}', v1_handle)
+        v1_runner = web.AppRunner(v1_app)
+        await v1_runner.setup()
+        self.addAsyncCleanup(v1_runner.cleanup)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tmp = PROFILE.parent / 'tmp'
+        tls.load_cert_chain(tmp / 'cert.pem', tmp / 'key.pem')
+        await web.TCPSite(v1_runner, '127.0.0.1', 0, ssl_context=tls).start()
+        v1_port = v1_runner.addresses[0][1]
+        self.https_port = v1_port
+
+        hosted_env = {
+            'ROTHCOLD_AGENT_MODE': 'hosted',
+            'ROTHCOLD_AGENT_INTEGRATION_ENDPOINT': f'https://127.0.0.1:{v1_port}',
+            'ROTHCOLD_AGENT_INTEGRATION_TOKEN': TOKEN,
+            'ROTHCOLD_AGENT_ALLOWED_USERS': 'owner',
+        }
+        with patch.dict(os.environ, hosted_env):
+            adapter = platform_registry.create_adapter('mimir', PlatformConfig(enabled=True))
+            assert adapter is not None
+            self.addAsyncCleanup(adapter.disconnect)
+            self.assertTrue(await adapter.connect())
+            async with asyncio.timeout(10):
+                while v1_connection[0] is None:
+                    await asyncio.sleep(.02)
+
+            chat = str(uuid4())
+            router = DeliveryRouter(GatewayConfig(), {Platform('mimir'): adapter})
+            target = DeliveryTarget(platform=Platform('mimir'), chat_id=chat, is_explicit=True)
+
+            # 65,536 4-byte emoji must fit inside the 512 KiB Hosted v1 JSON limit (UTF-8, not \uXXXX).
+            emoji_65536 = '🌲' * 65526 + 'END-65536!'
+            self.assertEqual(len(emoji_65536), 65536)
+            before = len(v1_pushes)
+            res = await router._deliver_to_platform(target, emoji_65536, {'job_id': 'h1', 'notify': True})
+            assert isinstance(res, SendResult)
+            self.assertTrue(res.success and res.continuation_message_ids == ())
+            self.assertEqual(len(v1_pushes) - before, 1)
+            self.assertEqual(v1_pushes[-1][1]['text'], emoji_65536)
+
+            # 65,537 Unicode with notify=False splits cleanly into 2 ordered messages.
+            emoji_65537 = '🌲' * 65526 + 'END-65537!!'
+            before = len(v1_pushes)
+            res = await router._deliver_to_platform(target, emoji_65537, {'job_id': 'h2', 'notify': False})
+            assert isinstance(res, SendResult)
+            self.assertTrue(res.success and len(res.continuation_message_ids) == 1)
+            added = [item[1]['text'] for item in v1_pushes[before:]]
+            self.assertEqual(len(added), 2)
+            self.assertEqual(''.join(added), emoji_65537)
+
+            # NUL in chunk 2 is rejected before sending chunk 1.
+            before = len(v1_pushes)
+            self.assertFalse((await adapter.send(chat, 'a' * 65537 + '\0', metadata={'notify': True})).success)
+            self.assertEqual(len(v1_pushes), before)
+
+            # Partial failure on chunk 2 of 3 raises PartialDeliveryError without replay.
+            three_parts = 'H1-' + ('🌲' * 65533) + 'H2-' + ('中' * 65533) + 'H3-END'
+            before = len(v1_pushes)
+            drop_push_at[0] = before + 2
+            with self.assertRaises(PartialDeliveryError) as raised:
+                await router._deliver_to_platform(target, three_parts, {'job_id': 'h3', 'notify': True})
+            drop_push_at[0] = None
+            self.assertTrue(BasePlatformAdapter._is_partial_delivery(raised.exception.result))
+            self.assertEqual(raised.exception.result.raw_response['delivered_chunks'], 1)
+            self.assertEqual(raised.exception.result.raw_response['total_chunks'], 3)
+            self.assertEqual(len(v1_pushes) - before, 2)
+
+            # Standalone Hosted v1 reuses one push_only handle for multi-chunk emoji and reports partial failure.
+            before_handles = len(v1_push_only)
+            before_pushes = len(v1_pushes)
+            res = await self.module.standalone_send(None, chat, emoji_65537)
+            self.assertTrue(res.get('success'), res)
+            self.assertEqual(len(v1_push_only) - before_handles, 1)
+            self.assertEqual(len(v1_pushes) - before_pushes, 2)
+            self.assertEqual(v1_pushes[-2][0], v1_pushes[-1][0])
+            self.assertEqual(v1_pushes[-2][1]['text'] + v1_pushes[-1][1]['text'], emoji_65537)
+
+            before_handles = len(v1_push_only)
+            before_pushes = len(v1_pushes)
+            drop_push_at[0] = before_pushes + 2
+            partial_res = await self.module.standalone_send(None, chat, three_parts)
+            drop_push_at[0] = None
+            self.assertEqual(delivery_state(partial_res), PARTIAL)
+            self.assertEqual(partial_res['delivered_chunks'], 1)
+            self.assertEqual(partial_res['total_chunks'], 3)
+            self.assertEqual(len(v1_push_only) - before_handles, 1)
+            self.assertEqual(len(v1_pushes) - before_pushes, 2)
 
 
 if __name__ == '__main__':
