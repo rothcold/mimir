@@ -14,13 +14,17 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from ios_reconnect import FixtureControl, background, reconnect_fixture
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "noise"))
 
-from noise_fixture import NoiseFixture
+if TYPE_CHECKING:
+    from ..noise.noise_fixture import NoiseFixture
+else:
+    from noise_fixture import NoiseFixture
 
 UI_SUITE = "RothcoldUITests/IOSWorkspaceUITests"
 UI_TRANSFER = f"{UI_SUITE}/testVerifiedWorkspaceRestoreAndFilePreview"
@@ -34,7 +38,7 @@ HOSTED_SIGN_IN = " fixture password "  # Accepted only by the disposable loopbac
 
 
 @contextlib.contextmanager
-def server(binary):
+def server(binary, *, multi_agent=False):
     with tempfile.TemporaryDirectory(prefix="rothcold-ios-noise-") as directory:
         workspace = Path(directory) / "workspace"
         owner, adapter = secrets.token_hex(32), secrets.token_hex(32)
@@ -44,6 +48,8 @@ def server(binary):
             "ROTHCOLD_AGENT_OWNER_TOKEN": owner,
             "ROTHCOLD_AGENT_ADAPTER_TOKEN": adapter,
         }
+        if multi_agent:
+            server_env.update(ROTHCOLD_MULTI_AGENT="1", ROTHCOLD_MULTI_AGENT_BACKENDS="hermes")
         pin = subprocess.check_output([binary, "noise-pin"], env=server_env, text=True, timeout=5).strip()
         with subprocess.Popen([binary], env=server_env, stdout=subprocess.PIPE) as process:
             try:
@@ -379,7 +385,8 @@ def simulator_test(simulator, env, output, only_testing=None):
     base = ["xcodebuild", "-project", "mobile/ios/Rothcold.xcodeproj", "-scheme", "Rothcold", "-configuration", "Debug",
             "-destination", f"platform=iOS Simulator,id={simulator}", "-derivedDataPath", str(derived),
             "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-",
-            "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER="]
+            "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=",
+            "ROTHCOLD_OFFICIAL_ENDPOINT=", "ROTHCOLD_OFFICIAL_PIN=", "ROTHCOLD_GITHUB_CALLBACK_HOST="]
     selection = [f"-only-testing:{only_testing}"] if only_testing else []
     runner_env = {f"TEST_RUNNER_{name}": value for name, value in env.items()}
     with tempfile.TemporaryDirectory(prefix="ui-", dir=output) as scratch:

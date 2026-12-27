@@ -106,6 +106,8 @@ impl HostedState {
                     if let Some(path) = deletion_ledger {
                         host.open_ledger(&path, allow_new_ledger)?;
                     }
+                    host.store
+                        .prepare_multi_agent(rothcold_host_store::multi::enabled())?;
                     host.store.recover_after_restart()?;
                     Ok(host)
                 })();
@@ -404,6 +406,10 @@ impl HostedStore {
                 .join(account.as_uuid().simple().to_string())
                 .join("attachments")
         }
+    }
+
+    pub(crate) fn multi_attachment_dir(&self, account: AccountId) -> Result<PathBuf, HostedError> {
+        self.attachment_dir(account)
     }
 
     fn attachment_dir(&self, account: AccountId) -> Result<PathBuf, HostedError> {

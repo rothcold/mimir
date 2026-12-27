@@ -3,6 +3,7 @@ import Foundation
 extension Workspace {
     func clearThreadHistory() {
         historyGeneration += 1
+        agents.timeline = AgentTimeline()
         historyWindow = nil
         turns = []
         updates = [:]
@@ -111,6 +112,7 @@ extension Workspace {
     }
 
     func jumpToFirstUnread() async {
+        if multiAgent { await earlierAgentHistory(firstUnread: true); return }
         guard case .thread(let chat) = panel, let unread = entryUnread, !unread.isEmpty else { return }
         let generation = historyGeneration
         guard currentHistory(chat, generation), !usesHistoryWindow || historyVerified else { return }

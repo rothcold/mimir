@@ -17,8 +17,8 @@ use std::{
 use uuid::Uuid;
 
 const AVATAR_LIMIT: usize = 5 * 1024 * 1024;
-const FILE_LIMIT: u64 = 25 * 1024 * 1024;
-const CHUNK: u64 = 64 * 1024;
+pub(super) const FILE_LIMIT: u64 = 25 * 1024 * 1024;
+pub(super) const CHUNK: u64 = 64 * 1024;
 
 pub(super) async fn avatar(State(state): State<Bridge>, req: Request) -> Result<Response, Failure> {
     let credentials = Credentials::read(req.headers())?;
@@ -188,7 +188,7 @@ impl Download {
     }
 }
 
-fn open_blob(dir: &FsPath, id: Uuid, size: u64) -> Result<File, HostedError> {
+pub(super) fn open_blob(dir: &FsPath, id: Uuid, size: u64) -> Result<File, HostedError> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

@@ -38,7 +38,10 @@ const MAX_PASSWORD: usize = 512;
 pub(super) async fn run() -> io::Result<()> {
     let args: Vec<OsString> = env::args_os().skip(1).take(5).collect();
     match args.as_slice() {
-        [] => serve().await,
+        [] => {
+            rothcold_host_store::multi::validate_config()?;
+            serve().await
+        }
         [command] if command == "noise-pin" => identity::print_pin(&data_dir()?),
         [command, kind] if command == "health" && (kind == "live" || kind == "ready") => {
             health::probe(&configured_data_dir()?, kind == "ready").await
@@ -287,6 +290,11 @@ async fn serve() -> io::Result<()> {
         config.browser.as_ref().map(|browser| browser.origin()),
         &integration_host,
     )?;
+    if rothcold_host_store::multi::enabled() && pairing.is_none() {
+        return Err(io::Error::other(
+            "Hosted multi-agent mode requires an agent pairing origin",
+        ));
+    }
     let host_keys = match optional(GIT_HOST_KEYS)? {
         Some(path) => Some(std::fs::read_to_string(path)?),
         None => None,

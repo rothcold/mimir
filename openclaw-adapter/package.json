@@ -1,0 +1,18 @@
+{
+  "name": "@mimir/openclaw-mimir",
+  "version": "0.6.0-dev.0",
+  "private": true,
+  "type": "module",
+  "files": ["*.js", "openclaw.plugin.json"],
+  "peerDependencies": { "openclaw": "2026.12.21" },
+  "openclaw": {
+    "extensions": ["./index.js"],
+    "compat": { "pluginApi": "2026.12.21", "minGatewayVersion": "2026.12.21" },
+    "channel": {
+      "id": "mimir",
+      "label": "Mimir",
+      "selectionLabel": "Mimir (paired Agent)",
+      "blurb": "Receive direct text tasks for a paired Mimir Agent."
+    }
+  }
+}

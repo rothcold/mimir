@@ -13,7 +13,9 @@ import { WorkspaceIcon } from "../../../components/workspace-icon.tsx";
 import type { Channel, Chat } from "../../../lib/workspace/models.ts";
 import { isPlainLinkClick } from "../../../utils/link-click.ts";
 
+type DirectLink = Pick<Chat, "id" | "title">;
 type SearchProps = {
+	directMessages?: DirectLink[];
 	channels: Channel[];
 	chats: Chat[];
 	setOpen: (open: boolean) => void;
@@ -21,6 +23,7 @@ type SearchProps = {
 };
 
 type SearchResults = {
+	directMessages: DirectLink[];
 	groups: Channel[];
 	threads: { chat: Chat; category: string | undefined }[];
 	label: string;
@@ -30,6 +33,7 @@ function findWorkspaceMatches(
 	channels: Channel[],
 	chats: Chat[],
 	query: string,
+	direct: DirectLink[],
 ): SearchResults {
 	const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
 	const matches = (label: string) =>
@@ -41,12 +45,13 @@ function findWorkspaceMatches(
 			category: channels.find((group) => group.id === chat.channel)?.name,
 		}))
 		.filter(({ chat, category }) => matches(`${chat.title} ${category ?? ""}`));
-	const count = threads.length + groups.length;
+	const directMessages = direct.filter((d) => matches(d.title));
+	const count = threads.length + groups.length + directMessages.length;
 	const suffix = count === 1 ? "match" : "matches";
 	const label = terms.length
 		? `${count} ${suffix}`
 		: "Thread titles and categories";
-	return { groups, threads, label };
+	return { groups, threads, directMessages, label };
 }
 
 function resultNavigation(
@@ -128,6 +133,20 @@ function WorkspaceSearchResults({
 						</a>
 					</li>
 				))}
+				{!!matches.directMessages.length && (
+					<>
+						<li className="result-group eyebrow">Direct messages</li>
+						{matches.directMessages.map((dm) => (
+							<li key={dm.id}>
+								<a href={`#${dm.id}`} onClick={close}>
+									<WorkspaceIcon name="thread" />
+									<strong>{dm.title}</strong>
+									<small>DM</small>
+								</a>
+							</li>
+						))}
+					</>
+				)}
 				{matches.groups.length === 0 && categories}
 			</ul>
 			<p className="search-scope" role="status">
@@ -158,6 +177,7 @@ function useSearchShortcut(open: () => void) {
 }
 
 export function WorkspaceSearch({
+	directMessages = [],
 	channels,
 	chats,
 	setOpen,
@@ -168,7 +188,7 @@ export function WorkspaceSearch({
 	const input = useRef<HTMLInputElement>(null);
 	const results = useRef<HTMLUListElement>(null);
 	const [query, setQuery] = useState("");
-	const matches = findWorkspaceMatches(channels, chats, query);
+	const matches = findWorkspaceMatches(channels, chats, query, directMessages);
 	const open = useCallback(() => {
 		setVisible(true);
 		setOpen(true);

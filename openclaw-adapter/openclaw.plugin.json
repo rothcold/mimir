@@ -1,0 +1,33 @@
+{
+  "id": "mimir",
+  "name": "Mimir",
+  "description": "Mimir Agent channel for OpenClaw",
+  "channels": ["mimir"],
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} },
+  "channelConfigs": {
+    "mimir": {
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "accounts": {
+            "type": "object",
+            "propertyNames": { "pattern": "^[a-z][a-z0-9_-]{0,47}$" },
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["origin", "host", "agentId"],
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "origin": { "type": "string" },
+                "host": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "agentId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,47}$" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

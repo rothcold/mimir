@@ -6,6 +6,7 @@ from pathlib import Path
 
 from hermes_constants import get_hermes_home
 
+from . import multi_agent
 from .pairing import PairStartLimited, PairStore, has_manual_config
 
 # Official Mimir Hosted authorities; the local owner asks for them by sending /mimir-connect.
@@ -77,11 +78,17 @@ def connect_command(raw_args, *, source=None, platform=None, session_id=None, se
     try:
         if not _authorized_local_source(source, session_id, session_key):
             return 'Only a supported local Hermes owner session can start Mimir pairing.'
-        if has_manual_config():
-            return 'Mimir pairing is unavailable while manual adapter configuration is present.'
-        store = PairStore(get_hermes_home())
-        _provision_official_settings(store)
-        _url, code = asyncio.run(store.begin(_instance_name()))
+        if multi_agent.enabled():
+            store = multi_agent.configuration()
+            if not isinstance(store, multi_agent.MultiPairStore):
+                return 'Mimir pairing is unavailable while a manual credential is present.'
+            _url, code = asyncio.run(store.begin_multi(_instance_name()))
+        else:
+            if has_manual_config():
+                return 'Mimir pairing is unavailable while manual adapter configuration is present.'
+            store = PairStore(get_hermes_home())
+            _provision_official_settings(store)
+            _url, code = asyncio.run(store.begin(_instance_name()))
         if code is None:
             return 'This profile already has a connection or an activation in progress. Check the connection in Mimir.'
         return f'Please enter this verification code in your Mimir workspace.\n{code}'

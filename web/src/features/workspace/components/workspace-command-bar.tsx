@@ -41,6 +41,17 @@ export function WorkspaceCommandBar({
 					{chat ? "Thread" : channel ? "Category" : "Workspace"}
 				</span>
 				<BreadcrumbList className="workspace-crumbs">
+					{route.agents && (
+						<BreadcrumbItem aria-current="page">Agents</BreadcrumbItem>
+					)}
+					{route.conversation?.dm && (
+						<BreadcrumbItem aria-current="page">
+							Direct messages /{" "}
+							{directory.roster?.items.find(
+								(a) => a.id === route.conversation?.dm,
+							)?.display_name ?? route.conversation.title}
+						</BreadcrumbItem>
+					)}
 					{settings && (
 						<BreadcrumbItem aria-current="page">Settings</BreadcrumbItem>
 					)}
@@ -89,6 +100,18 @@ export function WorkspaceCommandBar({
 			<WorkspaceSearch
 				channels={channels}
 				chats={chats}
+				directMessages={directory.conversations?.flatMap((c) => {
+					if (!c.dm) return [];
+					const agent = directory.roster?.items.find((a) => a.id === c.dm);
+					return [
+						{
+							id: c.id,
+							title: agent
+								? `${agent.display_name} @${agent.username}`
+								: c.title,
+						},
+					];
+				})}
 				setOpen={setSearchOpen}
 				onThreadOpen={rememberThreadOpener}
 			/>

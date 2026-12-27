@@ -1,0 +1,16 @@
+#!/bin/sh
+# Requires exclusive access to 127.0.0.1:8766 only while XCTest runs.
+set -eu
+cd "$(dirname "$0")/.."
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+unset XCODE_XCCONFIG_FILE
+script/ios-core
+cargo build --locked --manifest-path server/Cargo.toml --target-dir server/target --bin rothcold-agent --example noise-fixture
+generated="$PWD/mobile/ios/Generated"
+xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -D DEBUG \
+    -I "$generated" -Xcc "-fmodule-map-file=$generated/rothcold_mobileFFI.modulemap" \
+    "$generated/rothcold_mobile.swift" mobile/ios/Core/Networking/*.swift mobile/ios/Core/Storage/*.swift \
+    mobile/ios/Features/*/Models/*.swift mobile/ios/Features/*/ViewModels/*.swift \
+    mobile/ios/Tests/UnitTests/*.swift mobile/ios/Tests/IntegrationTests/*.swift \
+    mobile/core/target/debug/librothcold_mobile.a -o "$PWD/mobile/core/target/ios-native-tests"
+exec python3 -B tests/ios/ios_multi_agent.py

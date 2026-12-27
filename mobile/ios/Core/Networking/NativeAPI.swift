@@ -264,6 +264,31 @@ actor NativeAPI {
         let _: DeviceReceipt = try await transaction { try await $0.call(.me, .device, timeout: 3) }
     }
 
+    private func requireMultiAgent() throws {
+        guard authenticated, supports(.multiAgentV1) else { throw APIError.unsupportedCapability }
+    }
+
+    func agentCall<T: Decodable & Sendable>(_ command: AgentCommand, _ operation: AgentOperation) async throws -> T {
+        try requireMultiAgent()
+        return try await transaction { try await $0.agentCall(command, operation) }
+    }
+
+    func agentPerform(_ command: AgentCommand) async throws {
+        let _: EmptyResult = try await agentCall(command, .ok)
+    }
+
+    func agentPages<T: Decodable & Sendable>(_ operation: AgentOperation, _ command: @Sendable (String?) -> AgentCommand) async throws -> [T] {
+        try requireMultiAgent()
+        return try await transaction { link in
+            try await link.collect { try await link.agentCall(command($0), operation) }
+        }
+    }
+
+    func agentCategories() async throws -> [DirectoryCategory] {
+        try requireMultiAgent()
+        return try await transaction { try await $0.pages(NativeRequest.categories, .categories) }
+    }
+
     func directory() async throws -> WorkspaceDirectory {
         try await transaction { link in
             let categories: [DirectoryCategory] = try await link.pages(NativeRequest.categories, .categories)
@@ -357,6 +382,15 @@ struct WorkspaceDirectory: Sendable {
         active = activeDirectory(categories: categories, threads: threads)
     }
 
+    init(categories: [DirectoryCategory], conversations: [AgentConversation]) {
+        self.categories = categories
+        threads = conversations.compactMap { row in
+            guard let channel = row.channel, row.dm == nil else { return nil }
+            return DirectoryThread(id: row.id, title: row.title, channel: channel, archived: row.archived)
+        }
+        active = activeDirectory(categories: categories, threads: threads)
+    }
+
     func isArchived(_ thread: DirectoryThread) -> Bool {
         thread.archived || categories.contains { $0.id == thread.channel && $0.archived }
     }
@@ -377,6 +411,17 @@ struct WireLink: Sendable {
     /// Sends JSON already built from a shared v1 request; the codec still rejects anything else.
     func send(json: Data, timeout: TimeInterval = 30) async throws {
         try await socket.write(codec.request(json: json), timeout: timeout)
+    }
+
+    func agentCall<T: Decodable & Sendable>(_ command: AgentCommand, _ operation: AgentOperation) async throws -> T {
+        try await send(json: AgentRequest(command: command).encoded())
+        while true {
+            switch try await receive() {
+            case .resultPending: continue
+            case .outcome(let json): return try AgentResult<T>.decode(json, expecting: operation)
+            default: throw APIError.incompatible
+            }
+        }
     }
 
     func knowledge(_ json: Data, timeout: TimeInterval = 30) async throws -> KnowledgeOutcome {

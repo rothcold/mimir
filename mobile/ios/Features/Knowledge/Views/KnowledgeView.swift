@@ -152,9 +152,15 @@ struct KnowledgeLibrariesView: View {
         KnowledgeSearchField(workspace: workspace, palette: palette, library: nil)
         if !knowledge.librariesLoaded { ProgressView("Loading libraries…") }
         ForEach(groups.global) { card("Global library", $0) }
-        ForEach(groups.current) { card("Current agent library", $0) }
+        ForEach(groups.current) { library in
+            let owner = workspace.multiAgent ? workspace.agents.roster.first(where: { $0.library == library.id }) : nil
+            let heading = owner.map { "Agent library · @\($0.username)" } ?? (workspace.multiAgent ? "Agent library" : "Current agent library")
+            card(heading, library)
+        }
         if knowledge.librariesLoaded && groups.current.isEmpty {
-            Text("No agent library is bound. Connect an agent in Settings › 04 Connect agent to choose one.")
+            Text(workspace.multiAgent
+                 ? "No agent library is bound. Open Agents to connect an agent and enable library access."
+                 : "No agent library is bound. Connect an agent in Settings › 04 Connect agent to choose one.")
                 .font(.callout).foregroundStyle(palette.mutedForeground)
         }
         if !groups.unbound.isEmpty {

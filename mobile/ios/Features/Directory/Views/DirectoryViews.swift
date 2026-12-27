@@ -26,9 +26,69 @@ struct DirectoryView: View {
         }
         .modifier(InputStyle(palette: palette, focused: searching))
         if let directory = workspace.directory {
-            if needle.isEmpty { categoryList(directory) }
+            if needle.isEmpty {
+                workspaceHub
+                if workspace.multiAgent { DirectMessages(workspace: workspace, palette: palette) }
+                categoryList(directory)
+            }
             else { searchResults(directory) }
         }
+    }
+
+    @ViewBuilder private var workspaceHub: some View {
+        if workspace.multiAgent || workspace.knowledgeAvailable {
+            VStack(spacing: 0) {
+                if workspace.multiAgent {
+                    let activeCount = workspace.agents.roster.filter(\.active).count
+                    let onlineCount = workspace.agents.roster.filter { $0.active && $0.online }.count
+                    hubRow(title: "Agents", detail: "\(activeCount) active · \(onlineCount) online", icon: "person.2") {
+                        Task { await workspace.navigate(.agents) }
+                    }
+                }
+                if workspace.knowledgeAvailable {
+                    let detail = workspace.knowledge.librariesLoaded
+                        ? "\(workspace.knowledge.libraries.count) \(workspace.knowledge.libraries.count == 1 ? "library" : "libraries")"
+                        : "Libraries and proposals"
+                    hubRow(title: "Knowledge", detail: detail, icon: "books.vertical") {
+                        Task { await workspace.openKnowledgeHome() }
+                    }
+                }
+            }
+            .background(palette.card, in: RoundedRectangle(cornerRadius: MeridianSize.radiusPanel))
+            .overlay {
+                RoundedRectangle(cornerRadius: MeridianSize.radiusPanel)
+                    .strokeBorder(palette.border, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func hubRow(title: String, detail: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: MeridianSize.space3) {
+                Image(systemName: icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.accentForeground)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline).foregroundStyle(palette.foreground)
+                    Text(detail).font(.caption).foregroundStyle(palette.mutedForeground)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.mutedForeground)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, MeridianSize.space4)
+            .padding(.vertical, MeridianSize.space3)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(detail)
+        .disabled(workspace.busy)
     }
 
     private var actions: some View {
@@ -78,8 +138,26 @@ struct DirectoryView: View {
     private func searchResults(_ directory: WorkspaceDirectory) -> some View {
         let categories = directory.active.filter { $0.name.localizedCaseInsensitiveContains(needle) }
         let threads = directory.threads.filter { !directory.isArchived($0) && $0.title.localizedCaseInsensitiveContains(needle) }
+        let dms = workspace.multiAgent ? workspace.agents.visible.filter { chat in
+            guard let dmID = chat.dm else { return false }
+            let peer = workspace.agents.agent(dmID)
+            return chat.title.localizedCaseInsensitiveContains(needle) || (peer?.label.localizedCaseInsensitiveContains(needle) == true)
+        } : []
         return Group {
-            if categories.isEmpty && threads.isEmpty { Text("No matching active entries.").foregroundStyle(palette.mutedForeground) }
+            if categories.isEmpty && threads.isEmpty && dms.isEmpty { Text("No matching active entries.").foregroundStyle(palette.mutedForeground) }
+            if !dms.isEmpty {
+                InstrumentLabel(text: "Matching direct messages", palette: palette).accessibilityAddTraits(.isHeader)
+                ForEach(dms) { chat in
+                    Button { Task { await workspace.navigate(.thread(chat.id)) } } label: {
+                        if let peer = workspace.agents.agent(chat.dm) {
+                            AgentLabel(workspace: workspace, palette: palette, agent: peer)
+                        } else { Text(chat.title).foregroundStyle(palette.foreground) }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .overlay(alignment: .top) { palette.border.frame(height: 1) }
+                    .disabled(workspace.busy)
+                }
+            }
             if !categories.isEmpty {
                 InstrumentLabel(text: "Matching categories", palette: palette).accessibilityAddTraits(.isHeader)
                 ForEach(Array(categories.enumerated()), id: \.element.id) { index, category in
@@ -137,11 +215,11 @@ struct CategoryView<Feedback: View>: View {
         VStack(spacing: 0) {
             categoryBack
             VStack(alignment: .leading, spacing: 8) { feedback }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, MeridianSize.space4)
             if let directory = workspace.directory, let category = directory.categories.first(where: { $0.id == id }) {
                 let threads = directory.threads.filter { $0.channel == id && (category.archived || showArchived || !$0.archived) }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: MeridianSize.space3) {
                         listHeader(category, count: threads.count)
                         VStack(spacing: 0) {
                             ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
@@ -152,7 +230,7 @@ struct CategoryView<Feedback: View>: View {
                             }
                         }
                     }
-                    .padding(12)
+                    .padding(MeridianSize.space4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityIdentifier("categoryDirectory")
@@ -197,7 +275,7 @@ struct CategoryView<Feedback: View>: View {
                 .font(.callout.weight(.medium))
                 .foregroundStyle(palette.accentForeground)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, MeridianSize.space4)
                 .contentShape(Rectangle())
         }
         .accessibilityIdentifier("categoryBack")
@@ -248,13 +326,27 @@ struct ThreadRow: View {
     var index: Int? = nil
     var onOpen: () -> Void = {}
 
+    private var rowDetail: String? {
+        var parts: [String] = []
+        if let name = workspace.directory?.categories.first(where: { $0.id == thread.channel })?.name { parts.append(name) }
+        if workspace.multiAgent, let chat = workspace.agents.chat(thread.id) {
+            let count = workspace.agents.active(chat.members).count
+            parts.append(count == 1 ? "1 agent" : "\(count) agents")
+            let unread = workspace.inbox.reduce(into: 0) { sum, entry in
+                if entry.chat == thread.id && entry.unread { sum += 1 }
+            }
+            if unread > 0 { parts.append("\(unread) unread") }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         Button {
             onOpen()
             Task { await workspace.navigate(.thread(thread.id)) }
         } label: {
             MeridianListRow(index: index, title: thread.title,
-                            detail: workspace.directory?.categories.first(where: { $0.id == thread.channel })?.name,
+                            detail: rowDetail,
                             palette: palette, archived: workspace.directory?.isArchived(thread) == true)
                 .padding(.horizontal, MeridianSize.space3).frame(minHeight: 48)
         }
@@ -262,7 +354,7 @@ struct ThreadRow: View {
         .accessibilityLabel(thread.title)
         .accessibilityValue([
             index.map { "Index \(indexLabel($0))" },
-            workspace.directory?.categories.first(where: { $0.id == thread.channel })?.name,
+            rowDetail,
             workspace.directory?.isArchived(thread) == true ? "Archived" : nil
         ].compactMap { $0 }.joined(separator: ", "))
         .disabled(workspace.busy)

@@ -13,6 +13,7 @@ const path = require("node:path");
 const address = "127.0.0.1";
 const scratch = process.env.HOSTED_WEB_SCRATCH;
 const binary = process.env.ROTHCOLD_HOST_BINARY;
+const multi = process.env.HOSTED_WEB_CHECKPOINT === "multi-agent";
 
 async function listen(server) {
 	server.listen(0, address);
@@ -92,12 +93,13 @@ function fixtureIngress(cert, key, webPort) {
 function connectorIngress(cert, key, integrationPort) {
 	let authority;
 	const ingress = createTlsServer({ cert, key }, (req, res) => {
-		if (req.headers.host !== authority || req.headers.origin || req.method !== "POST" ||
-			!/^\/integration\/v1\/(?:connect|claim|admission|update|final|push)$/.test(req.url))
+		const allowed = multi ? /^\/(?:pair\/v2\/(?:start|poll)|integration\/v2\/(?:agent|knowledge))$/
+			: /^\/integration\/v1\/(?:connect|claim|admission|update|final|push)$/;
+		if (req.headers.host !== authority || req.headers.origin || req.method !== "POST" || !allowed.test(req.url))
 			return res.writeHead(403).end();
 		const headers = {
 			Host: `${address}:${integrationPort}`,
-			Authorization: req.headers.authorization,
+			...(req.headers.authorization && { Authorization: req.headers.authorization }),
 			"Content-Type": req.headers["content-type"],
 			"Content-Length": req.headers["content-length"],
 		};
@@ -154,7 +156,8 @@ async function main() {
 			// Outside the data directory, as in production.
 			ROTHCOLD_HOST_DELETION_LEDGER: path.join(home, "deleted-accounts"),
 		};
-		if (process.env.HOSTED_WEB_CHECKPOINT === "knowledge") {
+		if (multi) Object.assign(env, { ROTHCOLD_MULTI_AGENT: "1", ROTHCOLD_MULTI_AGENT_BACKENDS: "hermes" });
+		if (multi || process.env.HOSTED_WEB_CHECKPOINT === "knowledge") {
 			const key = path.join(scratch, "host-key");
 			execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key]);
 			Object.assign(env, {

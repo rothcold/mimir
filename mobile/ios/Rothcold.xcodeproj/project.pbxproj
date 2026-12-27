@@ -74,6 +74,16 @@
 		101000000000000000000313 /* PairLibraryChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000313 /* PairLibraryChoice.swift */; };
 		101000000000000000000320 /* ios-knowledge-ui.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000320 /* ios-knowledge-ui.swift */; };
 		101000000000000000000321 /* PlainTextEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 102000000000000000000321 /* PlainTextEditor.swift */; };
+		FA1B00000000000000000301 /* MultiAgentMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000301 /* MultiAgentMessages.swift */; };
+		FA1B00000000000000000302 /* AgentWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000302 /* AgentWorkspace.swift */; };
+		FA1B00000000000000000303 /* Workspace+AgentDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000303 /* Workspace+AgentDraft.swift */; };
+		FA1B00000000000000000304 /* Workspace+MultiAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000304 /* Workspace+MultiAgent.swift */; };
+		FA1B00000000000000000305 /* AgentAddressBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000305 /* AgentAddressBar.swift */; };
+		FA1B00000000000000000306 /* AgentDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000306 /* AgentDirectory.swift */; };
+		FA1B00000000000000000307 /* AgentPairingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000307 /* AgentPairingSheet.swift */; };
+		FA1B00000000000000000308 /* AgentTimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000308 /* AgentTimelineView.swift */; };
+		FA1B00000000000000000309 /* AgentWorkBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000309 /* AgentWorkBar.swift */; };
+		FA1B00000000000000000310 /* HandoffCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B00000000000000000310 /* HandoffCard.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -165,6 +175,17 @@
 		102000000000000000000313 /* PairLibraryChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PairLibraryChoice.swift"; sourceTree = "<group>"; };
 		102000000000000000000320 /* ios-knowledge-ui.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ios-knowledge-ui.swift"; sourceTree = "<group>"; };
 		102000000000000000000321 /* PlainTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlainTextEditor.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000301 /* MultiAgentMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MultiAgentMessages.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000320 /* MultiAgentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MultiAgentTests.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000302 /* AgentWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentWorkspace.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000303 /* Workspace+AgentDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+AgentDraft.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000304 /* Workspace+MultiAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Workspace+MultiAgent.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000305 /* AgentAddressBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentAddressBar.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000306 /* AgentDirectory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentDirectory.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000307 /* AgentPairingSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentPairingSheet.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000308 /* AgentTimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentTimelineView.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000309 /* AgentWorkBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentWorkBar.swift"; sourceTree = "<group>"; };
+		FA2B00000000000000000310 /* HandoffCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HandoffCard.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -288,6 +309,7 @@
 		A97F2F7AF44E31EF9CEEE362 /* Networking */ = {
 			isa = PBXGroup;
 			children = (
+				FA2B00000000000000000301 /* MultiAgentMessages.swift */,
 				102000000000000000000201 /* AgentPairingMessages.swift */,
 				102000000000000000000003 /* NativeAPI.swift */,
 				102000000000000000000010 /* NoiseFiles.swift */,
@@ -310,6 +332,7 @@
 		6211FDF60122E2507D956B77 /* Features */ = {
 			isa = PBXGroup;
 			children = (
+				FA3B00000000000000000301 /* MultiAgent */,
 				103000000000000000000201 /* AgentPairing */,
 				BB30E72FB3BEEC4A13B8B9FE /* Attachments */,
 				2DBFA07E633D6F5338CF866B /* Auth */,
@@ -548,6 +571,7 @@
 		3AA0CDC2CED3375F82A5E2DA /* UnitTests */ = {
 			isa = PBXGroup;
 			children = (
+				FA2B00000000000000000320 /* MultiAgentTests.swift */,
 				AE1B6F000400BC5ABB2168FC /* OnboardingVectorTests.swift */,
 			);
 			path = UnitTests;
@@ -594,6 +618,46 @@
 				102000000000000000000006 /* Rothcold.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		FA3B00000000000000000302 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				FA2B00000000000000000302 /* AgentWorkspace.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		FA3B00000000000000000303 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				FA2B00000000000000000303 /* Workspace+AgentDraft.swift */,
+				FA2B00000000000000000304 /* Workspace+MultiAgent.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		FA3B00000000000000000304 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				FA2B00000000000000000305 /* AgentAddressBar.swift */,
+				FA2B00000000000000000306 /* AgentDirectory.swift */,
+				FA2B00000000000000000307 /* AgentPairingSheet.swift */,
+				FA2B00000000000000000308 /* AgentTimelineView.swift */,
+				FA2B00000000000000000309 /* AgentWorkBar.swift */,
+				FA2B00000000000000000310 /* HandoffCard.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		FA3B00000000000000000301 /* MultiAgent */ = {
+			isa = PBXGroup;
+			children = (
+				FA3B00000000000000000302 /* Models */,
+				FA3B00000000000000000303 /* ViewModels */,
+				FA3B00000000000000000304 /* Views */,
+			);
+			path = MultiAgent;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -694,6 +758,16 @@
 				101000000000000000000013 /* SettingsView.swift in Sources */,
 				23A8AC8EBE95495E8D83178E /* SettingsSection.swift in Sources */,
 				101000000000000000000002 /* Workspace.swift in Sources */,
+				FA1B00000000000000000301 /* MultiAgentMessages.swift in Sources */,
+				FA1B00000000000000000302 /* AgentWorkspace.swift in Sources */,
+				FA1B00000000000000000303 /* Workspace+AgentDraft.swift in Sources */,
+				FA1B00000000000000000304 /* Workspace+MultiAgent.swift in Sources */,
+				FA1B00000000000000000305 /* AgentAddressBar.swift in Sources */,
+				FA1B00000000000000000306 /* AgentDirectory.swift in Sources */,
+				FA1B00000000000000000307 /* AgentPairingSheet.swift in Sources */,
+				FA1B00000000000000000308 /* AgentTimelineView.swift in Sources */,
+				FA1B00000000000000000309 /* AgentWorkBar.swift in Sources */,
+				FA1B00000000000000000310 /* HandoffCard.swift in Sources */,
 				101000000000000000000201 /* AgentPairingMessages.swift in Sources */,
 				101000000000000000000202 /* AgentPairing.swift in Sources */,
 				101000000000000000000203 /* HermesPairing.swift in Sources */,

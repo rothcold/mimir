@@ -58,7 +58,9 @@ export function useWorkspaceInbox(
 	const onRead = useCallback(
 		async (id: string, chat: string) => {
 			try {
-				await server.call("read_reply", { chat, id });
+				if (server.multiAgent)
+					await server.multi({ op: "read", chat, delivery: id });
+				else await server.call("read_reply", { chat, id });
 				fresh.current.delete(id);
 				setEvents(
 					(rows) =>
@@ -77,7 +79,9 @@ export function useWorkspaceInbox(
 	);
 	async function markRead(id: string) {
 		try {
-			await server.call("read_thread", { chat: id });
+			if (server.multiAgent)
+				await server.multi({ op: "read_thread", chat: id });
+			else await server.call("read_thread", { chat: id });
 			setEvents(
 				(rows) =>
 					rows?.map((e) => (e.chat === id ? { ...e, unread: 0 } : e)) ?? null,

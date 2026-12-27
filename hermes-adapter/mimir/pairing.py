@@ -81,6 +81,8 @@ def retry_after(value):
 
 
 class PairStore:
+    config_type = IntegrationConfig
+
     def __init__(self, home: Path):
         self.root = home / 'mimir'
         self.settings = self.root / 'release.json'
@@ -195,10 +197,13 @@ class PairStore:
             if state.get('token') == config.token:
                 self._write(self.state, {})
 
+    def integration_origin(self):
+        return self.origins()[1]
+
     def active_config(self):
-        _, integration = self.origins()
+        integration = self.integration_origin()
         state = self.snapshot()
-        return IntegrationConfig(integration, state['token']) if state.get('phase') == 'active' else None
+        return self.config_type(integration, state['token']) if state.get('phase') == 'active' else None
 
     async def begin(self, instance_name):
         site, integration = self.origins()
@@ -233,13 +238,16 @@ class PairStore:
                                      'next_poll': ceil(time.time() + interval), 'code': code, 'device_code': device})
             return public_url(site, code), code
 
+    async def _exchange(self, integration, device_code):
+        return await pair_request(integration, 'poll', {}, device_code)
+
     async def _poll(self, integration, state):
         # Mark the exchange in flight *before* sending. If its receipt is ambiguous or we crash
         # before writing it, there is no safe/recoverable response to replay with this device code.
         state.update(phase='polling', next_poll=ceil(time.time() + state['interval']))
         self._write(self.state, state)
         try:
-            result, backoff = await pair_request(integration, 'poll', {}, state['device_code'])
+            result, backoff = await self._exchange(integration, state['device_code'])
         except ClientConnectorError:  # No request was sent (DNS/TLS/connection establishment failed).
             state['phase'] = 'pending'
         except (ClientError, TimeoutError):
@@ -263,7 +271,7 @@ class PairStore:
     async def next_connection(self, *, handoff=False):
         """Persist the one-time receipt before allowing normal connect; never log credentials."""
         try:
-            _, integration = self.origins()
+            integration = self.integration_origin()
         except FileNotFoundError:
             # No pairing request yet. The receive loop retries without writing files or contacting Hosted.
             await asyncio.sleep(1)
@@ -285,22 +293,24 @@ class PairStore:
                         # activated with a lost reply; let normal connect authenticate/reject it.
                         sync_directory(self.root)
                         sync_directory(self.root.parent)
-                        return IntegrationConfig(integration, state['token'])
+                        return self.config_type(integration, state['token'])
                     if state.get('phase') == 'active' or (handoff and not state):
-                        return None if handoff else IntegrationConfig(integration, state['token'])
+                        return None if handoff else self.config_type(integration, state['token'])
             except BlockingIOError:
                 pass
             await asyncio.sleep(1)
 
 
-async def pair_request(origin, action, body, device_code=None):
+async def pair_request(origin, action, body, device_code=None, *, version='v1'):
     headers = {'Accept-Encoding': 'identity'}
+    if version == 'v2' and origin.scheme == 'http':
+        headers['Origin'] = str(origin)
     if device_code is not None:
         headers['Authorization'] = 'Bearer ' + device_code
     async with (
         ClientSession(timeout=ClientTimeout(total=5), trust_env=False, cookie_jar=DummyCookieJar(),
                       auto_decompress=False, headers=headers) as client,
-        client.post(origin / 'pair/v1' / action, json=body, allow_redirects=False) as response,
+        client.post(origin / 'pair' / version / action, json=body, allow_redirects=False) as response,
     ):
         if response.status == 429:
             return None, retry_after(response.headers.get('Retry-After'))

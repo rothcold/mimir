@@ -9,9 +9,15 @@ export type Chat = {
 	archived: Archived;
 };
 export type Channel = { id: string; name: string; archived: Archived };
-export type WorkspaceDirectory = { chats: Chat[]; channels: Channel[] };
+export type WorkspaceDirectory = {
+	chats: Chat[];
+	channels: Channel[];
+	roster?: import("./multi-agent.ts").Result<"roster">;
+	conversations?: import("./multi-agent.ts").Conversation[];
+};
 export type InboxEvent = {
 	request: string;
+	agent?: string;
 	chat: string;
 	channel: string;
 	unread: 0 | 1;

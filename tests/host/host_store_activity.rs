@@ -17,6 +17,7 @@ fn migration_011_ranks_legacy_turns_late_finals_pushes_and_empty_threads() -> Te
     let scope = store.login_native(&PIN, USER, PASSWORD, "device")?.scope;
     let mut db = config.connect(NoTls)?;
     let mut tx = db.transaction()?;
+    super::multi_agent::revert_012(&mut tx)?;
     tx.batch_execute(&format!(
         "SET LOCAL search_path TO rothcold_ws_{}, pg_temp;
          ALTER TABLE host_threads DROP COLUMN activity_seq;

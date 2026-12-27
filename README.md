@@ -21,6 +21,8 @@ Open **Category actions** to rename, archive or restore a category. The default 
 
 Both message composers format Markdown as you type or paste it. Press `Enter` to send, or `Shift+Enter` or `Ctrl+Enter` to insert a line break. To start a code block while typing, enter three backticks followed by a space.
 
+The [v0.6.0 Multi-Agent preview](docs/multi-agent-runbook.md) is off by default. In a disposable workspace, open Agents to pair a runtime, start a direct message or choose thread participants. Switching an existing workspace is one-way. Do not enable this preview on personal or production data. See the [PRD](docs/multi-agent-prd.md), [technical design](docs/multi-agent-design.md) and [acceptance checklist](docs/multi-agent-checklist.md) (中文).
+
 ## Quickstart
 
 Verify the normal server with `script/test-noise` (Rust, SQLite development files, and the WASM Rust target; on macOS also the iOS Rust target). It uses a disposable synthetic SQLite workspace, no Hermes or external service. Run it only with the adapter loopback port 8766 free or in an isolated namespace. To start a persistent local workspace, build the Rust binary and prepare two distinct local secrets (32–512 printable ASCII characters without spaces; do not reuse these examples for a live environment):

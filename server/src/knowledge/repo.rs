@@ -222,6 +222,21 @@ impl Repo {
         self.resolve(MAIN).await
     }
 
+    /// Agent-supplied staging names must be literal refs, not revision expressions.
+    pub(crate) async fn resolve_branch(&self, reference: &str) -> Result<Option<Oid>> {
+        if !reference.starts_with("refs/heads/")
+            || reference.contains('\0')
+            || self
+                .run(["check-ref-format", reference], None, 4096)
+                .await?
+                .0
+                != 0
+        {
+            return Ok(None);
+        }
+        self.resolve(reference).await
+    }
+
     pub async fn resolve(&self, reference: &str) -> Result<Option<Oid>> {
         match self
             .run(

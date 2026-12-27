@@ -29,9 +29,11 @@ struct OrbitalPlate: View {
     let label: String
     let count: Int
     var indexed = true
-    @ScaledMetric(relativeTo: .caption2) private var height: CGFloat = 126
+    @ScaledMetric(relativeTo: .caption2) private var fullHeight: CGFloat = 126
+    @ScaledMetric(relativeTo: .caption2) private var compactHeight: CGFloat = 68
 
     var body: some View {
+        let height = count > 0 ? compactHeight : fullHeight
         Canvas { context, size in
             let width = size.width, height = size.height
             var grid = Path()
@@ -71,7 +73,7 @@ struct OrbitalPlate: View {
                 if index == 0 {
                     context.stroke(Path(ellipseIn: dot.insetBy(dx: -6, dy: -6)), with: .color(palette.accentForeground), lineWidth: 1)
                 }
-                if indexed {
+                if indexed && height >= 90 {
                     context.draw(Text(indexLabel(index)).font(.caption2.monospaced()).foregroundStyle(palette.plotForeground),
                                  at: CGPoint(x: point.x + 10, y: point.y - 9), anchor: .bottomLeading)
                 }
@@ -124,13 +126,14 @@ struct WorkspaceSheet<Content: View>: View {
             .padding(.horizontal, 16)
             .padding(.top, 22)
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: MeridianSize.space4) {
                     WorkspaceHeading(title, palette: palette, section: section)
                     content
                 }
-                .padding(16)
+                .padding(MeridianSize.space4)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .foregroundStyle(palette.body)
         .modifier(WorkspacePrivacyCover(palette: palette))

@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+python=${MIMIR_CONNECTOR_PYTHON:-python3.14}
+"$python" -I -B -S -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 14) else "Use Python 3.14")'
+if [ "$#" -eq 0 ]; then
+    exec "$python" -I -B -S -m unittest discover -s tests/connector -v
+fi
+case "$#:$1:${2:-}" in
+    2:--local-model:acp|2:--local-model:open_ai_compatible) ;;
+    *) echo 'Usage: script/test-connector [--local-model acp|open_ai_compatible]' >&2; exit 2 ;;
+esac
+# Explicit local inference only. Mount model files read-only, never the user's home or running service.
+models=$(realpath "${MIMIR_TEST_OLLAMA_MODELS:?Set the local Ollama model directory}")
+backend=$2
+python=$(realpath "$(command -v "$python")")
+context=8192
+set --
+if [ "$backend" = acp ]; then
+    core=$(realpath .tools/hermes-qualified)
+    test -x "$core/venv/bin/hermes"
+    context=65536
+    set -- --ro-bind "$core" "$core" --setenv CORE "$core"
+    if [ -e "$core/.env" ]; then set -- "$@" --ro-bind /dev/null "$core/.env"; fi
+fi
+cargo build --locked --release --manifest-path server/Cargo.toml --target-dir server/target \
+    --bin rothcold-agent --example noise-fixture
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+mkdir -m700 "$scratch/home"
+"$python" -I -B -S -m zipapp connector -o "$scratch/connector.pyz"
+cp server/target/release/rothcold-agent server/target/release/examples/noise-fixture \
+    tests/noise/noise_fixture.py tests/connector/local_model.py "$scratch/"
+bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind /usr /usr --ro-bind /etc /etc \
+    --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 --tmpfs /tmp --dev /dev --proc /proc \
+    --dir /models --ro-bind "$models/blobs" /models/blobs --ro-bind "$models/manifests" /models/manifests \
+    --bind "$scratch" /fixture --chdir /fixture --clearenv --setenv HOME /fixture/home --setenv PATH /usr/bin:/bin \
+    --setenv OLLAMA_MODELS /models --setenv OLLAMA_NO_CLOUD 1 --setenv OLLAMA_NUM_PARALLEL 1 \
+    --setenv OLLAMA_CONTEXT_LENGTH "$context" --setenv OLLAMA_NOPRUNE 1 --setenv OLLAMA_HOST 127.0.0.1:11434 \
+    "$@" "$python" -B -S local_model.py "$backend"

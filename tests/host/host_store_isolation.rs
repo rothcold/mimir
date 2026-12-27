@@ -145,6 +145,18 @@ fn m2_migration_preserves_password_pinned_sessions_grant_files_and_late_final() 
         Err(Error::Missing)
     ));
     assert!(store.inbox(&new_owner.scope, 0, 10)?.is_empty());
+    store.prepare_multi_agent(true)?;
+    let migrated = format!("rothcold_ws_{}", scope.account().as_uuid().simple());
+    let imported: bool = to
+        .query_one(
+            &format!(
+                "SELECT EXISTS (SELECT FROM {migrated}.ma_attachments WHERE id=$1 AND round_id=$2)
+             AND EXISTS (SELECT FROM {migrated}.ma_notices WHERE delivery=$2 AND unread=1)"
+            ),
+            &[&attachment, &turn.to_string()],
+        )?
+        .get(0);
+    assert!(imported);
     Ok(())
 }
 

@@ -10,6 +10,7 @@ fn new_db() -> store::Result<Connection> {
 fn version_five_keeps_existing_titles_without_backfill() -> store::Result<()> {
     let mut db = new_db()?;
     store::enqueue(&mut db, "old", "old", "Keep me", Some("general"), &[])?;
+    store::multi_agent::restore_v9(&db)?;
     db.execute_batch(
         "DROP TABLE thread_title_jobs;
         ALTER TABLE chats DROP COLUMN activity_seq;

@@ -124,10 +124,15 @@ function ActivityList({
 								<div className="approval-actions">
 									{u.choices.map((c) => (
 										<Button
-											variant="destructive"
+											variant={
+												c === "deny"
+													? "destructive"
+													: c === "once"
+														? "default"
+														: "outline"
+											}
 											type="button"
 											key={c}
-											className={c === "deny" ? "danger-action" : undefined}
 											onClick={() => decide(u.id, c)}
 										>
 											{

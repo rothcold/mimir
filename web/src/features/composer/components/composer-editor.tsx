@@ -208,7 +208,14 @@ const toolbarItems: ToolbarItem[] = [
 	},
 ];
 
+export type TargetMenu = {
+	changed: (editor: Editor, pasted: boolean) => void;
+	keyDown: (editor: Editor, event: KeyboardEvent) => boolean;
+	close: () => void;
+	render: (editor: Editor | null) => ReactNode;
+};
 type ComposerProps = {
+	targetMenu?: TargetMenu;
 	id: string;
 	label: string;
 	server: WorkspaceClient;
@@ -312,10 +319,16 @@ function useComposerDocument({
 	blocked,
 	hasAttachments,
 	server,
+	targetMenu,
 	canSuggestApproval,
 	ref,
 }: Omit<ComposerProps, "actions">) {
-	const slash = useComposerSlashMenu(id, server, blocked, canSuggestApproval);
+	const slash = useComposerSlashMenu(
+		id,
+		server,
+		blocked || !!targetMenu,
+		canSuggestApproval,
+	);
 	const [length, setLength] = useState(initialMarkdown.length);
 	const [, setToolbarRevision] = useState(0);
 	const tooLong = length > composerLimit;
@@ -335,10 +348,18 @@ function useComposerDocument({
 			Placeholder.configure({ placeholder, showOnlyWhenEditable: false }),
 		],
 		onTransaction: ({ editor, transaction }) => {
-			slash.onTransaction(editor, transaction);
+			if (!targetMenu) slash.onTransaction(editor, transaction);
+			else if (
+				transaction.docChanged &&
+				!slash.composition.isComposing() &&
+				!editor.view.composing &&
+				transaction.getMeta("composition") === undefined
+			)
+				targetMenu.changed(editor, !!transaction.getMeta("paste"));
+			else if (transaction.selectionSet) targetMenu.close();
 			setToolbarRevision((n) => n + 1);
 		},
-		onBlur: slash.onBlur,
+		onBlur: targetMenu?.close ?? slash.onBlur,
 		onUpdate: ({ editor }) => {
 			const markdown = editor.getMarkdown();
 			setLength(markdown.length);
@@ -353,16 +374,22 @@ function useComposerDocument({
 				...slash.editorAttributes,
 			},
 			handleDOMEvents: {
-				compositionstart: slash.onCompositionStart,
+				compositionstart: () => {
+					targetMenu?.close();
+					return slash.onCompositionStart();
+				},
 				compositionend: slash.composition.end,
 				keydown: (view, event) =>
+					(!!targetMenu && event.key === "Enter" && event.keyCode === 229) ||
 					slash.composition.guardEnter(view.composing, event),
 				keyup: slash.composition.clearPendingEnd,
 				pointerdown: slash.composition.clearPendingEnd,
 				pointerup: slash.composition.clearPendingEnd,
 			},
 			handleKeyDown: (view, event) =>
-				slash.onKeyDown(editor, event) ||
+				(targetMenu
+					? editor && targetMenu.keyDown(editor, event)
+					: slash.onKeyDown(editor, event)) ||
 				composerEnter(editor, view, event, hasAttachments),
 			handlePaste: (view, event) =>
 				composerPaste(editor?.markdown, view, event, keepLiteralDraft),
@@ -416,7 +443,7 @@ function useComposerDocument({
 		editorHost,
 		tooLong,
 		errorId,
-		slashMenu: slash.render(editor),
+		slashMenu: targetMenu ? targetMenu.render(editor) : slash.render(editor),
 	};
 }
 

@@ -1,4 +1,12 @@
 import {
+	type Operation,
+	type Command,
+	multiAgentCapability,
+	multiAgentReads,
+	decodeMultiAgent,
+	collectPages,
+} from "./multi-agent.ts";
+import {
 	type BrowserDevice,
 	loadDevice,
 	removeDevice,
@@ -40,7 +48,9 @@ import {
 	type Send,
 } from "./client-commands.ts";
 import {
+	conversationPages,
 	flag,
+	multiAgentInboxPages,
 	LocalFileError,
 	lost,
 	MiB,
@@ -279,6 +289,7 @@ export class WorkspaceClient {
 		return result.device;
 	}
 	get pairingOrigin() {
+		if (this.multiAgent) return undefined;
 		const { official, pairing } = this.selection;
 		if (
 			official &&
@@ -661,6 +672,25 @@ export class WorkspaceClient {
 			!reads.has(type),
 		);
 	}
+	get multiAgent() {
+		return this.supports(multiAgentCapability);
+	}
+	multi<K extends Operation>(command: Command<K>, signal?: AbortSignal) {
+		if (!this.multiAgent)
+			return Promise.reject(new Error("Multi-agent mode is unavailable."));
+		return this.#run(
+			async (link) => {
+				const request = { type: "multi_agent", command };
+				const reply = (await link.outcome(request, "multi_agent")) as {
+					type: string;
+					result: unknown;
+				};
+				return decodeMultiAgent<K>(command.op, reply.result);
+			},
+			signal,
+			!multiAgentReads.has(command.op),
+		);
+	}
 	async directory(signal?: AbortSignal): Promise<WorkspaceDirectory> {
 		const channels = await pages(
 			async (after) =>
@@ -672,6 +702,23 @@ export class WorkspaceClient {
 					)
 				).page,
 		);
+		if (this.multiAgent) {
+			const roster = await collectPages((after) =>
+				this.multi({ op: "roster", after }, signal),
+			);
+			const { conversations, chats } = await conversationPages((after) =>
+				this.multi({ op: "conversations", after }, signal),
+			);
+			return {
+				channels: channels.map((item) => ({
+					...item,
+					archived: flag(item.archived),
+				})),
+				chats,
+				roster,
+				conversations,
+			};
+		}
 		const chats = await threadPages(
 			async (after) =>
 				(await this.call("threads", { include_archived: true, after }, signal))
@@ -760,6 +807,10 @@ export class WorkspaceClient {
 		return full;
 	}
 	async inbox(signal?: AbortSignal): Promise<InboxEvent[]> {
+		if (this.multiAgent)
+			return multiAgentInboxPages((after) =>
+				this.multi({ op: "inbox", after }, signal),
+			);
 		return (
 			await pages(
 				async (after) => (await this.call("inbox", { after }, signal)).page,
@@ -768,6 +819,7 @@ export class WorkspaceClient {
 	}
 	async profile(values?: ProfileValues, signal?: AbortSignal) {
 		const profile = values ?? (await this.call("profile", {}, signal)).profile;
+		if (this.multiAgent) return { ...profile, backends: [] };
 		const backends = await pages(
 			async (after) =>
 				(await this.call("profile_backends", { after }, signal)).page,

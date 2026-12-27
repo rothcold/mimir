@@ -210,6 +210,10 @@ fn patch(profile: &mut Value, role: &str, patch: Option<IdentityPatch>) {
 }
 
 pub async fn execute(app: &App, hash: &Authorization, request: Request) -> Result<Outcome> {
+    super::multi::check(&request)?;
+    if let Request::MultiAgent { command } = request {
+        return super::multi::local(app, hash, *command);
+    }
     let device = authorize(&lock(&app.db), hash)?;
     Ok(match request {
         Request::Me => Outcome::Device { device },

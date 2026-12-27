@@ -12,6 +12,7 @@ mod history;
 mod inbox;
 mod integration;
 pub mod knowledge;
+pub mod multi;
 pub mod onboarding;
 pub mod pairing;
 mod profile;

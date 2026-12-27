@@ -27,7 +27,7 @@ from host_connect_supervisor import displayed_code
 
 SITE = 'https://agent-dev.rothcold.me:8765'
 CONNECTOR = 'https://agent-dev.rothcold.me:8769'
-PIN = '692af2c8d17ba31b59acba366b8c83ab0f440de8'
+PIN = 'c7c10bb93088ca8fb9b6250122c9ecf072283ed0'
 
 
 def check_existing_profiles():
@@ -105,6 +105,9 @@ model:
         code, output, error = run_installer([str(CORE / 'venv/bin/hermes'), 'plugins', 'install', repo.as_uri(),
                                              '--ref', PIN], options, b'y\n')
         assert code == 0 and "Enable 'mimir' now?" in output, (output, error)
+        from pm.workspace import enabled_plugin_dirs
+
+        assert PROFILE / 'plugins/mimir' in enabled_plugin_dirs(), 'The native installer did not enable Mimir'
         with gateway(options, supervised=True):
             assert not (root / 'state.json').exists() and Authority.start == Authority.polls == Authority.connects == 0
             assert json.loads((root / 'release.json').read_bytes()) == {'site_origin': SITE, 'integration_origin': CONNECTOR}

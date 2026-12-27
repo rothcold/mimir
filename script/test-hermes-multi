@@ -1,0 +1,28 @@
+#!/bin/sh
+# Synthetic, loopback-only v2 runtime and the real pinned Hermes platform adapter.
+set -eu
+cd "$(dirname "$0")/.."
+root=$PWD
+core=${HERMES_SOURCE:-$root/.tools/hermes-qualified}
+export HERMES_SOURCE=$core PATH="$core/venv/bin:$PATH"
+umask 077
+scratch=$(mktemp -d "$root/.test-hermes-multi.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+mkdir "$scratch/home" "$scratch/profile" "$scratch/tmp"
+# A cold checkout can import the Gateway slowly during concurrent native builds.
+printf 'plugins:\n  load_timeout_seconds: 60\n' > "$scratch/profile/config.yaml"
+# Trust only a disposable test certificate for the HTTPS loopback fixture.
+env -i HOME="$scratch/home" PATH="$PATH" openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+    -addext 'subjectAltName=IP:127.0.0.1' -keyout "$scratch/tmp/key.pem" -out "$scratch/tmp/cert.pem" \
+    2>"$scratch/tmp/openssl.log"
+script/uv lock --check --offline --no-build
+script/uv build --offline --wheel --no-sources --out-dir "$scratch"
+run() {
+    env -i PATH=/usr/bin:/bin HOME="$scratch/home" HERMES_HOME="$scratch/profile" \
+        TMPDIR="$scratch/tmp" SSL_CERT_FILE="$scratch/tmp/cert.pem" PYTHONPATH="$core:$scratch/profile/plugins" \
+        PYTHONNOUSERSITE=1 UV_OFFLINE=1 HERMES_DISABLE_LAZY_INSTALLS=1 \
+        "$core/venv/bin/python" -B "$@"
+}
+run script/stage_wheel.py "$scratch"/*.whl "$scratch/profile/plugins"
+run tests/hermes/test_multi_agent.py -v
+run tests/hermes/test_knowledge.py -v

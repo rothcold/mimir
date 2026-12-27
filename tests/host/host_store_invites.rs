@@ -8,6 +8,18 @@ use rothcold_host_store::{
 
 const INVITEE: &str = "fixture-invitee";
 
+fn assert_active_workspace(
+    config: &rothcold_host_store::postgres::Config,
+    scope: &rothcold_host_store::DeviceScope,
+) -> TestResult {
+    let schema = format!("rothcold_ws_{}", scope.account().as_uuid().simple());
+    let active = config.connect(NoTls)?.query_one(&format!(
+        "SELECT enabled=1 AND NOT EXISTS(SELECT FROM {schema}.ma_agents) FROM {schema}.ma_state"
+    ), &[])?.get::<_,bool>(0);
+    assert!(active);
+    Ok(())
+}
+
 fn key() -> TestResult<OnboardingKey> {
     Ok(OnboardingKey::parse(&URL_SAFE_NO_PAD.encode([31; 32])).ok_or("invalid fixture key")?)
 }
@@ -88,6 +100,7 @@ fn invites_gate_email_signup_and_are_single_use() -> TestResult {
         Some(&first.code),
     )?;
     let mail = signup(&mut store, &key, "c@example.test", INVITEE, Some(&typed))?;
+    store.prepare_multi_agent(true)?;
     verify(&mut store, &key, &mail)?;
     assert_eq!(
         verify(&mut store, &key, &race),
@@ -134,6 +147,7 @@ fn invites_gate_email_signup_and_are_single_use() -> TestResult {
 
     // Deleting the invited account keeps the slot used; deleting the issuer removes its invites.
     let invitee = store.login_native(&PIN, INVITEE, PASSWORD, "invitee")?;
+    assert_active_workspace(&config, &invitee.scope)?;
     store.delete_account(&invitee.scope, PASSWORD, |_| Ok(()))?;
     assert_eq!(store.invites(&owner.scope)?.available, 1);
     store.set_invite_allowance(USER, 5)?;
@@ -181,8 +195,9 @@ fn invites_gate_email_signup_and_are_single_use() -> TestResult {
 
 #[test]
 fn github_first_sign_in_redeems_an_invite_and_returning_sign_in_needs_none() -> TestResult {
-    let (_config, mut store) = database()?;
+    let (config, mut store) = database()?;
     store.install_onboarding_schema()?;
+    store.prepare_multi_agent(true)?;
     let key = key()?;
     let invite = store.operator_create_invite(1)?;
     let proof = |store: &mut Store, nonce: [u8; 32]| -> TestResult<String> {
@@ -230,7 +245,10 @@ fn github_first_sign_in_redeems_an_invite_and_returning_sign_in_needs_none() -> 
         Some(INVITEE),
         Some(&invite.code),
     )?;
-    assert!(matches!(device, GithubDevice::Native(_)));
+    let GithubDevice::Native(device) = device else {
+        return Err("expected native device".into());
+    };
+    assert_active_workspace(&config, &device.scope)?;
     let listed = store.operator_invites()?;
     assert!(listed[0].invite.redeemed_at.is_some());
 

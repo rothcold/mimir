@@ -225,7 +225,10 @@ export function ProfileSettings({
 		<>
 			{profile ? (
 				<>
-					{(["owner", "agent"] as const).map((role) => (
+					{(server.multiAgent
+						? (["owner"] as const)
+						: (["owner", "agent"] as const)
+					).map((role) => (
 						<ProfileIdentity
 							key={`${role}:${profile[role].name}`}
 							identity={profile[role]}
@@ -237,14 +240,16 @@ export function ProfileSettings({
 							}
 						/>
 					))}
-					<BackendProfileForm
-						backends={profile.backends}
-						selected={selected}
-						select={setBackend}
-						busy={busy}
-						status={status}
-						sync={sync}
-					/>
+					{!server.multiAgent && (
+						<BackendProfileForm
+							backends={profile.backends}
+							selected={selected}
+							select={setBackend}
+							busy={busy}
+							status={status}
+							sync={sync}
+						/>
+					)}
 				</>
 			) : (
 				<p className="hint">Loading profile…</p>

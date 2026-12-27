@@ -86,8 +86,6 @@ Server/Web 复测入口：`script/test-host-store` 检查工作区隔离与合�
 - 放行场景：从新账号与新装客户端开始，分别验收 M3 的两条开户路径。Web 授权自己的 Hermes；iPhone 在蜂窝网发任务、锁屏、收到一条通用提醒，点开后回到原 Thread，Web 看到相同结果。另一账号的设备不收到该提醒。再验切到 Wi-Fi、大附件、长线程首屏、拒绝通知、离线排队、撤销一个设备/一套集成、恢复和失败升级回滚。
 - 只有 M3 两条注册路径与账号隔离证据、iPhone 真机结果、恢复与回滚记录、月成本表和清单逐项证据齐全，才建议打 `v1.0.0`。协议错发凭据、撤销后仍可操作、任务自动重跑、私有文件公开，或仅有模拟器推送结果，均不放行。
 
-## 后续想法：同一 Thread 中的多个 agent（未排期）
+## 独立规划：同一 Thread 中的多个 Agent
 
-如果工作区以后同时接入 Hermes、OpenClaw 等多个 backend，用户可以在同一 Thread 中用 `@Hermes` 或 `@OpenClaw` 指定哪位 agent 回答这一条消息，不必为切换回答者另开 Thread。用户也可以让这些 agent 在该 Thread 中互相提问、回复，直接展开对话。
-
-仅记录产品方向，不改变当前单 backend 行为，也不作为 v1.0.0 的发布门槛。
+多人 Thread、点名、DM 和 Connector CLI 已转入 [v0.6.0 多 Agent PRD](multi-agent-prd.md)。该设计不改变当前单 Backend 行为，也不新增本计划的 v1.0.0 发布门槛。

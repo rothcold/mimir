@@ -24,7 +24,7 @@ extension Workspace {
 
     private func acceptProfile(_ next: Profile) {
         profile = next
-        profileAvatars = profileAvatars.filter { $0.key == next.owner.avatar || $0.key == next.agent.avatar }
+        profileAvatars = profileAvatars.filter { avatarIDs.contains($0.key) }
     }
 
     func refreshProfile(_ api: NativeAPI) async throws {
@@ -32,10 +32,15 @@ extension Workspace {
         acceptProfile(receipt.profile)
     }
 
+    private var avatarIDs: Set<String> {
+        if multiAgent { return Set(agents.roster.compactMap(\.avatar) + [profile?.owner.avatar].compactMap { $0 }) }
+        return Set([profile?.owner.avatar, profile?.agent.avatar].compactMap { $0 })
+    }
+
     func loadProfileAvatars(_ api: NativeAPI) async throws {
-        guard foregroundAvatars, let profile else { return }
+        guard foregroundAvatars else { return }
         let generation = profileAvatarGeneration
-        for id in Set([profile.owner.avatar, profile.agent.avatar].compactMap { $0 }) {
+        for id in avatarIDs {
             guard profileAvatarGeneration == generation else { return }
             switch profileAvatars[id] {
             case .image: continue

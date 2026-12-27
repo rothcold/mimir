@@ -22,7 +22,7 @@ extension KnowledgeOrigin {
     var label: String {
         switch kind {
         case .user: "You"
-        case .agent: name.map { "Hermes · \($0)" } ?? "Agent"
+        case .agent: name.map { "Agent · \($0)" } ?? "Agent"
         }
     }
 }

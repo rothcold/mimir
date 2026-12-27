@@ -151,11 +151,13 @@ function LibraryCard({
 }
 
 export function LibraryList({
+	agentLabels,
 	libraries,
 	pending,
 	error,
 	open,
 }: {
+	agentLabels?: ReadonlyMap<string, string>;
 	libraries: KnowledgeLibrary[] | undefined;
 	pending: KnowledgePendingItem[] | undefined;
 	error: string;
@@ -191,7 +193,19 @@ export function LibraryList({
 							open={open}
 						/>
 					)}
-					{bound ? (
+					{agentLabels ? (
+						libraries
+							.filter((library) => library.kind === "agent" && library.bound)
+							.map((library) => (
+								<LibraryCard
+									key={library.id}
+									library={library}
+									label={agentLabels.get(library.id) ?? "Agent library"}
+									pending={count(library.id)}
+									open={open}
+								/>
+							))
+					) : bound ? (
 						<LibraryCard
 							library={bound}
 							label="Current agent library"
@@ -225,8 +239,8 @@ export function LibraryList({
 							Unbound agent libraries
 						</h2>
 						<p>
-							Not connected to any agent. You can still read and edit them, or
-							link one when you pair an agent.
+							Not connected to any agent. You can still read and edit them
+							{agentLabels ? "." : ", or link one when you pair an agent."}
 						</p>
 						{unbound.length === 0 ? (
 							<p className="hint">None.</p>
