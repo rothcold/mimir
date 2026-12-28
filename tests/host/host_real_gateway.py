@@ -137,6 +137,10 @@ class IntegrationFixture:
             assert body == png
             return 200, {'id': self.avatar}
         if route in ('title-result', 'profile', 'slash-catalog', 'push'):
+            if route == 'push':
+                text = body.get('text')
+                if not isinstance(text, str) or not text.strip() or '\0' in text or len(text) > 65536:
+                    return 400, None
             return 200, {}
         saved = self.find(body.get('turn') if route in ('update', 'workspace') else body.get('id'))
         if not saved or saved['connection'] != connection or body.get('chat', saved['turn']['chat']) != saved['turn']['chat']:
@@ -175,7 +179,8 @@ class HostHandler(BaseHTTPRequestHandler):
         body = None
         if not is_get:
             size = int(self.headers.get('Content-Length', 0))
-            if not 0 < size <= 1_048_576:
+            limit = 1_048_576 if route == 'avatar' else 512 * 1024
+            if not 0 < size <= limit:
                 return self.send_error(413)
             payload = self.rfile.read(size)
             body = payload if route == 'avatar' else json.loads(payload)
@@ -326,6 +331,23 @@ def run_cases(env):
     pushed = host.matching('push')[-1]
     assert pushed['connection'] in host.push_only and pushed['status'] == 200
     assert check_attachment(port, connection=pushed['connection'], turn=first['turn']['id'], file_id=attachment['id']) == 401
+
+    long_probe = ('import asyncio, sys; from mimir.adapter import standalone_send; '
+                  'single = "🌲" * 65526 + "END-65536!"; '
+                  'r1 = asyncio.run(standalone_send(None, sys.argv[1], single)); '
+                  'assert r1.get("success") is True and "delivered_message_ids" not in r1, r1; '
+                  'split = "🌲" * 65526 + "END-65537!!"; '
+                  'r2 = asyncio.run(standalone_send(None, sys.argv[1], split)); '
+                  'assert r2.get("success") is True and len(r2.get("delivered_message_ids", ())) == 2, r2')
+    before_pushes = len(host.matching('push'))
+    subprocess.run([sys.executable, '-B', '-c', long_probe, standalone_chat],
+                   env=env | {'PYTHONPATH': env['PYTHONPATH'] + ':' + str(profile / 'plugins')},
+                   check=True, timeout=20)
+    added_pushes = host.matching('push')[before_pushes:]
+    assert len(added_pushes) == 3 and all(p['status'] == 200 for p in added_pushes), added_pushes
+    assert added_pushes[0]['body']['text'] == '🌲' * 65526 + 'END-65536!'
+    assert added_pushes[1]['connection'] == added_pushes[2]['connection']
+    assert added_pushes[1]['body']['text'] + added_pushes[2]['body']['text'] == '🌲' * 65526 + 'END-65537!!'
 
     release.unlink()
     late = host.add(uuid_string(), 'Hold this synthetic completion until reconnect.')

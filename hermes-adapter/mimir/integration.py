@@ -68,6 +68,10 @@ def _https_origin(endpoint):
     return URL(endpoint).origin()
 
 
+def json_dumps(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
 class HostedTransport:
     def __init__(self, config):
         self.origin = config.origin
@@ -75,6 +79,7 @@ class HostedTransport:
             timeout=ClientTimeout(total=5),
             headers={'Authorization': 'Bearer ' + config.token, 'Accept-Encoding': 'identity'},
             cookie_jar=DummyCookieJar(), trust_env=False, auto_decompress=False,
+            json_serialize=json_dumps,
         )
 
     def request(self, method, route, *, connection=None, headers=None, **body):

@@ -36,6 +36,7 @@ from .integration import (
     MultiConfig,
     _https_origin,
     _printable,
+    json_dumps,
 )
 from .pairing import (
     CODE,
@@ -50,6 +51,7 @@ from .thread_titles import MODEL_TIMEOUT, suggest_title
 
 log = logging.getLogger(__name__)
 LOCAL = 'http://127.0.0.1:8766'
+PUSH_LIMIT = 32000
 FEATURES = ('chat', 'history', 'approval', 'commands', 'title', 'push', 'attachments')
 SECRET = re.compile(r'[A-Za-z0-9_-]{43}')
 SCOPED_CHAT = re.compile(r'ma-[0-9a-f]{64}-[A-Za-z0-9_-]{1,512}')
@@ -244,16 +246,20 @@ class Binding:
             cursor = next_cursor
 
 
-async def standalone_push(chat, text, pid):
+async def standalone_push(chat, chunks, delivered):
     config = configuration()
     if isinstance(config, MultiPairStore):
         config = config.active_config()
     if config is None:
         raise ValueError('No active Mimir binding')
     # Never advance pairing or borrow the Gateway poller's connection.
-    async with ClientSession(trust_env=False, cookie_jar=DummyCookieJar(), auto_decompress=False) as client:
+    async with ClientSession(trust_env=False, cookie_jar=DummyCookieJar(),
+                             auto_decompress=False, json_serialize=json_dumps) as client:
         binding = await Binding.connect(client, config, push_only=True)
-        await binding.push(chat, text, pid)
+        for chunk in chunks:
+            pid = str(uuid4())
+            await binding.push(chat, chunk, pid)
+            delivered.append(f'push:{pid}')
 
 
 @dataclass(frozen=True)
@@ -316,7 +322,8 @@ class MultiRuntime:
     def __init__(self, adapter, config):
         self.adapter = adapter
         self.config = config
-        self.client = ClientSession(trust_env=False, cookie_jar=DummyCookieJar(), auto_decompress=False)
+        self.client = ClientSession(trust_env=False, cookie_jar=DummyCookieJar(),
+                                    auto_decompress=False, json_serialize=json_dumps)
         self.current = None
         self.tasks = None
 

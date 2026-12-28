@@ -37,7 +37,7 @@ from hermes_constants import get_hermes_home
 
 from . import knowledge, multi_agent
 from .knowledge import USAGE_HINT as _KNOWLEDGE_HINT
-from .integration import FILE_LIMIT, HostedTransport, hosted_config
+from .integration import FILE_LIMIT, HostedTransport, hosted_config, json_dumps
 from .pairing import PairStore, has_manual_config
 from .slash_catalog import gateway_slash_catalog
 from .thread_titles import run_title_jobs
@@ -174,20 +174,94 @@ def env_enablement():
     return extra
 
 
+def _split_push_chunks(content, limit):
+    if not isinstance(content, str) or limit < 1 or not content.strip():
+        return None
+    try:
+        content.encode('utf-8')
+    except UnicodeEncodeError:
+        return None
+    n = len(content)
+    if n <= limit:
+        return [content]
+    last_non_ws = n - 1
+    while last_non_ws >= 0 and content[last_non_ws].isspace():
+        last_non_ws -= 1
+    chunks = []
+    start = 0
+    while start < n:
+        if n - start <= limit:
+            chunk = content[start:]
+            if not chunk.strip():
+                return None
+            chunks.append(chunk)
+            break
+        first_non_ws = start
+        stop = min(n, start + limit)
+        while first_non_ws < stop and content[first_non_ws].isspace():
+            first_non_ws += 1
+        if first_non_ws >= stop:
+            return None
+        max_end = min(start + limit, last_non_ws)
+        if max_end <= first_non_ws:
+            return None
+        floor = max(first_non_ws + 1, start + limit // 2)
+        cut = None
+        for sep in ('\n', ' '):
+            idx = content.rfind(sep, floor, max_end)
+            if idx != -1:
+                candidate = idx + 1
+                if content[candidate:min(n, candidate + limit)].strip():
+                    cut = candidate
+                    break
+        if cut is None:
+            cut = max_end
+            if (cut < n and content[cut - 1] == '\r' and content[cut] == '\n'
+                    and cut - 1 > first_non_ws
+                    and content[cut - 1:min(n, cut - 1 + limit)].strip()):
+                cut -= 1
+            if not content[cut:min(n, cut + limit)].strip():
+                return None
+        chunks.append(content[start:cut])
+        start = cut
+    return chunks
+
+
+def _standalone_push_result(chat_id, delivered):
+    result = {'success': True, 'platform': 'mimir', 'chat_id': chat_id, 'message_id': delivered[-1]}
+    if len(delivered) > 1:
+        result['delivered_message_ids'] = list(delivered)
+    return result
+
+
+def _standalone_partial_error(delivered, total):
+    return {
+        'error': f'Mimir platform did not confirm delivery after {len(delivered)} of {total} parts',
+        'delivery': 'partial',
+        'delivered_message_ids': list(delivered),
+        'delivered_chunks': len(delivered),
+        'total_chunks': total,
+    }
+
+
 async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None,
                           force_document=False, **kwargs):
     if multi_agent.enabled():
+        chunks = (_split_push_chunks(message, multi_agent.PUSH_LIMIT)
+                  if isinstance(message, str) and '\0' not in message else None)
         if (thread_id or not isinstance(chat_id, str) or not multi_agent.SCOPED_CHAT.fullmatch(chat_id)
-                or not isinstance(message, str) or not 0 < len(message) <= RothcoldAgent.MAX_MESSAGE_LENGTH):
+                or not chunks):
             return {'error': 'Invalid scoped chat_id, nested thread or message length for Mimir'}
-        pid = str(uuid4())
+        delivered = []
         try:
-            await multi_agent.standalone_push(chat_id, message, pid)
+            await multi_agent.standalone_push(chat_id, chunks, delivered)
         except (ClientError, TimeoutError):
+            if delivered:
+                return _standalone_partial_error(delivered, len(chunks))
             return {'error': 'Mimir platform did not confirm delivery'}
         except (OSError, TypeError, ValueError):
             return {'error': 'Mimir adapter credentials are not configured'}
-        return {'success': True, 'platform': 'mimir', 'chat_id': chat_id, 'message_id': f'push:{pid}'}
+        return _standalone_push_result(chat_id, delivered)
     try:
         paired = _paired_store()
         if paired is None:
@@ -201,31 +275,41 @@ async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_fi
     if thread_id:
         return {'error': 'Mimir does not support nested thread_id delivery'}
     target = str(chat_id or '').strip()
-    if not target or not isinstance(message, str) or not 0 < len(message) <= RothcoldAgent.MAX_MESSAGE_LENGTH:
+    chunks = (_split_push_chunks(message, RothcoldAgent.MAX_MESSAGE_LENGTH)
+              if isinstance(message, str) and (hosted is None or '\0' not in message) else None)
+    if not target or not chunks:
         return {'error': 'Invalid chat_id or message length for Mimir'}
-    pid = str(uuid4())
-    payload = {'chat': target, 'id': pid, 'text': message}
+    delivered = []
     try:
         if hosted is not None:
             transport = HostedTransport(hosted)
             async with transport.client:
                 connection = await transport.connect(push_only=True)
-                await transport.post('push', payload, connection)
+                for chunk in chunks:
+                    pid = str(uuid4())
+                    await transport.post('push', {'chat': target, 'id': pid, 'text': chunk}, connection)
+                    delivered.append(f'push:{pid}')
         else:
             headers = {'Origin': ORIGIN, 'Authorization': f'Bearer {token}'}
-            async with (
-                ClientSession(timeout=ClientTimeout(total=5), headers=headers) as client,
-                client.post(ORIGIN + '/adapter/push', json=payload, allow_redirects=False) as response,
-            ):
-                response.raise_for_status()
-                await response.json()
+            async with ClientSession(timeout=ClientTimeout(total=5), headers=headers,
+                                     json_serialize=json_dumps) as client:
+                for chunk in chunks:
+                    pid = str(uuid4())
+                    payload = {'chat': target, 'id': pid, 'text': chunk}
+                    async with client.post(ORIGIN + '/adapter/push', json=payload, allow_redirects=False) as response:
+                        response.raise_for_status()
+                        await response.json()
+                    delivered.append(f'push:{pid}')
     except (ClientError, TimeoutError):
+        if delivered:
+            return _standalone_partial_error(delivered, len(chunks))
         return {'error': 'Mimir platform did not confirm delivery'}
-    return {'success': True, 'platform': 'mimir', 'chat_id': target, 'message_id': f'push:{pid}'}
+    return _standalone_push_result(target, delivered)
 
 
 class RothcoldAgent(BasePlatformAdapter):
     MAX_MESSAGE_LENGTH = 65536
+    splits_long_messages = True
     DEGRADED_STATUS_MESSAGE = 'Waiting for an authenticated Mimir Gateway poll'
 
     @property
@@ -265,7 +349,7 @@ class RothcoldAgent(BasePlatformAdapter):
                     self._hosted = HostedTransport(hosted)
                     self.client = self._hosted.client
                 else:
-                    self.client = ClientSession(timeout=ClientTimeout(total=5), headers={
+                    self.client = ClientSession(timeout=ClientTimeout(total=5), json_serialize=json_dumps, headers={
                         'Origin': ORIGIN, 'Authorization': f'Bearer {token}'})
                     self.title_worker = asyncio.create_task(run_title_jobs(self.post))
         except (OSError, TypeError, ValueError):
@@ -835,12 +919,34 @@ class RothcoldAgent(BasePlatformAdapter):
                 return result
         return SendResult(success=False, error='Unsupported progress edit')
 
+    def _push_limit(self):
+        return multi_agent.PUSH_LIMIT if self._multi is not None else self.MAX_MESSAGE_LENGTH
+
+    def _partial_push_failure(self, delivered, total):
+        error = f'Mimir platform did not confirm delivery after {len(delivered)} of {total} parts'
+        if self._hosted is not None or self._multi is not None:
+            error += ' (receipt timed out or was not received)'
+        return SendResult(
+            success=False,
+            message_id=delivered[-1],
+            error=error,
+            continuation_message_ids=tuple(delivered[:-1]),
+            raw_response={
+                'partial_overflow': True,
+                'delivered_chunks': len(delivered),
+                'total_chunks': total,
+                'last_message_id': delivered[-1],
+                'delivered_message_ids': tuple(delivered),
+                'continuation_message_ids': tuple(delivered[:-1]),
+            },
+        )
+
     async def on_processing_complete(self, event, outcome):
         chat = event.source.chat_id
         rid = event.ledger_message_id or event.message_id
         # If commentary dedup suppressed send_final_ledgered, commit the stashed final text here.
         streamed = getattr(event, '_streamed_final_response', None)
-        if (self.client and rid and isinstance(streamed, str) and 0 < len(streamed) <= self.MAX_MESSAGE_LENGTH):
+        if (self.client and rid and isinstance(streamed, str) and 0 < len(streamed) <= self._push_limit()):
             try:
                 await self._claim_post('final', {'chat': chat, 'id': rid, 'text': streamed},
                                        claim=self._final_claim(chat, rid))
@@ -848,26 +954,47 @@ class RothcoldAgent(BasePlatformAdapter):
                 log.warning('Mimir platform did not confirm deduped final delivery')
 
     async def _post_push(self, chat_id, content):
-        pid = str(uuid4())
-        try:
-            claim = _hosted_delivery.get()
-            if claim is not None and (self._live_hosted_claim(claim.chat, claim=claim) is not claim
-                                      or (not claim.delivery and claim.connection != self._connection)):
-                raise ClientError('Mimir integration claim expired')
-            if self._multi is not None:
-                await self._multi.push(str(chat_id), content, pid)
-            else:
-                await self.post('push', {'chat': str(chat_id), 'id': pid, 'text': content})
-        except (ClientError, TimeoutError):
-            return self._unconfirmed_send('delivery')
-        return SendResult(success=True, message_id=f'push:{pid}')
+        if (self._hosted is not None or self._multi is not None) and '\0' in content:
+            return SendResult(success=False, error='Unsupported or conflicting text delivery')
+        chunks = _split_push_chunks(content, self._push_limit())
+        if not chunks:
+            return SendResult(success=False, error='Unsupported or conflicting text delivery')
+        target = str(chat_id)
+        delivered = []
+        total = len(chunks)
+        for chunk in chunks:
+            pid = str(uuid4())
+            try:
+                claim = _hosted_delivery.get()
+                if claim is not None and (self._live_hosted_claim(claim.chat, claim=claim) is not claim
+                                          or (not claim.delivery and claim.connection != self._connection)):
+                    raise ClientError('Mimir integration claim expired')
+                if self._multi is not None:
+                    await self._multi.push(target, chunk, pid)
+                else:
+                    await self.post('push', {'chat': target, 'id': pid, 'text': chunk})
+            except (ClientError, TimeoutError):
+                if delivered:
+                    return self._partial_push_failure(delivered, total)
+                return self._unconfirmed_send('delivery')
+            delivered.append(f'push:{pid}')
+        if len(delivered) == 1:
+            return SendResult(success=True, message_id=delivered[0])
+        return SendResult(
+            success=True,
+            message_id=delivered[-1],
+            continuation_message_ids=tuple(delivered[:-1]),
+            raw_response={'message_ids': list(delivered)},
+        )
 
     async def send(self, chat_id, content, reply_to=None, metadata=None):
         meta = metadata or {}
         if not (self.client and not meta.get('thread_id') and not meta.get('non_conversational')
-                and isinstance(content, str) and 0 < len(content) <= self.MAX_MESSAGE_LENGTH):
+                and isinstance(content, str) and content):
             return SendResult(success=False, error='Unsupported or conflicting text delivery')
         if reply_to and meta.get('_rothcold_final') == (chat_id, reply_to, content):
+            if len(content) > self._push_limit():
+                return SendResult(success=False, error='Unsupported or conflicting text delivery')
             try:
                 await self._claim_post('final', {'chat': chat_id, 'id': reply_to, 'text': content},
                                        claim=self._final_claim(chat_id, reply_to))
@@ -875,15 +1002,20 @@ class RothcoldAgent(BasePlatformAdapter):
                 return self._unconfirmed_send('delivery')
             return SendResult(success=True, message_id=f'reply:{reply_to}')
         if not reply_to and '_rothcold_final' not in meta:
-            if meta.get('notify'):
+            if meta.get('notify') or (isinstance(meta.get('job_id'), str) and bool(meta['job_id'])):
                 return await self._post_push(chat_id, content)
             if meta.get('_interim_send'):
+                if len(content) > self.MAX_MESSAGE_LENGTH:
+                    return SendResult(success=False, error='Unsupported or conflicting text delivery')
                 result = await self._post_update(
                     chat_id, meta.get('reply_to_message_id'), str(uuid4()), 'commentary', content)
                 return result or SendResult(success=False, error='No active turn for interim update')
-            result = await self._post_update(chat_id, None, str(uuid4()), 'progress', content)
-            if result is not None:
-                return result
+            if len(content) <= self.MAX_MESSAGE_LENGTH:
+                result = await self._post_update(chat_id, None, str(uuid4()), 'progress', content)
+                if result is not None:
+                    return result
+            elif self._hosted is None and self._multi is None and _SESSION_TURN_EVENT.get() is not None:
+                return SendResult(success=False, error='Unsupported or conflicting text delivery')
             if self._hosted is None and self._multi is None:
                 return await self._post_push(chat_id, content)
             # The pinned Gateway recovers deferred finals as unmarked sends,
