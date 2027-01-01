@@ -4,18 +4,23 @@ A headless, outbound-only Python 3.14 client for the v2 runtime. No pip packages
 
 ## Install and create a profile
 
-Use a dedicated unprivileged service account and a trusted, local, private filesystem. From a clean checkout:
+Use a dedicated unprivileged service account and a trusted, local, private filesystem. [Download and verify the release](../README.md#install-mimir-connector), or build the CLI from the root of a clean, trusted checkout:
 
 ```sh
 umask 077
 mkdir -p "$HOME/.local/bin"
-python3.14 -I -B -S -m zipapp connector -o "$HOME/.local/bin/mimir-connector.pyz"
+git archive --format=zip --add-file=LICENSE -o "$HOME/.local/bin/mimir-connector.pyz" HEAD:connector ':(glob)*.py'
+```
+
+After either installation, define `mc` in your shell for the examples below and create your first profile:
+
+```sh
 mc() { python3.14 -I -B -S "$HOME/.local/bin/mimir-connector.pyz" "$@"; }
 mc --help
 mc init atlas --server http://127.0.0.1:8766 --host worker-1
 ```
 
-Or run `python3.14 -I -B -S connector` directly. Use `--home /absolute/private/directory` **before** the subcommand to select an instance (default `~/.mimir-connector`). Create another profile with `init` for each Agent, even on the same machine. Names and public host labels are 1–64 ASCII letters, numbers, dots, dashes or underscores, starting with a letter or number. `--host` is shown during pairing; do not put secrets in it.
+From a clean checkout, you can also run `python3.14 -I -B -S connector` directly. Use `--home /absolute/private/directory` **before** the subcommand to select an instance (default `~/.mimir-connector`). Create another profile with `init` for each Agent, even on the same machine. Names and public host labels are 1–64 ASCII letters, numbers, dots, dashes or underscores, starting with a letter or number. `--host` is shown during pairing; do not put secrets in it.
 
 The only self-hosted origin is literal `http://127.0.0.1:8766`. For Hosted, specify the exact trusted `https://hostname[:port]` integration origin, **not** a Web page or a discovered URL. No trailing slash, path, query or user information. Only loopback Mimir requests carry Origin. Both HTTPS paths verify certificates and hostnames using the system OpenSSL trust store. No HTTP proxy, redirects, custom CA override or insecure switch.
 

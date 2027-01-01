@@ -6,8 +6,16 @@ python3 -I -B tests/host/test_release.py
 if [ -d dist/release ]; then
     cd dist/release
     sha256sum --check --strict SHA256SUMS
+    grep -Fxq "$(sha256sum ./mimir-connector.pyz)" SHA256SUMS
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
+    mkdir -m 700 "$scratch/home"
+    connector() {
+        HOME="$scratch/home" python3.14 -I -B -S ./mimir-connector.pyz "$@"
+    }
+    connector --help >/dev/null
+    connector init smoke --server http://127.0.0.1:8766 --host fixture
+    connector profile smoke
     tar -xzf mimir-web.tar.gz -C "$scratch"
     tar -xzf mimir-server-linux-amd64.tar.gz -C "$scratch"
     cmp "$scratch/rothcold-agent" ../rothcold-agent

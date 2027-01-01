@@ -7,13 +7,18 @@ name: Mimir release
     branches: [main]
     paths:
       - .github/workflows/release.yml
+      - LICENSE
+      - connector/**
       - script/host-release
       - script/package-release
       - script/test-release
+      - script/test-connector
       - script/test-host-podman
       - script/build
       - script/build-hermes-plugin
       - host-podman/**
+      - server/noise-protocol/vectors/multi-agent-v1.json
+      - tests/connector/**
       - tests/host/test_release.py
 
 permissions:
@@ -72,8 +77,9 @@ jobs:
           python -m pip install --only-binary=:all: uv==0.13.9
           python -m venv "$HERMES_SOURCE/venv"
           script/uv lock --check --no-build
-      - name: Build and verify Server, Adapter and Web
+      - name: Build and verify Server, Adapter, Connector and Web
         run: |
+          script/test-connector
           script/build
           script/host-release
           script/pnpm typecheck

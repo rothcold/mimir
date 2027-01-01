@@ -14,6 +14,8 @@
 
 ## 接入矩阵
 
+使用 ACP 或 OpenAI Compatible 时，先[下载并验证独立的 `mimir-connector.pyz`](../README.md#install-mimir-connector)，再按 [Connector 指南](../connector/README.md#install-and-create-a-profile) 配置并配对。无需安装 Hermes。
+
 下列是代码可声明的能力上限，不是通过真机或远程模型验收的清单。每个实例使用单独的配对凭据和连接。所有路径都必须支持普通文字对话，支持直接点名和 `@all`。没有 `decide` 时为 `Mention only`。非空资料、用户名和在线状态都不授予模型能力。
 
 | 接入与版本 | 上下文和认证 | 可选能力与限制 |
