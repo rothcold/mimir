@@ -4,6 +4,11 @@
 - [Mimir 知识库 PRD：用户全局库与 Agent 库](knowledge-base-prd.md)（规划，未实现）
 - [Mimir 知识库开发计划](knowledge-base-plan.md)与[发布清单](knowledge-base-checklist.md)（规划，未实现）
 - [ADR 0003：知识库 Git 入口](adr/0003-knowledge-git-entry.md)与[知识库契约（D5–D12）](knowledge-base-contract.md)（已决定，已实现，部分验证）
+- [Mimir 长期规划：AI 时代个人信息中心路线图](personal-info-center-roadmap.md)（规划，未实现）
+- [v0.7.0 PRD：信息中心底座、全文检索与提醒基建](v0.7.0-foundation-prd.md)（规划，未实现）
+- [v0.8.0 PRD：统一收集箱、多 Agent 权限与内置 ToDo](v0.8.0-capture-todo-prd.md)（规划，未实现）
+- [v0.9.0 PRD：内置日历、外部日历镜像与今日决策视图](v0.9.0-calendar-today-prd.md)（规划，未实现）
+- [v1.0.0 PRD：官方 Host 个人信息中心正式版发布门禁](v1.0.0-release-prd.md)（规划，未实现）
 - [Wire, security boundaries, and server startup](noise-client-contract.md)
 - [Newest-first hosted history, session caches and Mac handoff](thread-history-plan.md)
 - [Official Host M0–M2 acceptance ledger](host-m0-m2-progress.md), [manual checks](host-m0-m2-manual-checks.md) and [isolated workspace operations](host-handtest.md)

@@ -89,3 +89,7 @@ Server/Web 复测入口：`script/test-host-store` 检查工作区隔离与合�
 ## 独立规划：同一 Thread 中的多个 Agent
 
 多人 Thread、点名、DM 和 Connector CLI 已转入 [v0.6.0 多 Agent PRD](multi-agent-prd.md)。该设计不改变当前单 Backend 行为，也不新增本计划的 v1.0.0 发布门槛。
+
+## 长期路线图衔接（v0.7.0 到 v1.0.0）
+
+以 `v0.6.2` 为基线，个人信息中心核心闭环（统一底座与全文检索、统一收集箱与纯内置 ToDo、内置与外部镜像 Calendar、Today 视图）已纳入 `v1.0.0` 之前的分期规划。详见[长期路线图](personal-info-center-roadmap.md)、[v0.7.0 PRD](v0.7.0-foundation-prd.md)、[v0.8.0 PRD](v0.8.0-capture-todo-prd.md)、[v0.9.0 PRD](v0.9.0-calendar-today-prd.md)与整合后的 [v1.0.0 发布门禁 PRD](v1.0.0-release-prd.md)。本计划中的 M0-M5 隔离、运维、恢复与真机门槛保持有效，并扩展覆盖上述新增模块。
