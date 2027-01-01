@@ -44,6 +44,35 @@ export ROTHCOLD_DATA_DIR="$HOME/.local/share/rothcold-agent/quickstart"
 
 Convey the public pin out of band before connecting a v1 client. There is no HTTP login or media fallback. The adapter is not needed to queue work; do not run two servers for one data directory. See the [Noise contract](docs/noise-client-contract.md) for credentials, private LAN/VPN, WSS ingress, fixture and identity recovery instructions.
 
+## Install Mimir Connector
+
+Mimir Connector runs an Agent through a local ACP program or an OpenAI-compatible Chat Completions API. The standalone CLI needs Python 3.14 on a POSIX system, not pip or Hermes. Use a dedicated unprivileged account and a [disposable Multi-Agent workspace](docs/multi-agent-runbook.md).
+
+With a recent, authenticated [GitHub CLI](https://cli.github.com/), run this block to install `mimir-connector.pyz` from the latest stable [release](https://github.com/rothcold/mimir/releases). It verifies the tag and the downloaded file before installing or running it. Older releases may not include the file. If it is missing, [build from a clean checkout](connector/README.md#install-and-create-a-profile) instead. Stop on any verification error.
+
+```sh
+(
+  set -eu
+  umask 077
+  repo=rothcold/mimir
+  tag=$(gh release view -R "$repo" --json tagName --jq .tagName)
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  gh release verify "$tag" -R "$repo"
+  gh release download "$tag" -R "$repo" -p mimir-connector.pyz -D "$tmp"
+  gh release verify-asset "$tag" "$tmp/mimir-connector.pyz" -R "$repo"
+  mkdir -p "$HOME/.local/bin"
+  install -m 600 "$tmp/mimir-connector.pyz" "$HOME/.local/bin/mimir-connector.pyz"
+  python3.14 -I -B -S "$HOME/.local/bin/mimir-connector.pyz" --help
+)
+```
+
+Once `--help` works:
+
+1. Ask the test server operator to enable `ROTHCOLD_MULTI_AGENT=1` and allow `acp` or `open_ai_compatible` in `ROTHCOLD_MULTI_AGENT_BACKENDS`.
+2. [Initialize a profile](connector/README.md#install-and-create-a-profile) with `init`. Use `http://127.0.0.1:8766` for self-hosting or the trusted Hosted HTTPS integration origin, not the Web address or model URL.
+3. [Configure the backend](connector/README.md#configure-one-backend) with `config`. Then [probe the model, pair in Agents and start the Connector](connector/README.md#verify-pair-and-operate).
+
 ## Runtime boundary
 
 - `server/` owns SQLite, private files, the Noise responder, and the loopback adapter endpoint. It has no web assets or Python, Node or Hermes runtime dependency. Native clients use Noise on TCP; the optional browser connector uses WSS via a trusted private HTTPS ingress forwarding only `/noise` to a loopback WS bind. Neither connector accepts adapter credentials.
@@ -90,6 +119,7 @@ After publication, the workflow checks the release and all assets. If GitHub has
 
 - `mimir-web.tar.gz` contains the standalone Node edge and its static assets. `mimir-server-linux-amd64.tar.gz` contains the server and license.
 - `mimir-host-<12-character commit>.tar.gz` combines both for [Debian 13 x86-64 deployment and automatic updates](host-podman/README.md#automatic-mimir-updates).
+- [`mimir-connector.pyz`](#install-mimir-connector) contains the standalone Python CLI and license.
 - The `hermes_mimir-*.whl` and [native `mimir.bundle`](docs/hermes-native-plugin.md#install-a-reviewed-generic-build) use the adapter's own version. `mimir.bundle.commit` identifies the plugin revision, not the Mimir source commit. Verify the files for the exact product tag before installing them separately. A product release does not replace the independently approved `hermes-connect-v*` installer or change an existing Gateway.
 - `SHA256SUMS` lists the assets. Use `gh release verify` and `gh release verify-asset` for the tag and each downloaded asset. The workflow also issues GitHub build provenance.
 

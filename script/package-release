@@ -1,5 +1,5 @@
 #!/bin/sh
-# Publish only the reviewed outputs of script/build and script/host-release.
+# Stage the reviewed build outputs and the standalone Connector for release.
 set -eu
 cd "$(dirname "$0")/.."
 git diff --quiet HEAD -- || { echo 'Release requires a clean checkout' >&2; exit 1; }
@@ -30,6 +30,9 @@ test "$#" -eq 1
 script/build-hermes-plugin "$1" "$stage/mimir.bundle" > "$stage/assets/mimir.bundle.commit"
 cmp dist/mimir.bundle "$stage/mimir.bundle"
 cp "$1" dist/mimir.bundle "$stage/assets/"
+# A tree has no commit timestamp. Put __main__.py at the ZIP root and use the release commit time.
+TZ=UTC git archive --format=zip --mtime="$(git show -s --format=%cI HEAD)" --add-file=LICENSE \
+    -o "$stage/assets/mimir-connector.pyz" HEAD:connector ':(glob)*.py'
 (cd "$stage/assets" && sha256sum ./* > SHA256SUMS && sha256sum --strict --check SHA256SUMS)
 rm -rf "$out"
 mv "$stage/assets" "$out"
